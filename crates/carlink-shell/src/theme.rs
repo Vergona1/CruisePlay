@@ -23,7 +23,7 @@ pub struct Palette {
     pub text: Color32,
     /// Secondary text.
     pub text_dim: Color32,
-    /// Blue: what can be tapped or is chosen, and the main button.
+    /// Violet: what can be tapped or is chosen, and the main button.
     pub accent: Color32,
     /// Text drawn on the accent.
     pub on_accent: Color32,
@@ -39,10 +39,11 @@ pub struct Palette {
     pub amber: Color32,
     /// Numbers and dots for news; white text goes on it.
     pub badge: Color32,
-    /// The plain ground of a call, by night lighter than the page.
+    /// The ground of a call, under the curves. Also the sign on a button of the call
+    /// that is switched on.
     pub call: Color32,
-    /// A row, card or pill. On the page it looks like [`Self::surface`]; at night
-    /// a picture shines through.
+    /// A row or card. On the page it looks like [`Self::surface`], and nothing shines
+    /// through once a fade is over.
     pub raised: Color32,
     /// Lies over a plain ground under the finger. Bright and coloured grounds have
     /// their own, see [`Self::pressed_on`] and [`pressed_tile`].
@@ -379,6 +380,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background;
 
     #[test]
     fn every_text_is_readable_on_its_grounds() {
@@ -408,6 +410,31 @@ mod tests {
                 assert!(contrast(p.text, pill) >= 7.0, "names on the home picture");
                 let glass = behind.blend(p.glass);
                 assert!(contrast(p.text, glass) >= 4.5, "signs in the side bar");
+            }
+        }
+    }
+
+    #[test]
+    fn every_text_is_readable_on_the_curves_behind_a_page() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            // Where a curve is strongest, on its edge.
+            let on = |share: f32| {
+                let curves = background::quiet(&p, share).curves;
+                let strongest = background::FADE[0].1;
+                curves.map(|c| p.background.blend(c.gamma_multiply(strongest)))
+            };
+            for ground in on(background::PAGE) {
+                assert!(contrast(p.text, ground) >= 7.0, "text on {ground:?}");
+                for ink in [p.text_dim, p.warning, p.danger, p.ok, p.accent] {
+                    let ratio = contrast(ink, ground);
+                    assert!(ratio >= 4.5, "{ink:?} on {ground:?}: {ratio:.2}");
+                }
+            }
+            // A call has no coloured text.
+            for ground in on(background::CALL) {
+                assert!(contrast(p.text, ground) >= 7.0, "text on {ground:?}");
+                let ratio = contrast(p.text_dim, ground);
+                assert!(ratio >= 4.5, "dim on {ground:?}: {ratio:.2}");
             }
         }
     }

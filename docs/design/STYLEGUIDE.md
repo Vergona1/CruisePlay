@@ -67,7 +67,7 @@ our own drawings in the look of those apps; their names and logos belong to thei
 - `text` on every plain ground: at least 7:1. All other text: at least 4.5:1. Unit tests enforce this.
 - Red only for ending, missed calls and faults. Green only for answering. Amber only for the assistant
   and warnings. No coloured text on a chosen tile: plain text and a sign.
-- The curves of the home picture are behind every page of ours: 22 % strong behind lists and small text, 50 %
+- The curves of the home picture are behind every page of ours: 20 % strong behind lists and small text, 50 %
   behind a call. Cards are solid, so that nothing shows through behind their words.
 - Glass is a flat, see-through fill with a thin light edge. There is no live blur.
 - Status is never colour alone. Day and night cross over once, in 400 ms: the grounds fade, and words and
@@ -114,7 +114,8 @@ our own drawings in the look of those apps; their names and logos belong to thei
 - 170 px on the home screen, 80 px in the side bar. The form is a superellipse with exponent 5, and what
   lies on it under the finger or around it has the same form.
 - The tile gets darker from top to bottom, with a light of 1 px along the top (white
-  22 %) and a soft shadow. The glyph has 54 % of its width. An app with its own picture gets a plain tile
+  22 %) and a soft shadow. A plain sign has 54 % of its width; the drawings of Waze, Google Maps,
+  Spotify, YouTube and Starlink have their own size. An app with its own picture gets a plain tile
   in the colour of the picture's edge.
 - Every sign is our own drawing on a grid of 24: stroke 2, round ends, round corners. It is made once per
   size and kept as a texture. No file of a brand is used, and no mark of a standard: Bluetooth is a phone with waves.
@@ -147,7 +148,8 @@ turn, End or Back comes or goes, nothing else moves.
   The red button of End is drawn 80 px high, clear of the turn. Where one of them is not there its room stays empty.
 - Back is there only over an external app. Our own deeper pages have a round Back at the top left.
 - Holding Home over an app opens the sheet to type into it.
-- The bar stands on the picture of the home screen or of the song, else on the plain ground.
+- The bar stands on what is behind the page beside it: the picture of the home screen, the colour of the song, or
+  the quiet curves. Beside an app it stands on the plain ground. Its pills all have the same ground.
 
 An app that is tapped beside another one has its mark at once. End and Back share a place: it takes no tap for
 0.6 s after it changed from one to the other. The clock shows "--:--" until the car or the network has set it, and
@@ -213,7 +215,7 @@ there, together with Back, and beside the other map app too.
 
 **While an app opens** our screen stays at first and takes no more taps. If the app is not in front after
 150 ms, a picture fades in: its icon, 170 px, in the middle, on the colour of the app, 85 % of the way to
-`#0B0B14`. It is dark by day too, like the strip beside it. After 2 s it says "Opening Waze", after 8 s
+the night `background`. It is dark by day too, like the strip beside it. After 2 s it says "Opening Waze", after 8 s
 "Waze is taking longer than usual", with Try again and Home. While Android starts it says at once
 "Waze is getting ready" and below it "It opens by itself", without buttons; the 8 s
 begin when Android is there. Only after 100 s, or when Android gives up, come Try again and Home. The
@@ -241,7 +243,7 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   than 90 px are seen. Back from the numbers the contacts are where they were left.
 - **Phone**: four tabs over the width of the content, each with its sign and with the same room around its words: Favorites, Recents, Contacts, Keypad.
   It opens on Favorites, on Recents when the iPhone has no favorites or a call was missed, and else on the tab that was
-  tapped last. Nothing stands in boxes: people on the plain ground, one below the other.
+  tapped last. Nothing stands in boxes: people on the quiet curves, one below the other.
 - **People** are a round picture with the first letters of the first and the last name, white and bold on one of
   eight calm colours that run a little darker downwards. A name always has the same colour. None of them is a red or
   the green of Answer, and white has at least 4.5:1 on all. A number, "Office" and other places have a grey picture
@@ -267,7 +269,7 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   shows somebody else in the same place, a tap calls nobody. After "Ask again" it says "Asking your iPhone" until the
   answer is there, 45 s at most. The title is what is known: "Recents are not shared", "Your iPhone sent no recent calls", or, when the
   list was read, "No recent calls". The sentence names the switch, and the way to it is in Settings > iPhone.
-- **Call**: a plain ground, the name large in the middle, below it only the running time ("00:10"), or a word
+- **Call**: the curves at 50 %, without boxes, the name large in the middle, below it only the running time ("00:10"), or a word
   while it does not run ("Calling…", "Ringing…", "On hold", "Incoming call"). No picture, no circle with letters.
   Below that one row of round buttons of 150 with their names (38), at most 300 apart: End first, filled red, then
   Mute, Keypad and Add Call; with two calls Swap is in its place. Where the phone link cannot add a call, that place

@@ -12,7 +12,6 @@ use carlink_core::ipc::CallCommand;
 use carlink_core::{AppId, CallStatus, ShellCommand};
 
 use crate::app::{ShellApp, UiAction};
-use crate::background;
 use crate::format;
 use crate::icons::{self, IconKind};
 use crate::layout::Layout;
@@ -103,7 +102,7 @@ impl KeptSignal {
 }
 
 /// The ground of a pill in the bar: a card would not be seen on it.
-fn pill_ground(p: &Palette) -> Color32 {
+pub(super) fn pill_ground(p: &Palette) -> Color32 {
     p.surface.lerp_to_gamma(p.surface_hi, 0.5)
 }
 
@@ -118,24 +117,13 @@ impl ShellApp {
     ) {
         let area = l.dock_rect();
         let painter = ui.painter().with_clip_rect(area);
-        // The picture of home or of the song goes on behind the bar; elsewhere it
-        // stands on a strip, as beside the picture of an app that opens.
-        let (ours, screen) = (self.ours_drawn(), self.stack.current());
-        if screen == Screen::Home && ours {
-            self.home.wallpaper.paint(&painter, l.screen(), p);
-        } else if screen == Screen::NowPlaying && ours {
-            self.draw_backdrop(&painter, l, p);
+        // The picture behind our page goes on behind the bar; elsewhere it stands on a
+        // strip, as beside the picture of an app that opens.
+        let ours = self.ours_drawn();
+        if ours {
+            self.draw_ground(&painter, l, p);
         } else {
-            let calls = self.state.call.status != CallStatus::Idle && !self.adding_call;
-            if ours && screen == Screen::Phone && calls {
-                let quiet = background::quiet(p, background::CALL);
-                self.home.behind_call.paint(&painter, l.screen(), &quiet);
-            } else if ours {
-                let quiet = background::quiet(p, background::PAGE);
-                self.home.behind.paint(&painter, l.screen(), &quiet);
-            } else {
-                painter.rect_filled(area, 0.0, p.dock);
-            }
+            painter.rect_filled(area, 0.0, p.dock);
         }
         let covered = self.opening_share();
         if ours && covered > 0.0 {

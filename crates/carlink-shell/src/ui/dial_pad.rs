@@ -178,7 +178,7 @@ fn half_apart(width: f32) -> f32 {
 }
 
 /// The ground of a round key, with the edge that every key has.
-fn key_ground(pen: &Pen<'_>, r: Rect, response: Option<&Response>) {
+pub(super) fn key_ground(pen: &Pen<'_>, r: Rect, response: Option<&Response>) {
     let radius = r.height() / 2.0;
     pen.fill(r, radius, pen.p.key);
     pen.edge(r, radius);

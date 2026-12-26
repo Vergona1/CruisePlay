@@ -8,15 +8,15 @@ use carlink_core::ipc::CallCommand;
 use carlink_core::{CallState, CallStatus, Contact, ContactsRead, PhoneNumber, ShellCommand};
 
 use crate::app::{ShellApp, UiAction};
-use crate::background;
 use crate::format;
 use crate::icons::IconKind;
 use crate::layout::Layout;
 use crate::screen::PhoneTab;
 use crate::screen::grid::{Pen, area, around};
 use crate::sizes::phone::{CALL_TIME, CALLER, DIGIT, KEY, LEFT, QUIET_HEIGHT, ROUND};
-use crate::sizes::{CONTROL, HERO_TWO_LINES, TOUCH_GAP, bar, frame, lists};
+use crate::sizes::{CONTROL, HERO_TWO_LINES, TOUCH_GAP, frame, lists};
 use crate::theme::{self, Palette};
+use crate::ui::dial_pad::key_ground;
 use crate::ui::pages;
 use crate::ui::roll::List;
 use crate::ui::search::rows;
@@ -128,6 +128,14 @@ impl ShellApp {
         };
     }
 
+    /// Whether the phone page shows a call and nothing else.
+    pub(crate) fn call_fills_phone(&self) -> bool {
+        let call = &self.state.call;
+        let adds = self.adding_call && may_add(call);
+        let up = call.status != CallStatus::Idle && !adds;
+        !self.contact_filter_open && (up || self.guard.dialled().is_some())
+    }
+
     /// One step back inside the phone: from the numbers of a contact, or from the search
     /// for a second one to call. `false` when there is none.
     pub(crate) fn phone_back(&mut self) -> bool {
@@ -158,13 +166,6 @@ impl ShellApp {
         let side = area(left, 0.0, rows::right(&pen.g) - left, pen.g.height);
         let now = self.motion.now();
 
-        let ground = area(bar::WIDTH, 0.0, pen.g.width - bar::WIDTH, pen.g.height);
-        let quiet = background::quiet(&pen.p, background::CALL);
-        let behind = pen.painter.with_clip_rect(pen.g.rect(ground));
-        let screen = area(0.0, 0.0, pen.g.width, pen.g.height);
-        self.home
-            .behind_call
-            .paint(&behind, pen.g.rect(screen), &quiet);
         draw_party(pen, side, call);
         let (row, quiet) = if call.status == CallStatus::Incoming {
             // One answer is enough, however long the phone takes.
@@ -301,8 +302,7 @@ fn key_cx(column: usize) -> f32 {
 fn key(pen: &Pen<'_>, cx: f32, cy: f32, digit: &str) -> bool {
     let r = around(cx, cy, KEY, KEY);
     let response = pen.hit(r, ("dial-key", digit));
-    pen.fill(r, KEY / 2.0, pen.p.raised);
-    pen.press_on(r, KEY / 2.0, &response, pen.p.raised);
+    key_ground(pen, r, Some(&response));
     let middle = Align2::CENTER_CENTER;
     pen.text(cx, cy, middle, digit, DIGIT, pen.p.text, KEY);
     response.clicked()

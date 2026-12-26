@@ -545,7 +545,7 @@ impl ShellApp {
         self.motion.enter(ui, mark);
     }
 
-    /// Behind the player a dark colour of the cover, behind a list the plain ground.
+    /// Behind the player a dark colour of the cover, behind a list the quiet curves.
     /// The side bar can stand on it too.
     pub(crate) fn draw_backdrop(&mut self, painter: &Painter, l: &Layout, p: &Palette) {
         let area = l.screen();

@@ -44,7 +44,7 @@ const CURVES: [Curve; 4] = [
 ];
 
 /// How strong the colour is at a share of the way it runs out.
-const FADE: [(f32, f32); 5] = [
+pub(crate) const FADE: [(f32, f32); 5] = [
     (0.0, 0.92),
     (0.2, 0.62),
     (0.45, 0.3),
@@ -78,7 +78,7 @@ impl Wallpaper {
 }
 
 /// How much of the home picture is seen behind a page with text.
-pub const PAGE: f32 = 0.22;
+pub const PAGE: f32 = 0.20;
 /// The same behind a call, where the words are large.
 pub const CALL: f32 = 0.5;
 

@@ -18,6 +18,7 @@ use crate::motion::{self, TurnPlace};
 use crate::sizes::{self, bar, home};
 use crate::theme::Palette;
 use crate::tiles;
+use crate::ui::dock::pill_ground;
 use crate::ui::home::paint_app;
 use crate::ui::widgets;
 
@@ -436,12 +437,13 @@ impl ShellApp {
         let pill = l.bar_place(bar::TURN_CY, bar::TURN);
         let radius = l.px(bar::TURN_RADIUS);
         let painter = ui.painter();
-        painter.rect_filled(pill, radius, p.raised);
+        let ground = pill_ground(p);
+        painter.rect_filled(pill, radius, ground);
         self.paint_dock_turn(painter, l, p, pill);
         if on {
             let hit = l.bar_hit(bar::TURN_HIT.center().y, bar::TURN_HIT.height());
             let response = widgets::hit(ui, hit, "dock-turn");
-            widgets::press(&response).paint(painter, pill, radius, p.pressed);
+            widgets::press(&response).paint(painter, pill, radius, p.pressed_on(ground));
             if response.clicked() {
                 a.push(UiAction::OpenApp(self.turn_app()));
             }
