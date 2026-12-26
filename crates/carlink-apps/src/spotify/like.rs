@@ -25,6 +25,8 @@ const CONNECTED: Duration = Duration::from_secs(2);
 /// Recordings of liked songs asked for at once, and the pause after them.
 const FEW: usize = 50;
 const PAUSE: Duration = Duration::from_secs(2);
+/// The same while the song that plays is still loading: the music comes first.
+const FEW_BESIDE: usize = 12;
 
 /// Songs that come next whose records are asked for with the one that plays.
 const NEXT: usize = 6;
@@ -160,18 +162,28 @@ impl SpotifyPlayer {
         }
         self.show_like();
         let (library, record) = tokio::join!(
-            self.read_library(catalog.as_ref(), LOOKUP),
+            // All of it is several pages: a slow connection gets longer each time.
+            self.read_library(catalog.as_ref(), LOOKUP * (1 + tries.min(3))),
             self.read_records(catalog.as_ref(), song),
         );
         if library.is_err() || record.is_err() {
             return Next::Failed;
         }
         // A slow connection brings fewer in time.
-        let missing = self.likes.missing(FEW >> tries.min(3));
+        let playing = self.local.get().and_then(|player| player.stock().playing);
+        let few = match playing {
+            Some(song) if !song.whole => FEW_BESIDE,
+            _ => FEW,
+        };
+        let missing = self.likes.missing(few >> tries.min(3));
         if !missing.is_empty() {
             let Ok(found) = in_time(LOOKUP * 2, catalog.tracks(&missing)).await else {
                 return Next::Failed;
             };
+            // Nothing at all is rather a fault than an answer. It is believed when it stays.
+            if found.is_empty() && tries < 3 {
+                return Next::Failed;
+            }
             self.likes.found(&missing, &found);
             self.show_like();
         }
@@ -244,6 +256,8 @@ impl SpotifyPlayer {
         let Some(song) = self.current() else {
             return;
         };
+        // Held to the end: an older sign must not come after a newer one.
+        let mut last = self.like_told.lock().unwrap_or_else(|p| p.into_inner());
         let (shown, verdict) = (self.likes.shown(&song.uri), self.likes.verdict(&song.uri));
         if song.here {
             if let Some(player) = self.local.get() {
@@ -267,7 +281,6 @@ impl SpotifyPlayer {
             return;
         }
         let told = Some((song.uri, verdict));
-        let mut last = self.like_told.lock().unwrap_or_else(|p| p.into_inner());
         if *last != told {
             *last = told;
             // Neither the song nor its URI: the log may be shown to somebody.

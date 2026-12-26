@@ -217,6 +217,25 @@ async fn of_several_taps_only_the_last_one_counts() {
     assert_eq!(car.changes(), [format!("{} true", song("not"))]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_empty_answer_is_no_plus_and_the_music_loads_first() {
+    let car = Car::new(false).await;
+    *car.local.stock.lock().unwrap() = Stock {
+        playing: Some(Loaded::default()),
+        ..Stock::default()
+    };
+    let many = (0..40).map(|n| song(&format!("m{n}")));
+    let lines = many.map(|uri| format!("{uri} true"));
+    car.catalog.changes.lock().unwrap().extend(lines);
+    car.catalog.empty.store(true, Ordering::SeqCst);
+    car.start("same");
+    // The song itself is known; of the library nothing comes.
+    assert_eq!(car.after(9).await, None);
+    car.catalog.empty.store(false, Ordering::SeqCst);
+    assert_eq!(car.after(40).await, Some(true));
+    assert!(car.catalog.most.load(Ordering::SeqCst) <= FEW_BESIDE);
+}
+
 #[test]
 fn the_pauses_grow() {
     let waits = |next: Next| [1, 2, 5, 40].map(|tries| next.wait(tries).as_secs());

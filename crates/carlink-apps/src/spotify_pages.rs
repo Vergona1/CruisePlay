@@ -1287,6 +1287,10 @@ pub(crate) mod fake {
         pub(crate) releases: HashMap<String, (Vec<String>, &'static str)>,
         /// Neither the library nor records come.
         pub(crate) down: AtomicBool,
+        /// Several records at once are answered with none.
+        pub(crate) empty: AtomicBool,
+        /// The most records asked for at once.
+        pub(crate) most: AtomicUsize,
         /// The library takes no changes.
         pub(crate) closed: bool,
         /// Songs whose records were asked for.
@@ -1342,6 +1346,10 @@ pub(crate) mod fake {
                 std::future::pending::<()>().await;
             }
             self.up()?;
+            self.most.fetch_max(uris.len(), Ordering::SeqCst);
+            if self.empty.load(Ordering::SeqCst) && uris.len() > 1 {
+                return Ok(Vec::new());
+            }
             self.asked.lock().unwrap().extend_from_slice(uris);
             let release = |uri: &String| self.releases.get(uri).cloned().unwrap_or_default();
             // The other way round, to see that the order is put right.

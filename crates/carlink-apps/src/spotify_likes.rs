@@ -101,6 +101,8 @@ struct State {
     /// Recordings learned since the file was written, and when that was.
     unwritten: usize,
     written: Option<Instant>,
+    /// Songs were still missing when it was last looked whether to write.
+    learning: bool,
 }
 
 impl Default for State {
@@ -115,6 +117,7 @@ impl Default for State {
             wishes: HashMap::new(),
             unwritten: 0,
             written: None,
+            learning: false,
         }
     }
 }
@@ -197,8 +200,10 @@ impl Wish<'_> {
 
 impl Drop for Wish<'_> {
     fn drop(&mut self) {
-        if !self.is_over() {
-            self.likes.lock().wishes.remove(&self.uri);
+        // In one go: a new tap may come at any time.
+        let mut state = self.likes.lock();
+        if state.wishes.get(&self.uri).map(|wish| wish.1) == Some(self.number) {
+            state.wishes.remove(&self.uri);
         }
     }
 }
@@ -267,9 +272,13 @@ impl Likes {
         };
         let mut state = self.lock();
         if state.account != account {
+            // A tap can come before anybody asked whose likes these are.
+            let first = state.account.is_empty();
+            let wishes = std::mem::take(&mut state.wishes);
             *state = State {
                 account: account.into(),
                 recordings: known,
+                wishes: if first { wishes } else { HashMap::new() },
                 ..State::default()
             };
         }
@@ -378,8 +387,10 @@ impl Likes {
             let mut state = self.lock();
             let learning = state.missing().next().is_some();
             let rested = state.written.is_none_or(|at| at.elapsed() >= WRITE_EVERY);
-            let due =
-                state.unwritten >= WRITE_AFTER || (state.unwritten > 0 && !learning && rested);
+            // The last ones of many are written at once: the drive may end soon.
+            let ended = std::mem::replace(&mut state.learning, learning) && !learning;
+            let due = state.unwritten >= WRITE_AFTER
+                || (state.unwritten > 0 && !learning && (rested || ended));
             let State {
                 saved: Some(saved),
                 recordings,
@@ -404,6 +415,8 @@ impl Likes {
             tokio::task::spawn_blocking(move || fsutil::write_atomic_private(&file, &bytes));
         if !matches!(written.await, Ok(Ok(()))) {
             tracing::debug!("the recordings of the liked songs could not be stored");
+            // Tried again when it is time.
+            self.lock().unwritten += 1;
         }
     }
 
@@ -502,6 +515,19 @@ mod tests {
         assert_eq!(likes.verdict(&a), Verdict::Liked(How::Direct));
     }
 
+    #[tokio::test]
+    async fn a_tap_before_the_account_is_known_stays_on_the_screen() {
+        let likes = Likes::default();
+        let a = uri("track", "a");
+        let wish = likes.wish(&a, true);
+        likes.of("me").await;
+        assert!(!wish.is_over());
+        assert_eq!(likes.shown(&a), Some(true));
+        // Another account has nothing to do with it.
+        likes.of("you").await;
+        assert_eq!(likes.shown(&a), None);
+    }
+
     #[test]
     fn without_the_library_the_word_about_one_song_counts() {
         let likes = Likes::default();
@@ -546,6 +572,13 @@ mod tests {
         };
         assert_eq!(missing("me").await, 1, "only the new one is asked for");
         assert_eq!(missing("you").await, 3);
+        // The last ones of many do not wait.
+        library(&likes, &["a", "b", "c", "d", "e"]);
+        likes.found(&[], &[record("d", &[], None)]);
+        likes.write().await;
+        likes.found(&[], &[record("e", &[], None)]);
+        likes.write().await;
+        assert_eq!(missing("me").await, 0);
         // Cut off or full of zeros: as if there was none.
         std::fs::write(&file, &text[..text.len() / 2]).unwrap();
         assert_eq!(missing("me").await, 3);
