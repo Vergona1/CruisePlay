@@ -29,6 +29,7 @@ use crate::{
     local_file::{LocalFileLookup, create_local_file_lookup},
     metadata::audio::{AudioFileFormat, AudioFiles, AudioItem},
     mixer::VolumeGetter,
+    stretch::Stretch,
 };
 use futures_util::{
     StreamExt, TryFutureExt, future, future::FusedFuture,
@@ -92,6 +93,23 @@ const AHEAD_RETRY: Duration = Duration::from_secs(30);
 /// never answer it, and the tracks after it wait for it.
 const AHEAD_LIMIT: Duration = Duration::from_secs(45);
 
+/// The speeds that still can be understood, per cent.
+const MIN_SPEED: u16 = 50;
+const MAX_SPEED: u16 = 300;
+
+/// Only speech is played faster or slower.
+fn speed_of(track_id: &SpotifyUri, episode_speed: u16) -> u16 {
+    match track_id {
+        SpotifyUri::Episode { .. } => episode_speed,
+        _ => 100,
+    }
+}
+
+/// How long it takes to hear this much of a track.
+fn heard_in(of_track: Duration, speed: u16) -> Duration {
+    of_track * 100 / u32::from(speed)
+}
+
 type Loader = Pin<Box<dyn FusedFuture<Output = Result<PlayerLoadedTrackData, ()>> + Send>>;
 
 /// A track that is loaded long before it is played.
@@ -139,6 +157,13 @@ struct PlayerInternal {
     normalisation_knee_factor: f64,
 
     auto_normalise_as_album: bool,
+    /// The gain of the normalisation as it is now. It moves to the one of the track, so that
+    /// nothing clicks when the normalisation is turned on or off.
+    gain: f64,
+
+    /// How fast episodes play, per cent.
+    episode_speed: u16,
+    stretch: Stretch,
 
     player_id: usize,
     play_request_id_generator: SeqGenerator<u64>,
@@ -168,6 +193,11 @@ enum PlayerCommand {
     SetSinkEventCallback(Option<SinkEventCallback>),
     EmitVolumeChangedEvent(u16),
     SetAutoNormaliseAsAlbum(bool),
+    SetSound {
+        bitrate: Bitrate,
+        normalisation: bool,
+    },
+    SetEpisodeSpeed(u16),
     EmitSessionDisconnectedEvent {
         connection_id: String,
         user_name: String,
@@ -560,6 +590,10 @@ impl Player {
                 normalisation_knee_factor,
 
                 auto_normalise_as_album: false,
+                gain: 1.0,
+
+                episode_speed: 100,
+                stretch: Stretch::default(),
 
                 player_id,
                 play_request_id_generator: SeqGenerator::new(0),
@@ -670,6 +704,21 @@ impl Player {
 
     pub fn set_auto_normalise_as_album(&self, setting: bool) {
         self.command(PlayerCommand::SetAutoNormaliseAsAlbum(setting));
+    }
+
+    /// Changes the sound while it plays. The normalisation counts at once, the bitrate for
+    /// tracks that are loaded from now on.
+    pub fn set_sound(&self, bitrate: Bitrate, normalisation: bool) {
+        self.command(PlayerCommand::SetSound {
+            bitrate,
+            normalisation,
+        });
+    }
+
+    /// How fast episodes play, per cent, with the pitch they have. Tracks are not changed.
+    /// All positions stay those in the episode.
+    pub fn set_episode_speed(&self, percent: u16) {
+        self.command(PlayerCommand::SetEpisodeSpeed(percent));
     }
 
     pub fn emit_filter_explicit_content_changed_event(&self, filter: bool) {
@@ -1509,6 +1558,7 @@ impl Future for PlayerInternal {
 
             if self.state.is_playing() {
                 self.ensure_sink_running();
+                let speed = self.speed();
 
                 if let PlayerState::Playing {
                     ref track_id,
@@ -1565,7 +1615,10 @@ impl Future for PlayerInternal {
                                                             )
                                                         {
                                                             if let Some(lag) =
-                                                                lag.checked_sub(new_stream_position)
+                                                                lag.checked_sub(heard_in(
+                                                                    new_stream_position,
+                                                                    speed,
+                                                                ))
                                                             {
                                                                 notify |=
                                                                     lag >= Duration::from_secs(1)
@@ -1577,8 +1630,9 @@ impl Future for PlayerInternal {
                                                 };
 
                                             if notify_about_position {
-                                                *reported_nominal_start_time =
-                                                    now.checked_sub(new_stream_position);
+                                                *reported_nominal_start_time = now.checked_sub(
+                                                    heard_in(new_stream_position, speed),
+                                                );
                                                 self.send_event(PlayerEvent::PositionCorrection {
                                                     play_request_id,
                                                     track_id: track_id.clone(),
@@ -1720,9 +1774,7 @@ impl PlayerInternal {
                 }
             }
             free &= match &self.ahead[i].state {
-                AheadState::Ready(track) => {
-                    track.stream_loader_controller.range_to_end_available()
-                }
+                AheadState::Ready(track) => track.stream_loader_controller.range_to_end_available(),
                 AheadState::Failed(_) => true,
                 _ => false,
             };
@@ -1947,6 +1999,7 @@ impl PlayerInternal {
                 let track_id = track_id.clone();
 
                 self.state.paused_to_playing();
+                self.renew_nominal_start_time();
                 self.send_event(PlayerEvent::Playing {
                     track_id,
                     play_request_id,
@@ -2001,108 +2054,27 @@ impl PlayerInternal {
     ) {
         match packet {
             Some((_, mut packet)) => {
-                if !packet.is_empty() {
-                    if let AudioPacket::Samples(ref mut data) = packet {
-                        // Get the volume for the packet. In the case of hardware volume control
-                        // this will always be 1.0 (no change).
-                        let volume = self.volume_getter.attenuation_factor();
-
-                        // For the basic normalisation method, a normalisation factor of 1.0
-                        // indicates that there is nothing to normalise (all samples should pass
-                        // unaltered). For the dynamic method, there may still be peaks that we
-                        // want to shave off.
-                        //
-                        // No matter the case we apply volume attenuation last if there is any.
-                        match (self.config.normalisation, self.config.normalisation_method) {
-                            (false, _) => {
-                                if volume < 1.0 {
-                                    for sample in data.iter_mut() {
-                                        *sample *= volume;
-                                    }
-                                }
-                            }
-                            (true, NormalisationMethod::Dynamic) => {
-                                // zero-cost shorthands
-                                let threshold_db = self.config.normalisation_threshold_dbfs;
-                                let knee_db = self.config.normalisation_knee_db;
-                                let attack_cf = self.config.normalisation_attack_cf;
-                                let release_cf = self.config.normalisation_release_cf;
-
-                                for sample in data.iter_mut() {
-                                    // Feedforward limiter in the log domain
-                                    // After: Giannoulis, D., Massberg, M., & Reiss, J.D. (2012).
-                                    // Digital Dynamic Range Compressor Design—A Tutorial and
-                                    // Analysis. Journal of The Audio Engineering Society, 60,
-                                    // 399-408.
-
-                                    // This implementation assumes audio is stereo.
-
-                                    // step 0: apply gain stage
-                                    *sample *= normalisation_factor;
-
-                                    // step 1-4: half-wave rectification and conversion into dB, and
-                                    // gain computer with soft knee and subtractor
-                                    let limiter_db = {
-                                        // Add slight DC offset. Some samples are silence, which is
-                                        // -inf dB and gets the limiter stuck. Adding a small
-                                        // positive offset prevents this.
-                                        *sample += f64::MIN_POSITIVE;
-
-                                        let bias_db = ratio_to_db(sample.abs()) - threshold_db;
-                                        let knee_boundary_db = bias_db * 2.0;
-                                        if knee_boundary_db < -knee_db {
-                                            0.0
-                                        } else if knee_boundary_db.abs() <= knee_db {
-                                            let term = knee_boundary_db + knee_db;
-                                            term * term * self.normalisation_knee_factor
-                                        } else {
-                                            bias_db
-                                        }
-                                    };
-
-                                    // track left/right channel
-                                    let channel = self.normalisation_channel;
-                                    self.normalisation_channel ^= 1;
-
-                                    // step 5: smooth, decoupled peak detector for each channel
-                                    // Use direct references to reduce repeated array indexing
-                                    let integrator = &mut self.normalisation_integrators[channel];
-                                    let peak = &mut self.normalisation_peaks[channel];
-
-                                    *integrator = f64::max(
-                                        limiter_db,
-                                        release_cf * *integrator + (1.0 - release_cf) * limiter_db,
-                                    );
-                                    *peak = attack_cf * *peak + (1.0 - attack_cf) * *integrator;
-
-                                    // steps 6-8: conversion into level and multiplication into gain
-                                    // stage. Find maximum peak across both channels to couple the
-                                    // gain and maintain stereo imaging.
-                                    let max_peak = f64::max(
-                                        self.normalisation_peaks[0],
-                                        self.normalisation_peaks[1],
-                                    );
-                                    *sample *= db_to_ratio(-max_peak) * volume;
-                                }
-                            }
-                            (true, NormalisationMethod::Basic) => {
-                                if normalisation_factor < 1.0 || volume < 1.0 {
-                                    for sample in data.iter_mut() {
-                                        *sample *= normalisation_factor * volume;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if let Err(e) = self.sink.write(packet, &mut self.converter) {
-                        error!("{e}");
-                        self.handle_pause();
+                if let AudioPacket::Samples(ref mut data) = packet {
+                    let speed = self.speed();
+                    if speed != 100 || !self.stretch.is_empty() {
+                        *data = self.stretch.push(data, speed);
                     }
                 }
+
+                self.write_packet(packet, normalisation_factor);
             }
 
             None => {
+                // the last moment that waited for more
+                let rest = self.stretch.finish();
+                if !rest.is_empty() {
+                    self.write_packet(AudioPacket::Samples(rest), normalisation_factor);
+                    if !self.state.is_playing() {
+                        // the sink failed: it is paused at the end
+                        return;
+                    }
+                }
+
                 self.state.playing_to_end_of_track();
                 if let PlayerState::EndOfTrack {
                     ref track_id,
@@ -2122,6 +2094,172 @@ impl PlayerInternal {
         }
     }
 
+    fn write_packet(&mut self, mut packet: AudioPacket, normalisation_factor: f64) {
+        if !packet.is_empty() {
+            if let AudioPacket::Samples(ref mut data) = packet {
+                // Get the volume for the packet. In the case of hardware volume control
+                // this will always be 1.0 (no change).
+                let volume = self.volume_getter.attenuation_factor();
+
+                // For the basic normalisation method, a normalisation factor of 1.0
+                // indicates that there is nothing to normalise (all samples should pass
+                // unaltered). For the dynamic method, there may still be peaks that we
+                // want to shave off.
+                //
+                // No matter the case we apply volume attenuation last if there is any.
+                let normalisation = self.config.normalisation || self.gain != 1.0;
+                match (normalisation, self.config.normalisation_method) {
+                    (false, _) => {
+                        if volume < 1.0 {
+                            for sample in data.iter_mut() {
+                                *sample *= volume;
+                            }
+                        }
+                    }
+                    (true, NormalisationMethod::Dynamic) => {
+                        // zero-cost shorthands
+                        let threshold_db = self.config.normalisation_threshold_dbfs;
+                        let knee_db = self.config.normalisation_knee_db;
+                        let attack_cf = self.config.normalisation_attack_cf;
+                        let release_cf = self.config.normalisation_release_cf;
+
+                        // from one end to the other in a tenth of a second
+                        let gain_step = 10.0 / f64::from(SAMPLES_PER_SECOND);
+
+                        for sample in data.iter_mut() {
+                            // Feedforward limiter in the log domain
+                            // After: Giannoulis, D., Massberg, M., & Reiss, J.D. (2012).
+                            // Digital Dynamic Range Compressor Design—A Tutorial and
+                            // Analysis. Journal of The Audio Engineering Society, 60,
+                            // 399-408.
+
+                            // This implementation assumes audio is stereo.
+
+                            // step 0: apply gain stage
+                            let missing = normalisation_factor - self.gain;
+                            self.gain += missing.clamp(-gain_step, gain_step);
+                            *sample *= self.gain;
+
+                            // step 1-4: half-wave rectification and conversion into dB, and
+                            // gain computer with soft knee and subtractor
+                            let limiter_db = {
+                                // Add slight DC offset. Some samples are silence, which is
+                                // -inf dB and gets the limiter stuck. Adding a small
+                                // positive offset prevents this.
+                                *sample += f64::MIN_POSITIVE;
+
+                                let bias_db = ratio_to_db(sample.abs()) - threshold_db;
+                                let knee_boundary_db = bias_db * 2.0;
+                                if knee_boundary_db < -knee_db {
+                                    0.0
+                                } else if knee_boundary_db.abs() <= knee_db {
+                                    let term = knee_boundary_db + knee_db;
+                                    term * term * self.normalisation_knee_factor
+                                } else {
+                                    bias_db
+                                }
+                            };
+
+                            // track left/right channel
+                            let channel = self.normalisation_channel;
+                            self.normalisation_channel ^= 1;
+
+                            // step 5: smooth, decoupled peak detector for each channel
+                            // Use direct references to reduce repeated array indexing
+                            let integrator = &mut self.normalisation_integrators[channel];
+                            let peak = &mut self.normalisation_peaks[channel];
+
+                            *integrator = f64::max(
+                                limiter_db,
+                                release_cf * *integrator + (1.0 - release_cf) * limiter_db,
+                            );
+                            *peak = attack_cf * *peak + (1.0 - attack_cf) * *integrator;
+
+                            // steps 6-8: conversion into level and multiplication into gain
+                            // stage. Find maximum peak across both channels to couple the
+                            // gain and maintain stereo imaging.
+                            let max_peak =
+                                f64::max(self.normalisation_peaks[0], self.normalisation_peaks[1]);
+                            *sample *= db_to_ratio(-max_peak) * volume;
+                        }
+                    }
+                    (true, NormalisationMethod::Basic) => {
+                        if normalisation_factor < 1.0 || volume < 1.0 {
+                            for sample in data.iter_mut() {
+                                *sample *= normalisation_factor * volume;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Err(e) = self.sink.write(packet, &mut self.converter) {
+                error!("{e}");
+                self.handle_pause();
+            }
+        }
+    }
+
+    fn normalisation_factor(&self, data: NormalisationData) -> f64 {
+        let mut config = self.config.clone();
+        if config.normalisation_type == NormalisationType::Auto {
+            if self.auto_normalise_as_album {
+                config.normalisation_type = NormalisationType::Album;
+            } else {
+                config.normalisation_type = NormalisationType::Track;
+            }
+        };
+        NormalisationData::get_factor(&config, data)
+    }
+
+    fn handle_command_set_sound(&mut self, bitrate: Bitrate, normalisation: bool) {
+        self.config.bitrate = bitrate;
+        self.config.normalisation = normalisation;
+
+        if let PlayerState::Playing {
+            normalisation_data, ..
+        }
+        | PlayerState::Paused {
+            normalisation_data, ..
+        } = self.state
+        {
+            let factor = self.normalisation_factor(normalisation_data);
+            if let PlayerState::Playing {
+                ref mut normalisation_factor,
+                ..
+            }
+            | PlayerState::Paused {
+                ref mut normalisation_factor,
+                ..
+            } = self.state
+            {
+                *normalisation_factor = factor;
+            }
+        }
+    }
+
+    /// How fast the current track plays, per cent.
+    fn speed(&self) -> u16 {
+        match self.state {
+            PlayerState::Playing { ref track_id, .. } => speed_of(track_id, self.episode_speed),
+            _ => 100,
+        }
+    }
+
+    /// Counts the time anew from where the track is now.
+    fn renew_nominal_start_time(&mut self) {
+        let speed = self.speed();
+        if let PlayerState::Playing {
+            stream_position_ms,
+            ref mut reported_nominal_start_time,
+            ..
+        } = self.state
+        {
+            let position = Duration::from_millis(stream_position_ms as u64);
+            *reported_nominal_start_time = Instant::now().checked_sub(heard_in(position, speed));
+        }
+    }
+
     fn start_playback(
         &mut self,
         track_id: SpotifyUri,
@@ -2135,16 +2273,9 @@ impl PlayerInternal {
 
         let position_ms = loaded_track.stream_position_ms;
 
-        let mut config = self.config.clone();
-        if config.normalisation_type == NormalisationType::Auto {
-            if self.auto_normalise_as_album {
-                config.normalisation_type = NormalisationType::Album;
-            } else {
-                config.normalisation_type = NormalisationType::Track;
-            }
-        };
-        let normalisation_factor =
-            NormalisationData::get_factor(&config, loaded_track.normalisation_data);
+        let normalisation_factor = self.normalisation_factor(loaded_track.normalisation_data);
+        self.gain = normalisation_factor;
+        self.stretch.clear();
 
         if start_playback {
             self.ensure_sink_running();
@@ -2170,6 +2301,7 @@ impl PlayerInternal {
                 suggested_to_preload_next_track: false,
                 is_explicit: loaded_track.is_explicit,
             };
+            self.renew_nominal_start_time();
         } else {
             self.ensure_sink_stopped(false);
 
@@ -2501,6 +2633,7 @@ impl PlayerInternal {
                     } = self.state
                     {
                         *stream_position_ms = new_position_ms;
+                        self.stretch.clear();
 
                         self.send_event(PlayerEvent::Seeked {
                             play_request_id,
@@ -2518,14 +2651,7 @@ impl PlayerInternal {
         // ensure we have a bit of a buffer of downloaded data
         self.preload_data_before_playback()?;
 
-        if let PlayerState::Playing {
-            ref mut reported_nominal_start_time,
-            ..
-        } = self.state
-        {
-            *reported_nominal_start_time =
-                Instant::now().checked_sub(Duration::from_millis(position_ms as u64));
-        }
+        self.renew_nominal_start_time();
 
         Ok(())
     }
@@ -2603,6 +2729,16 @@ impl PlayerInternal {
 
             PlayerCommand::SetAutoNormaliseAsAlbum(setting) => {
                 self.auto_normalise_as_album = setting
+            }
+
+            PlayerCommand::SetSound {
+                bitrate,
+                normalisation,
+            } => self.handle_command_set_sound(bitrate, normalisation),
+
+            PlayerCommand::SetEpisodeSpeed(percent) => {
+                self.episode_speed = percent.clamp(MIN_SPEED, MAX_SPEED);
+                self.renew_nominal_start_time();
             }
 
             PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => {
@@ -2764,6 +2900,17 @@ impl fmt::Debug for PlayerCommand {
                 .debug_tuple("SetAutoNormaliseAsAlbum")
                 .field(&setting)
                 .finish(),
+            PlayerCommand::SetSound {
+                bitrate,
+                normalisation,
+            } => f
+                .debug_tuple("SetSound")
+                .field(&bitrate)
+                .field(&normalisation)
+                .finish(),
+            PlayerCommand::SetEpisodeSpeed(percent) => {
+                f.debug_tuple("SetEpisodeSpeed").field(&percent).finish()
+            }
             PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => f
                 .debug_tuple("EmitFilterExplicitContentChangedEvent")
                 .field(&filter)
@@ -2921,11 +3068,247 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        NUM_CHANNELS, SAMPLE_RATE, audio_backend::SinkResult, decoder::DecoderResult,
+        mixer::NoOpVolume,
+    };
+    use librespot_core::SessionConfig;
+
+    const PACKET: usize = 1024;
+    const FRAMES_A_MS: f64 = SAMPLE_RATE as f64 / 1000.0;
+
+    /// A tone of 220 Hz.
+    struct Tone {
+        frame: usize,
+        frames: usize,
+        loud: f64,
+    }
+
+    impl AudioDecoder for Tone {
+        fn seek(&mut self, position_ms: u32) -> DecoderResult<u32> {
+            self.frame = (f64::from(position_ms) * FRAMES_A_MS) as usize;
+            Ok(position_ms)
+        }
+
+        fn next_packet(&mut self) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket)>> {
+            if self.frame >= self.frames {
+                return Ok(None);
+            }
+            let position = AudioPacketPosition {
+                position_ms: (self.frame as f64 / FRAMES_A_MS) as u32,
+                skipped: false,
+            };
+            let mut samples = Vec::new();
+            for frame in self.frame..self.frame + PACKET {
+                let turn = frame as f64 * 220.0 / f64::from(SAMPLE_RATE);
+                let sample = (turn * std::f64::consts::TAU).sin() * self.loud;
+                samples.extend([sample; NUM_CHANNELS as usize]);
+            }
+            self.frame += PACKET;
+            Ok(Some((position, AudioPacket::Samples(samples))))
+        }
+    }
+
+    struct Tape(Arc<Mutex<Vec<f64>>>);
+
+    impl Sink for Tape {
+        fn write(&mut self, packet: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+            let mut tape = self.0.lock().unwrap();
+            tape.extend_from_slice(packet.samples().unwrap());
+            Ok(())
+        }
+    }
+
+    fn song(track_id: &SpotifyUri, seconds: usize, gain_db: f64) -> PlayerLoadedTrackData {
+        PlayerLoadedTrackData {
+            decoder: Box::new(Tone {
+                frame: 0,
+                frames: seconds * SAMPLE_RATE as usize,
+                loud: 0.2,
+            }),
+            normalisation_data: NormalisationData {
+                track_gain_db: gain_db,
+                ..Default::default()
+            },
+            stream_loader_controller: StreamLoaderController::from_local_file(1),
+            audio_item: made_up(track_id.clone()),
+            bytes_per_second: 0,
+            duration_ms: seconds as u32 * 1000,
+            stream_position_ms: 0,
+            is_explicit: false,
+        }
+    }
+
+    /// Plays to the end with the real loop. `at` commands come once so many seconds were heard.
+    fn play(
+        uri: &str,
+        seconds: usize,
+        gain_db: f64,
+        mut at: Vec<(f64, PlayerCommand)>,
+    ) -> (Vec<f64>, Vec<PlayerEvent>) {
+        let track_id = SpotifyUri::from_uri(uri).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _here = runtime.enter();
+        let tape = Arc::new(Mutex::new(Vec::new()));
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (events, mut told) = mpsc::unbounded_channel();
+        let config = PlayerConfig::default();
+        let mut player = PlayerInternal {
+            session: Session::new(SessionConfig::default(), None),
+            commands: rx,
+            load_handles: Default::default(),
+            state: PlayerState::Stopped,
+            preload: PlayerPreload::None,
+            ahead: Vec::new(),
+            songs: Default::default(),
+            sink: Box::new(Tape(tape.clone())),
+            sink_status: SinkStatus::Closed,
+            sink_event_callback: None,
+            volume_getter: Box::new(NoOpVolume),
+            event_senders: vec![events],
+            converter: Converter::new(config.ditherer),
+            normalisation_peaks: [0.0; 2],
+            normalisation_integrators: [0.0; 2],
+            normalisation_channel: 0,
+            normalisation_knee_factor: 1.0 / (8.0 * config.normalisation_knee_db),
+            config,
+            auto_normalise_as_album: false,
+            gain: 1.0,
+            episode_speed: 100,
+            stretch: Stretch::default(),
+            player_id: 0,
+            play_request_id_generator: SeqGenerator::new(0),
+            last_progress_update: Instant::now(),
+            local_file_lookup: Arc::new(create_local_file_lookup(&[])),
+        };
+        while at.first().is_some_and(|(when, _)| *when == 0.0) {
+            player.handle_command(at.remove(0).1).unwrap();
+        }
+        let song = song(&track_id, seconds, gain_db);
+        player.start_playback(track_id, 1, song, true);
+
+        // the loop only comes back when it is over, so the sink sends the commands
+        struct Script {
+            tape: Tape,
+            at: Vec<(f64, PlayerCommand)>,
+            commands: mpsc::UnboundedSender<PlayerCommand>,
+        }
+        impl Sink for Script {
+            fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
+                self.tape.write(packet, converter)?;
+                let heard = seconds_of(&self.tape.0.lock().unwrap());
+                while self.at.first().is_some_and(|(when, _)| *when <= heard) {
+                    let _ = self.commands.send(self.at.remove(0).1);
+                }
+                Ok(())
+            }
+        }
+        player.sink = Box::new(Script {
+            tape: Tape(tape.clone()),
+            at,
+            commands,
+        });
+        runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_millis(50), &mut player).await;
+        });
+        let heard = tape.lock().unwrap().clone();
+        let mut events = Vec::new();
+        while let Ok(event) = told.try_recv() {
+            events.push(event);
+        }
+        (heard, events)
+    }
+
+    fn seconds_of(samples: &[f64]) -> f64 {
+        samples.len() as f64 / f64::from(SAMPLES_PER_SECOND)
+    }
+
+    fn hertz(samples: &[f64]) -> f64 {
+        let left: Vec<f64> = samples.iter().step_by(2).copied().collect();
+        let ups = left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0);
+        ups.count() as f64 / seconds_of(samples)
+    }
+
+    fn loudest(samples: &[f64]) -> f64 {
+        samples.iter().fold(0.0, |most, s| s.abs().max(most))
+    }
+
+    const SONG: &str = "spotify:track:0000000000000000000001";
+    const EPISODE: &str = "spotify:episode:0000000000000000000001";
 
     #[test]
-    fn a_song_keeps_the_uri_it_was_asked_by() {
-        let uri = |end: char| SpotifyUri::from_uri(&format!("spotify:track:{end:0>22}")).unwrap();
-        let item = |of: SpotifyUri| AudioItem {
+    fn an_episode_plays_faster_and_ends_as_always() {
+        let speed = |percent| vec![(0.0, PlayerCommand::SetEpisodeSpeed(percent))];
+        for (uri, percent, wanted) in [
+            (EPISODE, 150, 20.0),
+            (EPISODE, 80, 37.5),
+            (EPISODE, 100, 30.0),
+            (SONG, 200, 30.0),
+        ] {
+            let (heard, events) = play(uri, 30, 0.0, speed(percent));
+            let seconds = seconds_of(&heard);
+            assert!((seconds - wanted).abs() < 0.1, "{percent}: {seconds}");
+            assert!((hertz(&heard) - 220.0).abs() < 4.0, "{}", hertz(&heard));
+            let ends = events
+                .iter()
+                .filter(|e| matches!(e, PlayerEvent::EndOfTrack { .. }));
+            assert_eq!(ends.count(), 1);
+            let corrected = |e: &PlayerEvent| matches!(e, PlayerEvent::PositionCorrection { .. });
+            assert!(!events.iter().any(corrected), "the time was right");
+        }
+    }
+
+    #[test]
+    fn the_speed_changes_while_it_plays_and_a_jump_lands_in_the_episode() {
+        let at = vec![
+            (5.0, PlayerCommand::SetEpisodeSpeed(200)),
+            (10.0, PlayerCommand::Seek(50_000)),
+            (13.0, PlayerCommand::SetEpisodeSpeed(100)),
+        ];
+        let (heard, events) = play(EPISODE, 60, 0.0, at);
+        // 5 s, then 5 s twice as fast, from 50 s on 3 s twice as fast, and 4 s
+        assert!(
+            (seconds_of(&heard) - 17.0).abs() < 0.3,
+            "{}",
+            seconds_of(&heard)
+        );
+        let seeked = |e: &PlayerEvent| {
+            matches!(
+                e,
+                PlayerEvent::Seeked {
+                    position_ms: 50_000,
+                    ..
+                }
+            )
+        };
+        assert!(events.iter().any(seeked));
+    }
+
+    #[test]
+    fn a_loud_song_gets_quieter_at_once_and_without_a_click() {
+        let sound = |normalisation| PlayerCommand::SetSound {
+            bitrate: Bitrate::Bitrate160,
+            normalisation,
+        };
+        let at = vec![(3.0, sound(true)), (6.0, sound(false))];
+        let (heard, _) = play(SONG, 9, -6.0, at);
+        let part = |from: f64, to: f64| {
+            let at = |s: f64| (s * f64::from(SAMPLES_PER_SECOND)) as usize / 2 * 2;
+            &heard[at(from)..at(to)]
+        };
+        assert!((loudest(part(1.0, 2.9)) - 0.2).abs() < 0.001);
+        assert!((loudest(part(3.3, 5.9)) - 0.2 * db_to_ratio(-6.0)).abs() < 0.002);
+        assert!((loudest(part(6.3, 8.9)) - 0.2).abs() < 0.001);
+        let left: Vec<f64> = heard.iter().step_by(2).copied().collect();
+        let steepest = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f64::max);
+        assert!(steepest < 0.2 * std::f64::consts::TAU * 220.0 / f64::from(SAMPLE_RATE) * 1.05);
+    }
+
+    fn made_up(of: SpotifyUri) -> AudioItem {
+        AudioItem {
             uri: of.to_uri().unwrap(),
             track_id: of,
             files: Default::default(),
@@ -2944,9 +3327,14 @@ mod tests {
                 disc_number: None,
                 path: Default::default(),
             },
-        };
+        }
+    }
+
+    #[test]
+    fn a_song_keeps_the_uri_it_was_asked_by() {
+        let uri = |end: char| SpotifyUri::from_uri(&format!("spotify:track:{end:0>22}")).unwrap();
         for played in ['1', '2'] {
-            let told = as_asked(item(uri(played)), uri('1'));
+            let told = as_asked(made_up(uri(played)), uri('1'));
             assert_eq!(told.uri, uri('1').to_uri().unwrap());
             assert_eq!(told.track_id, uri('1'));
             assert_eq!((told.name.as_str(), told.duration_ms), ("Song", 1000));

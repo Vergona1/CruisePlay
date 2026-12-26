@@ -20,3 +20,13 @@ last 30 seconds. In a car the network can be gone by then.
   liked, and a tap would save a second release. The files, names and length are those of the
   release that plays. The key was always requested with the id asked for and the file that
   plays; that is as in librespot.
+- `stretch.rs` and `Player::set_episode_speed`: episodes play faster or slower with the pitch
+  they have (WSOLA, between the decoder and the loudness). At 100 per cent, and for songs
+  always, the samples are not touched. All positions and lengths stay those of the episode; only
+  the check whether the sound is late counts by the speed.
+- `Player::set_sound`: the bitrate and the normalisation change while the player lives. The
+  normalisation moves to its gain in a tenth of a second. The bitrate counts for songs that are
+  loaded from then on, and what was loaded ahead stays: it may be all there is without a network.
+
+The tests of `player.rs` run the real loop with a made-up decoder. How to run them is in the
+PATCHES.md of librespot-connect; name `librespot-playback` instead.
