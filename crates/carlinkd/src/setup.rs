@@ -13,15 +13,15 @@ use carlink_core::input::{InputEvent, TouchEvent, TouchPhase};
 use carlink_core::ipc::PairingState;
 use carlink_core::services::{AppLauncher, VideoPlayer};
 use carlink_core::{
-    AppId, CoreEvent, DisplayInfo, EventBus, LinkPhase, LinkStatus, NavApp, ServiceError,
-    ServiceResult, Shutdown, ToastLevel,
+    AppId, CoreEvent, DisplayInfo, EventBus, GreetName, LinkPhase, LinkStatus, NavApp,
+    ServiceError, ServiceResult, Shutdown, ToastLevel,
 };
 use carlink_phone::BluetoothPairing;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::hub::{Hub, Snapshot};
-use crate::settings::Settings;
+use crate::settings::{GREET_NAME, Settings};
 
 /// How many warnings the page shows.
 const HINTS: usize = 5;
@@ -215,6 +215,7 @@ impl SetupHost for Host {
                 low_voltage,
                 pairing_phone: now.pairing.bluetooth_discoverable,
                 phone_asks: phone_asks(&now.pairing),
+                greets: !self.settings.current().shell.greet_name.is_empty(),
                 hints: self.hints.list(),
             }
         })
@@ -277,6 +278,13 @@ impl SetupHost for Host {
             }
             _ => Err(ServiceError::invalid("This works in Android apps only")),
         }
+    }
+
+    async fn greet(&self, name: GreetName) -> ServiceResult<()> {
+        let saved = self.settings.set(GREET_NAME, name.expose().into()).await;
+        // The shell gets it with the settings, also one that could not be saved.
+        self.refresh.notify_one();
+        saved
     }
 
     fn keys_changed(&self) {

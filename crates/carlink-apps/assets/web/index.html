@@ -126,6 +126,15 @@
             <button id="phone-no" type="button">Refuse</button>
           </div>
         </div>
+        <form id="greet-form">
+          <label for="greet-name">Your name</label>
+          <input id="greet-name" name="greet-name" maxlength="60" autocomplete="off" spellcheck="false">
+          <p>Shown at the start. It stays in this car. <span id="greet-state"></span></p>
+          <div class="row">
+            <button type="submit">Save name</button>
+            <button id="greet-remove" type="button">Remove</button>
+          </div>
+        </form>
         <h3 id="hints-title" hidden>Last warnings</h3>
         <ul id="hints"></ul>
       </section>

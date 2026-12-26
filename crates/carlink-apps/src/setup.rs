@@ -14,7 +14,7 @@ use carlink_core::apps::SpotifyAccount;
 use carlink_core::config::Config;
 use carlink_core::nav::NavApp;
 use carlink_core::secret::Secret;
-use carlink_core::{ServiceError, ServiceResult, fsutil};
+use carlink_core::{GreetName, ServiceError, ServiceResult, fsutil};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -106,6 +106,9 @@ pub struct CarStatus {
     pub pairing_phone: bool,
     /// The phone that waits for its code to be approved.
     pub phone_asks: Option<PhoneAsks>,
+    /// Whether the start of the car screen greets somebody by name. The name itself is
+    /// not sent anywhere.
+    pub greets: bool,
     /// The last warnings that were shown on the car screen, newest first.
     pub hints: Vec<String>,
 }
@@ -130,6 +133,9 @@ pub trait SetupHost: Send + Sync {
     async fn type_text(&self, text: &str) -> ServiceResult<()>;
     /// Presses a key in the app in front.
     async fn press(&self, key: ScreenKey) -> ServiceResult<()>;
+    /// The name that the start of the car screen greets; an empty one greets nobody.
+    /// It is never logged.
+    async fn greet(&self, name: GreetName) -> ServiceResult<()>;
     /// A key was stored or removed.
     fn keys_changed(&self);
     /// The navigation app chosen in Settings.
@@ -163,6 +169,8 @@ pub enum Action {
     SpotifyStart,
     /// End it with the address the phone stopped at.
     SpotifyFinish,
+    /// Store or remove the name that the start greets.
+    GreetName,
     /// Forget a paired browser.
     Forget,
     /// Pair a phone over Bluetooth.
@@ -187,6 +195,7 @@ impl Action {
             "client-id" => Self::ClientId,
             "spotify-start" => Self::SpotifyStart,
             "spotify-finish" => Self::SpotifyFinish,
+            "greet-name" => Self::GreetName,
             "forget" => Self::Forget,
             "pair-phone" => Self::PairPhone,
             "answer-phone" => Self::AnswerPhone,
@@ -208,6 +217,12 @@ struct KeyText {
 
 #[derive(Deserialize)]
 struct ClientIdText {
+    value: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NameText {
+    /// `None` removes the name.
     value: Option<String>,
 }
 
@@ -412,6 +427,12 @@ impl Setup {
                     .await?;
                 Ok(done)
             }
+            Action::GreetName => {
+                let name: NameText = read(text)?;
+                let name = GreetName::new(&name.value.unwrap_or_default());
+                self.host()?.greet(name).await?;
+                Ok(done)
+            }
             Action::Forget => {
                 let text: ForgetText = read(text)?;
                 self.inner.pairing.revoke(&text.device_id).await?;
@@ -558,6 +579,7 @@ pub(crate) mod tests {
         pub(crate) key_changes: AtomicUsize,
         pub(crate) nav_app: std::sync::Mutex<Option<NavApp>>,
         pub(crate) on_screen: std::sync::Mutex<Vec<String>>,
+        pub(crate) greeted: std::sync::Mutex<GreetName>,
     }
 
     impl FakeHost {
@@ -571,6 +593,7 @@ pub(crate) mod tests {
         async fn status(&self) -> CarStatus {
             CarStatus {
                 link: "Connected".into(),
+                greets: !self.greeted.lock().unwrap().is_empty(),
                 hints: vec!["a hint".into()],
                 ..CarStatus::default()
             }
@@ -605,6 +628,11 @@ pub(crate) mod tests {
 
         async fn press(&self, key: ScreenKey) -> ServiceResult<()> {
             self.note(format!("press {key:?}"));
+            Ok(())
+        }
+
+        async fn greet(&self, name: GreetName) -> ServiceResult<()> {
+            *self.greeted.lock().unwrap() = name;
             Ok(())
         }
 
@@ -821,6 +849,29 @@ pub(crate) mod tests {
         assert!(setup.run(answer, b"{}").await.is_err());
         setup.run(answer, yes).await.unwrap();
         assert_eq!(*host.answers.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn the_page_learns_that_there_is_a_name_and_never_which() {
+        let dir = tempfile::tempdir().unwrap();
+        let (setup, _cfg, host) = rig(dir.path()).await;
+        assert_eq!(setup.state("d").await["car"]["greets"], false);
+        let action = Action::from_name("greet-name").unwrap();
+        let text = json!({"value": "  Alex\u{202e}\n"}).to_string();
+        let answer = setup.run(action, text.as_bytes()).await.unwrap();
+        assert_eq!(host.greeted.lock().unwrap().expose(), "Alex");
+        let state = setup.state("d").await;
+        assert_eq!(state["car"]["greets"], true);
+        assert!(!format!("{state}{answer}").contains("Alex"));
+        // What is odd is not repeated in the answer.
+        let odd = br#"{"value": ["Alex"]}"#;
+        let refused = setup.run(action, odd).await.unwrap_err();
+        assert!(!format!("{refused} {refused:?}").contains("Alex"));
+        for none in [r#"{"value": null}"#, r#"{"value": " "}"#] {
+            setup.run(action, text.as_bytes()).await.unwrap();
+            setup.run(action, none.as_bytes()).await.unwrap();
+            assert_eq!(setup.state("d").await["car"]["greets"], false);
+        }
     }
 
     #[tokio::test]

@@ -117,6 +117,7 @@ browsers. A new key works at once, without a restart.
 | `POST /api/v1/setup/client-id` | `{value}`: the Spotify client ID; kept in `<data_dir>/spotify/web_client_id`, which wins over the config file |
 | `POST /api/v1/setup/spotify-start` | `{account: "connect_device" \| "web_api"}`; answers `{url}`, the Spotify page to open on the phone or computer |
 | `POST /api/v1/setup/spotify-finish` | `{account, address}`: the address where the browser stopped |
+| `POST /api/v1/setup/greet-name` | `{value}`: the name that the start intro greets; `null` removes it. The page only learns from `car.greets` that there is one, never which |
 | `POST /api/v1/setup/forget` | `{device_id}` |
 | `POST /api/v1/setup/pair-phone` | Bluetooth pairing, as in Settings |
 | `POST /api/v1/setup/answer-phone` | `{code, accept}`: approves or refuses the phone that shows this code (`car.phone_asks`) |

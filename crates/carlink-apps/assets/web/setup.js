@@ -178,6 +178,9 @@
       if (car.low_voltage) line("Power", "The supply voltage is too low. Use a stronger USB-C supply.");
       line("Version", car.version);
       show($("pair-phone-help"), car.pairing_phone);
+      // The car tells only that there is a name.
+      $("greet-state").textContent = car.greets ? "A name is saved." : "No name is saved.";
+      $("greet-remove").disabled = !allowed || !car.greets;
       show($("hints-title"), car.hints.length > 0);
       $("hints").replaceChildren(...car.hints.map((h) => make("li", h)));
     }
@@ -238,6 +241,21 @@
         done(value ? "Client ID saved." : "Client ID removed.");
       });
     });
+
+    $("greet-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      act(ev.submitter || $("greet-name"), async () => {
+        const value = $("greet-name").value.normalize("NFC").trim();
+        if (!value) throw new Error("Type a name first.");
+        await page.change("greet-name", { value });
+        $("greet-name").value = "";
+        done("Name saved. The car greets you at its next start.");
+      });
+    });
+    $("greet-remove").addEventListener("click", () => act($("greet-remove"), async () => {
+      await page.change("greet-name", { value: null });
+      done("Name removed.");
+    }));
 
     // One Spotify sign-in: the page opens here, and its address comes back.
     function signIn(id, account, finished) {
