@@ -236,6 +236,8 @@ app_size_pct = 100
 map_quality = "automatic"
 reduce_motion = false
 touch_beside_cards = false
+intro = true
+greet_name = ""
 
 [apps.waydroid]
 enabled = true

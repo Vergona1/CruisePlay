@@ -8,13 +8,14 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use carlink_core::intro::END_MS;
 use carlink_core::ipc::{PairingState, SettingsSnapshot};
 use carlink_core::nav::Guidance;
 use carlink_core::wifi::WifiState;
 use carlink_core::{
     AndroidStatus, AppId, AppInfo, AssistantUiState, CallState, CoreEvent, Destination,
-    DisplayInfo, EventBus, LinkStatus, MotionState, NavStatus, NowPlaying, PhoneLists, ShellEvent,
-    SpotifyStatus, StarlinkStatus, TextField, VehicleState, VideoStatus,
+    DisplayInfo, EventBus, IntroStep, LinkStatus, MotionState, NavStatus, NowPlaying, PhoneLists,
+    ShellEvent, SpotifyStatus, StarlinkStatus, TextField, VehicleState, VideoStatus,
 };
 use tokio::sync::broadcast;
 
@@ -33,10 +34,20 @@ pub struct Waiting {
     again: bool,
 }
 
+/// The start intro that waits for the car or runs.
+#[derive(Debug, Clone, Copy)]
+pub struct IntroNow {
+    /// It greets somebody.
+    pub greet: bool,
+    /// When the first picture went to the car.
+    pub since: Option<tokio::time::Instant>,
+}
+
 /// The latest of every state.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub link: LinkStatus,
+    pub intro: Option<IntroNow>,
     pub display: Option<DisplayInfo>,
     pub night: Option<bool>,
     pub vehicle: Option<(Box<VehicleState>, MotionState)>,
@@ -88,7 +99,18 @@ impl Snapshot {
     }
 
     fn replay(&self, banner: Duration) -> Vec<ShellEvent> {
-        let mut out = vec![ShellEvent::Link(self.link.clone())];
+        let mut out = Vec::new();
+        // First, so that no other picture comes before it.
+        if let Some(IntroNow { greet, since }) = self.intro {
+            let since_ms = since.map(|at| at.elapsed().as_millis() as u64);
+            // One that is over is not told any more.
+            if since_ms.is_none_or(|ms| ms < END_MS[usize::from(greet)]) {
+                out.push(ShellEvent::Intro(IntroStep::Wait { greet }));
+                let run = since_ms.map(|since_ms| IntroStep::Run { since_ms });
+                out.extend(run.map(ShellEvent::Intro));
+            }
+        }
+        out.push(ShellEvent::Link(self.link.clone()));
         if let Some(display) = self.display {
             out.push(ShellEvent::Display { display });
         }
@@ -290,6 +312,18 @@ impl Hub {
         let now = &mut inner.now;
         let changed = match &event {
             ShellEvent::Link(v) => put(&mut now.link, v.clone()),
+            ShellEvent::Intro(step) => match (*step, &mut now.intro) {
+                (IntroStep::Wait { greet }, intro) => {
+                    *intro = Some(IntroNow { greet, since: None });
+                    true
+                }
+                (IntroStep::Run { .. }, Some(intro)) if intro.since.is_none() => {
+                    intro.since = Some(tokio::time::Instant::now());
+                    true
+                }
+                (IntroStep::Run { .. }, _) => false,
+                (IntroStep::Off, intro) => intro.take().is_some(),
+            },
             ShellEvent::Display { display } => put(&mut now.display, Some(*display)),
             ShellEvent::NightMode { night } => put(&mut now.night, Some(*night)),
             ShellEvent::Vehicle { state, motion } => {
@@ -397,6 +431,8 @@ impl Hub {
             CoreEvent::Dictation(v) => ShellEvent::Dictation((*v).clone()),
             CoreEvent::Toast { level, text } => ShellEvent::Toast { level, text },
             CoreEvent::ScreenOwned(_)
+            // `intro.rs` listens to it.
+            | CoreEvent::PictureStarted
             | CoreEvent::Button(_)
             | CoreEvent::Knob(_)
             | CoreEvent::Voice(_)
@@ -446,6 +482,39 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ShellEvent::Arrival { .. }))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shell_that_joins_late_hears_how_old_the_intro_is() {
+        let hub = Hub::new(20);
+        let intro = |hub: &Hub| {
+            let (replay, _rx) = hub.attach();
+            let steps = replay.into_iter().filter_map(|e| match e {
+                ShellEvent::Intro(step) => Some(step),
+                _ => None,
+            });
+            steps.collect::<Vec<_>>()
+        };
+        assert_eq!(intro(&hub), []);
+        // Nobody waits for it: it does not begin.
+        hub.show(ShellEvent::Intro(IntroStep::Run { since_ms: 0 }));
+        assert_eq!(intro(&hub), []);
+        let wait = IntroStep::Wait { greet: true };
+        hub.show(ShellEvent::Intro(wait));
+        assert_eq!(
+            hub.attach().0[0],
+            ShellEvent::Intro(wait),
+            "before all else"
+        );
+        assert_eq!(intro(&hub), [wait]);
+        hub.show(ShellEvent::Intro(IntroStep::Run { since_ms: 0 }));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(intro(&hub), [wait, IntroStep::Run { since_ms: 150 }]);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(intro(&hub), [], "it is over");
+        hub.show(ShellEvent::Intro(wait));
+        hub.show(ShellEvent::Intro(IntroStep::Off));
+        assert_eq!(intro(&hub), []);
     }
 
     #[test]

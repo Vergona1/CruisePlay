@@ -4,7 +4,7 @@
 //! the Settings screen changes goes to `<data_dir>/settings.json` and is laid
 //! over the file at every start. A change counts at once for whoever reads it
 //! through [`Settings::watch`] or [`Settings::current`]: the car screen, the
-//! assistant and the phone page.
+//! assistant and the phone page. The file may hold a name: only we can read it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,6 +17,10 @@ use tokio::sync::watch;
 
 /// The next Short comes by itself. The driver changes it on the page of YouTube as well.
 pub const SHORTS_AUTOPLAY: &str = "apps.youtube.shorts_autoplay";
+
+/// The name the start intro greets. It is saved here, sent to the car screen, and goes
+/// nowhere else: no log, no error text, no answer of the setup page.
+pub const GREET_NAME: &str = "shell.greet_name";
 
 type Saved = BTreeMap<String, Value>;
 
@@ -52,6 +56,8 @@ fn apply(cfg: &mut Config, key: &str, value: &Value) -> ServiceResult<()> {
         "shell.app_size_pct" => cfg.shell.app_size_pct = typed::<u16>(key, value)?.clamp(50, 200),
         "shell.map_quality" => cfg.shell.map_quality = typed(key, value)?,
         "shell.reduce_motion" => cfg.shell.reduce_motion = typed(key, value)?,
+        "shell.intro" => cfg.shell.intro = typed(key, value)?,
+        GREET_NAME => cfg.shell.greet_name = typed(key, value)?,
         "shell.home" => cfg.shell.home = typed::<HomeLayout>(key, value)?.tidy(),
         _ => return Err(ServiceError::invalid("this setting cannot be changed here")),
     }
@@ -130,6 +136,11 @@ impl Settings {
             let mut saved = self.lock();
             let mut cfg = Config::clone(&self.current());
             apply(&mut cfg, key, &value)?;
+            // Kept as it is shown: without what nobody sees.
+            let value = match key {
+                GREET_NAME => cfg.shell.greet_name.expose().into(),
+                _ => value,
+            };
             self.current.send_replace(Arc::new(cfg));
             saved.insert(key.to_owned(), value);
         }
@@ -138,7 +149,7 @@ impl Settings {
         let path = self.path.clone();
         let written = tokio::task::spawn_blocking(move || {
             let text = serde_json::to_vec_pretty(&saved).map_err(|e| e.to_string())?;
-            carlink_core::fsutil::write_atomic(&path, &text).map_err(|e| e.to_string())
+            carlink_core::fsutil::write_atomic_private(&path, &text).map_err(|e| e.to_string())
         })
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
@@ -191,6 +202,27 @@ mod tests {
         assert_eq!(next.shell.home, home);
         assert_eq!(next.nav.default_app, NavApp::GoogleMaps);
         assert!(!next.safety.allow_video_in_motion);
+    }
+
+    #[tokio::test]
+    async fn a_name_is_kept_clean_and_an_error_does_not_tell_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::new(Arc::new(config(dir.path())), Saved::new());
+        let typed = json!("  Al\u{200b}ex \n");
+        settings.set(GREET_NAME, typed).await.unwrap();
+        settings.set("shell.intro", json!(false)).await.unwrap();
+        assert_eq!(settings.current().shell.greet_name.expose(), "Alex");
+        let text = std::fs::read_to_string(path_of(&settings.current())).unwrap();
+        assert!(text.contains("\"Alex\""), "without what nobody sees");
+        let mut next = config(dir.path());
+        overlay(&mut next);
+        assert_eq!(next.shell.greet_name.expose(), "Alex");
+        assert!(!next.shell.intro);
+        let err = settings.set(GREET_NAME, json!(["Alex"])).await.unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("Alex"));
+        assert!(!format!("{:?}", settings.current()).contains("Alex"));
+        settings.set(GREET_NAME, json!("")).await.unwrap();
+        assert!(settings.current().shell.greet_name.is_empty());
     }
 
     #[test]

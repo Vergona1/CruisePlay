@@ -91,6 +91,9 @@ pub enum CoreEvent {
     NightMode(bool),
     /// The car borrowed (`false`) or returned (`true`) the screen.
     ScreenOwned(bool),
+    /// The first picture of this session is on its way to the car. Once for a session;
+    /// not again when the picture changes its size.
+    PictureStarted,
     /// A button edge from the car.
     Button(ButtonEvent),
     /// Knob movement from the car.

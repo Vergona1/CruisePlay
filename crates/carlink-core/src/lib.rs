@@ -13,6 +13,7 @@
 //! * [`nav`], [`apps`]: destinations, places, music, video, calls and app identifiers.
 //! * [`starlink`]: the state of the Starlink dish as the shell shows it.
 //! * [`services`]: the object-safe traits that decouple the crates.
+//! * [`intro`]: the start intro, and the name it greets.
 //! * [`ipc`]: daemon <-> shell messages (JSON lines on 127.0.0.1).
 //! * [`event`]: the daemon-internal event bus.
 //! * [`shutdown`]: cooperative shutdown signal.
@@ -26,6 +27,10 @@
 /// The product name: what the car, the phone and the UI title show.
 pub const PRODUCT_NAME: &str = "FordPiLink";
 
+/// The name in the start intro, and only there. It is plain text and may be another
+/// one than [`PRODUCT_NAME`]; one that is too long is drawn smaller.
+pub const SHOWN_NAME: &str = PRODUCT_NAME;
+
 pub mod android;
 pub mod apps;
 pub mod config;
@@ -33,6 +38,7 @@ pub mod error;
 pub mod event;
 pub mod fsutil;
 pub mod input;
+pub mod intro;
 pub mod ipc;
 pub mod media;
 pub mod nav;
@@ -64,6 +70,7 @@ pub use input::{
     Button, ButtonEvent, CarCallCommand, CarHidMessage, InputEvent, KnobEvent, SiriAction,
     TouchContact, TouchEvent, TouchPhase, VoiceTrigger,
 };
+pub use intro::{GreetName, IntroStep};
 pub use ipc::{ShellCommand, ShellEvent};
 pub use media::{
     AudioFormat, AudioStreamKind, DisplayInfo, EncodedVideo, PcmChunk, PixelFormat, VideoFrame,

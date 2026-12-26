@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use carlink_core::ipc::{IPC_VERSION, MusicCommand, SpotifyCommand, decode_line, encode_line};
-use carlink_core::{AppId, LinkPhase, ShellCommand, ShellEvent};
+use carlink_core::{AppId, IntroStep, LinkPhase, ShellCommand, ShellEvent};
 
 /// Kills the daemon when a test fails half-way.
 struct Daemon(Child);
@@ -249,6 +249,97 @@ fn the_shell_gets_the_other_size_of_the_picture_and_back() {
     shell.until("the small picture again", |e| size(e, 1334));
     // Success says that the car found nothing wrong either.
     assert!(daemon.0.wait().unwrap().success());
+}
+
+/// Drives with a name to greet, and gives what the shell heard of the intro and the log.
+fn greeted_drive(intro: bool) -> (Vec<IntroStep>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let config = dir.path().join("carlink.toml");
+    let slashes = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &config,
+        format!(
+            "[general]\ndata_dir = \"{}\"\n\
+             [shell]\nipc_addr = \"127.0.0.1:{port}\"\nspawn = false\n\
+             intro = {intro}\ngreet_name = \"Zanzibarella\"\n\
+             [http]\nenabled = false\n\
+             [phone]\nenabled = false\n\
+             [apps.waydroid]\nenabled = false\n",
+            slashes(&dir.path().join("state"))
+        ),
+    )
+    .unwrap();
+    let log = dir.path().join("log");
+    let child = Command::new(env!("CARGO_BIN_EXE_carlinkd"))
+        .args(["--simulate-for", "6", "--config"])
+        .arg(&config)
+        .env("TMP", dir.path())
+        .env("TEMP", dir.path())
+        .env("TMPDIR", dir.path())
+        .env("RUST_LOG", "trace")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut daemon = Daemon(child);
+    let mut shell = Shell::connect(port);
+    shell.send(&ShellCommand::Hello {
+        version: IPC_VERSION,
+    });
+    shell.send(&ShellCommand::SetSetting {
+        key: "shell.greet_name".into(),
+        value: serde_json::json!(" Zanzibarella "),
+    });
+    let mut seen = shell.until(
+        "the saved name",
+        |e| matches!(e, ShellEvent::Settings(s) if !s.look.greet_name.is_empty()),
+    );
+    seen.extend(shell.until(
+        "a position from the car",
+        |e| matches!(e, ShellEvent::Vehicle { state, .. } if state.position.is_some()),
+    ));
+    assert!(daemon.0.wait().unwrap().success());
+    let steps = seen.iter().filter_map(|event| match event {
+        ShellEvent::Intro(step) => Some(*step),
+        _ => None,
+    });
+    (steps.collect(), std::fs::read_to_string(log).unwrap())
+}
+
+#[test]
+fn the_intro_changes_no_step_of_the_connection_and_no_log_has_the_name() {
+    let with = std::thread::spawn(|| greeted_drive(true));
+    let (none, without) = greeted_drive(false);
+    let (steps, with) = with.join().unwrap();
+    // The shell may come after the first picture.
+    assert!(
+        matches!(
+            steps.as_slice(),
+            [IntroStep::Wait { greet: true }, IntroStep::Run { .. }, ..]
+        ),
+        "{steps:?}"
+    );
+    assert_eq!(none, []);
+    let order = |log: &str| -> Vec<&'static str> {
+        let marks = [
+            "iAP2 link is up",
+            "start trigger",
+            "SETUP accepted",
+            "security profile accepted",
+            "CarPlay session streaming",
+            "audio stream set up",
+            "header of the VideoConfig",
+            "first picture to the car",
+            "CarPlay session ended",
+        ];
+        let found = |line: &str| marks.iter().find(|mark| line.contains(*mark)).copied();
+        log.lines().filter_map(found).collect()
+    };
+    assert_eq!(order(&with), order(&without));
+    assert!(order(&with).contains(&"first picture to the car"), "{with}");
+    assert!(!with.contains("Zanzibarella") && !without.contains("Zanzibarella"));
 }
 
 #[test]

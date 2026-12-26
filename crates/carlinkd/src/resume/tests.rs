@@ -7,8 +7,8 @@ use carlink_apps::app_link::LinkToken;
 use carlink_apps::waydroid::{AndroidKey, CompanionStart};
 use carlink_core::apps::{MediaSource, MusicItem, MusicKind, MusicTarget, SeekTo};
 use carlink_core::{
-    AppInfo, CallState, Config, DestinationSource, GeoPoint, NavStatus, ServiceResult,
-    ShutdownHandle,
+    AppInfo, CallState, Config, DestinationSource, GeoPoint, IntroStep, NavStatus, ServiceResult,
+    ShellEvent, ShutdownHandle,
 };
 
 use super::*;
@@ -554,6 +554,42 @@ async fn behind_our_own_screens_only_waze_is_started() {
     pass(30).await;
     // The built-in player is used: the Spotify app in Android stays off.
     assert_eq!(b.log()[1..], ["behind com.waze"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn our_own_screen_comes_with_the_side_bar_of_the_start_intro() {
+    let intro = |b: &Bench, step| b.hub.show(ShellEvent::Intro(step));
+    for (greet, bar_ms) in [(false, 833), (true, 1_400)] {
+        let b = Bench::new();
+        b.save(&last(AppId::Spotify));
+        let (_stop, _task) = b.start();
+        intro(&b, IntroStep::Wait { greet });
+        pass(1).await;
+        b.streams(true);
+        intro(&b, IntroStep::Run { since_ms: 0 });
+        sleep(Duration::from_millis(bar_ms - 20)).await;
+        assert!(b.log().is_empty());
+        sleep(Duration::from_millis(60)).await;
+        assert_eq!(b.log(), ["front Spotify"]);
+    }
+    // Ended by the driver, or without a first picture: as without an intro.
+    for run in [true, false] {
+        let b = Bench::new();
+        b.save(&last(AppId::Spotify));
+        let (_stop, _task) = b.start();
+        intro(&b, IntroStep::Wait { greet: false });
+        pass(1).await;
+        b.streams(true);
+        if run {
+            intro(&b, IntroStep::Run { since_ms: 0 });
+            sleep(Duration::from_millis(400)).await;
+            intro(&b, IntroStep::Off);
+        }
+        sleep(Duration::from_millis(1_300)).await;
+        assert!(b.log().is_empty());
+        sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(b.log(), ["front Spotify"]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

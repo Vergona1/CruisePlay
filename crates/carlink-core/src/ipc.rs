@@ -550,6 +550,8 @@ pub enum ShellEvent {
         /// Negotiated display.
         display: DisplayInfo,
     },
+    /// The start intro waits for the car, runs, or is off. First of the replay.
+    Intro(crate::intro::IntroStep),
     /// Light or dark theme from the car.
     NightMode {
         /// `true` for dark.
@@ -837,6 +839,7 @@ impl LineBuffer {
 mod tests {
     use super::*;
     use crate::apps::{SignInState, WaitingCall};
+    use crate::intro::IntroStep;
     use crate::nav::{DestinationSource, GeoPoint, NavDelivery, Turn, TurnKind};
 
     #[test]
@@ -982,6 +985,9 @@ mod tests {
                 version: IPC_VERSION,
             },
             ShellEvent::Link(LinkStatus::default()),
+            ShellEvent::Intro(IntroStep::Wait { greet: true }),
+            ShellEvent::Intro(IntroStep::Run { since_ms: 20 }),
+            ShellEvent::Intro(IntroStep::Off),
             ShellEvent::Display {
                 display: DisplayInfo::new(1920, 720, 30),
             },

@@ -165,6 +165,10 @@ pub struct ShellConfig {
     /// A card over an app takes only the touches on itself; the map beside it stays
     /// usable. Not tried in the car yet.
     pub touch_beside_cards: bool,
+    /// The start intro, when the car comes. `false` starts with the home screen.
+    pub intro: bool,
+    /// The name that the intro greets. Empty: no greeting. It stays in this device.
+    pub greet_name: crate::intro::GreetName,
     /// The arranged launcher. Not a key of the file: the daemon keeps it with the
     /// other choices made on the car screen.
     #[serde(skip)]
@@ -179,6 +183,8 @@ impl ShellConfig {
             app_size_pct: self.app_size_pct,
             map_quality: self.map_quality,
             reduce_motion: self.reduce_motion,
+            intro: self.intro,
+            greet_name: self.greet_name.clone(),
             home: self.home.clone(),
         }
     }
@@ -196,6 +202,10 @@ pub struct ShellLook {
     pub map_quality: MapQuality,
     /// `shell.reduce_motion`.
     pub reduce_motion: bool,
+    /// `shell.intro`.
+    pub intro: bool,
+    /// `shell.greet_name`.
+    pub greet_name: crate::intro::GreetName,
     /// The arranged launcher.
     pub home: crate::apps::HomeLayout,
 }
@@ -223,6 +233,8 @@ impl Default for ShellConfig {
             map_quality: MapQuality::default(),
             reduce_motion: false,
             touch_beside_cards: false,
+            intro: true,
+            greet_name: crate::intro::GreetName::default(),
             home: crate::apps::HomeLayout::default(),
         }
     }

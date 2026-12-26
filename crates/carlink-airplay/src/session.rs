@@ -1654,6 +1654,7 @@ impl Live<'_> {
                 self.header_logged = true;
                 let sizes = packet.get(16..48).map(hex);
                 tracing::info!(bytes_16_to_48 = ?sizes, "header of the VideoConfig");
+                self.ports.events.publish(CoreEvent::PictureStarted);
             }
             lost |= screen.tx.try_send(packet).is_err();
         }

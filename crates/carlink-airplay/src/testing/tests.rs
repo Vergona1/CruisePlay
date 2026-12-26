@@ -1811,6 +1811,12 @@ async fn the_car_learns_where_our_screen_is_after_every_update() {
     .await;
     let header = last_config(&rig.car).expect("a config before the keyframe");
     assert_eq!(floats(&header, 32), [0.0, 2.0, 1920.0, 882.0]);
+    // Three headers so far: only the first of them began the picture.
+    rig.event("the picture", |e| *e == CoreEvent::PictureStarted)
+        .await;
+    while let Ok(event) = rig.events.try_recv() {
+        assert_ne!(event, CoreEvent::PictureStarted);
+    }
     rig.finish().await;
 }
 

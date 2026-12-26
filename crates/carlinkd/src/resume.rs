@@ -28,6 +28,7 @@ use carlink_apps::focus::Wishes;
 use carlink_apps::waydroid::{AndroidHost, AndroidMusic};
 use carlink_core::apps::{AssistantPhase, PickUp};
 use carlink_core::fsutil::{self, read_optional, write_atomic_private};
+use carlink_core::intro::BAR_MS;
 use carlink_core::time::unix_ms;
 use carlink_core::{
     AppId, AppLauncher, CallStatus, CoreEvent, Destination, EventBus, MusicPlayer, NavApp,
@@ -107,7 +108,7 @@ const PROVEN: Duration = Duration::from_secs(180);
 
 /// The car was off when it shows no picture for this long. The guard of the players
 /// in `carlink-apps` goes on by itself after a shorter gap.
-const CAR_AWAY: Duration = Duration::from_secs(120);
+pub(crate) const CAR_AWAY: Duration = Duration::from_secs(120);
 
 /// How long the right time is waited for: from the car's GPS or the network.
 const CLOCK_UNTIL: Duration = Duration::from_secs(180);
@@ -747,7 +748,7 @@ impl Resume {
             AppId::Android(package) if package == SPOTIFY => &AppId::Spotify,
             front => front,
         };
-        sleep_until(start + FRONT_AFTER).await;
+        self.wait_for_front(start).await;
         if front.is_shell_screen() && *front != AppId::Home && self.still_home().await {
             self.open(front).await;
         }
@@ -786,6 +787,27 @@ impl Resume {
                 Start::Later => sleep(SETTLE).await,
             }
         }
+    }
+
+    /// Our own screen comes a little after the first picture. A start intro ends in
+    /// it: then it comes with the side bar.
+    async fn wait_for_front(&self, start: Instant) {
+        let usual = start + FRONT_AFTER;
+        while let Some(intro) = self.d.hub.read(|s| s.intro)
+            && Instant::now() < usual
+        {
+            if let Some(since) = intro.since {
+                let bar = Duration::from_millis(BAR_MS[usize::from(intro.greet)]);
+                sleep_until((since + bar).min(usual)).await;
+                // Somebody ended it: the screen comes when it usually does.
+                if self.d.hub.read(|s| s.intro.is_some()) {
+                    return;
+                }
+            } else {
+                sleep(Duration::from_millis(20)).await;
+            }
+        }
+        sleep_until(usual).await;
     }
 
     /// The driver has not touched anything, and nothing else came to the front.

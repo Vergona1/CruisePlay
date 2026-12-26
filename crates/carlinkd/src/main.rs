@@ -10,6 +10,7 @@ mod flush;
 mod handover;
 mod hub;
 mod input;
+mod intro;
 mod ipc;
 mod link;
 mod logging;

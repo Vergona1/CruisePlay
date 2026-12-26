@@ -231,6 +231,8 @@ pub struct ShellState {
     pub contacts_changed: u64,
     /// The daemon sent a `Foreground` on this connection (its replay after `Hello`).
     pub foreground_known: bool,
+    /// What the daemon said about the start intro since the last look.
+    pub intro: Vec<carlink_core::IntroStep>,
     /// Why the link last went down, for the "connecting" cover. Cleared by `Hello`.
     pub last_disconnect: Option<String>,
     /// Link to the car.
@@ -343,6 +345,7 @@ impl Default for ShellState {
             call_failures: 0,
             contacts_changed: 0,
             foreground_known: false,
+            intro: Vec::new(),
             last_disconnect: None,
             link: LinkStatus::default(),
             display: None,
@@ -446,6 +449,7 @@ impl ShellState {
                 self.last_disconnect = None;
             }
             ShellEvent::Link(status) => self.link = status,
+            ShellEvent::Intro(step) => self.intro.push(step),
             ShellEvent::Display { display } => self.display = Some(display),
             ShellEvent::NightMode { night } => self.night = night,
             ShellEvent::Vehicle { state, motion } => {

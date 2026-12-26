@@ -27,6 +27,7 @@ use tokio::sync::{Notify, mpsc, watch as watch_channel};
 use tokio::task::JoinHandle;
 
 use crate::hub::Hub;
+use crate::intro::Intro;
 use crate::link::{Link, Milestones, Notes};
 use crate::media::Media;
 use crate::phone_sound::{self, EitherMusic, PhoneSound};
@@ -205,6 +206,11 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let hub_events = events.subscribe();
     let display_events = events.subscribe();
     let judge_events = events.subscribe();
+    let intro = Intro::new(hub.clone(), &events, settings.clone());
+    let stop_rx = shutdown.clone();
+    restarting("start intro", &shutdown, move || {
+        intro.clone().run(stop_rx.clone())
+    });
 
     // The phone must appear on the bus as early as possible: the car may give
     // up on a slow one. A host phase waits in this channel until the rest is up.
