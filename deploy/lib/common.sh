@@ -224,7 +224,7 @@ android_app_time() { # package
 # Waits until an app is installed or updated, and says what stands in the way if not.
 wait_for_app() { # package time-before seconds
     local now end=$((SECONDS + $3)) hint
-    hint="A question of Google Play Protect may still wait on the FordPiLink screen: answer it, then run this again."
+    hint="A question of Google Play Protect may still wait on the CruisePlay screen: answer it, then run this again."
     while :; do
         now=$(android_app_time "$1")
         if [ -n "$now" ] && [ "$now" != unknown ] && [ "$now" != "$2" ]; then return 0; fi

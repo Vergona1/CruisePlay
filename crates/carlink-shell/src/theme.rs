@@ -23,7 +23,7 @@ pub struct Palette {
     pub text: Color32,
     /// Secondary text.
     pub text_dim: Color32,
-    /// Blue: what can be tapped or is chosen, and the main button.
+    /// Violet: what can be tapped or is chosen, and the main button.
     pub accent: Color32,
     /// Text drawn on the accent.
     pub on_accent: Color32,
@@ -39,10 +39,11 @@ pub struct Palette {
     pub amber: Color32,
     /// Numbers and dots for news; white text goes on it.
     pub badge: Color32,
-    /// The plain ground of a call, by night lighter than the page.
+    /// The ground of a call, under the curves. Also the sign on a button of the call
+    /// that is switched on.
     pub call: Color32,
-    /// A row, card or pill. On the page it looks like [`Self::surface`]; at night
-    /// a picture shines through.
+    /// A row or card. On the page it looks like [`Self::surface`], and nothing shines
+    /// through once a fade is over.
     pub raised: Color32,
     /// Lies over a plain ground under the finger. Bright and coloured grounds have
     /// their own, see [`Self::pressed_on`] and [`pressed_tile`].
@@ -60,9 +61,6 @@ pub struct Palette {
 }
 
 const AMBER: Color32 = Color32::from_rgb(0xF7, 0xB7, 0x31);
-
-/// The phone's icon. A white sign goes on it.
-pub const CALL: Color32 = Color32::from_rgb(0x1F, 0x9D, 0x46);
 
 /// Buttons that take a call, by day and by night. White words go on it.
 pub const ANSWER: Color32 = Color32::from_rgb(0x18, 0x70, 0x34);
@@ -83,21 +81,37 @@ pub const PRESS_CONTRAST: f64 = 1.35;
 /// How long day turns into night, ms.
 pub const FADE_MS: u64 = 400;
 
-/// Tile and glyph colour of an app's icon, the same by day and by night.
-pub fn app_colours(app: &AppId) -> (Color32, Color32) {
+/// The colours of an app's tile at its top and at its bottom, the same by day and by
+/// night.
+pub fn app_tile(app: &AppId) -> [Color32; 2] {
     let rgb = Color32::from_rgb;
     match app {
-        AppId::Search => (rgb(0xB8, 0x43, 0x0C), Color32::WHITE),
-        AppId::Waze => (rgb(0x33, 0xCC, 0xFF), rgb(0x0B, 0x2A, 0x36)),
-        AppId::GoogleMaps => (Color32::WHITE, rgb(0x42, 0x85, 0xF4)),
-        AppId::Spotify | AppId::NowPlaying => (rgb(0x1E, 0xD7, 0x60), rgb(0x08, 0x14, 0x0C)),
-        AppId::YouTube => (rgb(0xFF, 0x00, 0x33), Color32::WHITE),
-        AppId::Phone => (CALL, Color32::WHITE),
-        AppId::Starlink | AppId::StarlinkAccount => (rgb(0x1E, 0x4F, 0xA3), Color32::WHITE),
-        AppId::Assistant => (rgb(0x6A, 0x50, 0xE8), Color32::WHITE),
-        AppId::Settings => (rgb(0x5B, 0x6B, 0x73), Color32::WHITE),
-        AppId::Home | AppId::Browser | AppId::Android(_) => (rgb(0x2D, 0x55, 0x65), Color32::WHITE),
+        AppId::Search => [rgb(0xF2, 0x40, 0x4E), rgb(0xA8, 0x0F, 0x26)],
+        AppId::Waze => [rgb(0x5A, 0xD6, 0xFF), rgb(0x25, 0xB4, 0xEC)],
+        AppId::GoogleMaps | AppId::YouTube => [Color32::WHITE, rgb(0xE6, 0xE9, 0xF2)],
+        AppId::Spotify | AppId::NowPlaying => [rgb(0x23, 0x26, 0x2B), rgb(0x0C, 0x0D, 0x10)],
+        AppId::Phone => [rgb(0x27, 0xB2, 0x5C), rgb(0x0B, 0x6E, 0x34)],
+        AppId::Starlink | AppId::StarlinkAccount => [rgb(0x1B, 0x1C, 0x22), Color32::BLACK],
+        AppId::Assistant => [rgb(0x94, 0x78, 0xF8), rgb(0x46, 0x32, 0xC8)],
+        AppId::Settings => [rgb(0x7F, 0x86, 0xB4), rgb(0x43, 0x48, 0x71)],
+        AppId::Home | AppId::Browser | AppId::Android(_) => {
+            [rgb(0x3E, 0x63, 0x71), rgb(0x29, 0x4E, 0x5D)]
+        }
     }
+}
+
+/// The colour of an app's tile in its middle, and of the glyph on it.
+pub fn app_colours(app: &AppId) -> (Color32, Color32) {
+    let rgb = Color32::from_rgb;
+    let [top, foot] = app_tile(app);
+    let ink = match app {
+        AppId::Waze => rgb(0x10, 0x21, 0x2B),
+        AppId::GoogleMaps => rgb(0x1A, 0x73, 0xE8),
+        AppId::Spotify | AppId::NowPlaying => rgb(0x1E, 0xD7, 0x60),
+        AppId::YouTube => rgb(0xFF, 0x00, 0x33),
+        _ => Color32::WHITE,
+    };
+    (top.lerp_to_gamma(foot, 0.5), ink)
 }
 
 /// The least contrast of `ink` on any of `grounds`.
@@ -215,23 +229,23 @@ impl Palette {
 
     /// Night.
     pub const DARK: Palette = Palette {
-        background: Color32::from_rgb(0x0B, 0x0B, 0x14),
-        dock: Color32::from_rgb(0x0B, 0x0B, 0x14),
-        surface: Color32::from_rgb(0x2C, 0x2C, 0x36),
-        key: Color32::from_rgb(0x34, 0x34, 0x3F),
-        surface_hi: Color32::from_rgb(0x4A, 0x4A, 0x58),
+        background: Color32::from_rgb(0x0B, 0x0A, 0x17),
+        dock: Color32::from_rgb(0x0B, 0x0A, 0x17),
+        surface: Color32::from_rgb(0x24, 0x21, 0x44),
+        key: Color32::from_rgb(0x2B, 0x27, 0x52),
+        surface_hi: Color32::from_rgb(0x44, 0x3D, 0x86),
         text: Color32::WHITE,
         text_dim: Color32::from_rgb(0xBE, 0xBE, 0xC4),
-        accent: Color32::from_rgb(0x82, 0xA6, 0xFF),
-        on_accent: Color32::from_rgb(0x0B, 0x0B, 0x14),
+        accent: Color32::from_rgb(0xA3, 0x9B, 0xFF),
+        on_accent: Color32::from_rgb(0x0B, 0x0A, 0x17),
         warning: AMBER,
         danger: Color32::from_rgb(0xFF, 0x6B, 0x62),
         danger_fill: Color32::from_rgb(0xD9, 0x2D, 0x23),
         ok: Color32::from_rgb(0x34, 0xC7, 0x59),
         amber: AMBER,
         badge: Color32::from_rgb(0xE0, 0x26, 0x1C),
-        call: Color32::from_rgb(0x32, 0x32, 0x38),
-        raised: Color32::from_rgba_premultiplied(35, 35, 37, 37),
+        call: Color32::from_rgb(0x0B, 0x0A, 0x17),
+        raised: Color32::from_rgb(0x24, 0x21, 0x44),
         pressed: PRESSED_DARK,
         glass: Color32::from_rgba_premultiplied(32, 32, 48, 190),
         edge: Color32::from_rgba_premultiplied(36, 36, 36, 36),
@@ -253,7 +267,7 @@ impl Palette {
         surface_hi: Color32::from_rgb(0xD6, 0xD6, 0xDE),
         text: Color32::BLACK,
         text_dim: Color32::from_rgb(0x55, 0x55, 0x5A),
-        accent: Color32::from_rgb(0x24, 0x56, 0xDA),
+        accent: Color32::from_rgb(0x5B, 0x45, 0xD6),
         on_accent: Color32::WHITE,
         warning: Color32::from_rgb(0x82, 0x54, 0x00),
         danger: Color32::from_rgb(0xC2, 0x1A, 0x12),
@@ -366,6 +380,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background;
 
     #[test]
     fn every_text_is_readable_on_its_grounds() {
@@ -395,6 +410,31 @@ mod tests {
                 assert!(contrast(p.text, pill) >= 7.0, "names on the home picture");
                 let glass = behind.blend(p.glass);
                 assert!(contrast(p.text, glass) >= 4.5, "signs in the side bar");
+            }
+        }
+    }
+
+    #[test]
+    fn every_text_is_readable_on_the_curves_behind_a_page() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            // Where a curve is strongest, on its edge.
+            let on = |share: f32| {
+                let curves = background::quiet(&p, share).curves;
+                let strongest = background::FADE[0].1;
+                curves.map(|c| p.background.blend(c.gamma_multiply(strongest)))
+            };
+            for ground in on(background::PAGE) {
+                assert!(contrast(p.text, ground) >= 7.0, "text on {ground:?}");
+                for ink in [p.text_dim, p.warning, p.danger, p.ok, p.accent] {
+                    let ratio = contrast(ink, ground);
+                    assert!(ratio >= 4.5, "{ink:?} on {ground:?}: {ratio:.2}");
+                }
+            }
+            // A call has no coloured text.
+            for ground in on(background::CALL) {
+                assert!(contrast(p.text, ground) >= 7.0, "text on {ground:?}");
+                let ratio = contrast(p.text_dim, ground);
+                assert!(ratio >= 4.5, "dim on {ground:?}: {ratio:.2}");
             }
         }
     }

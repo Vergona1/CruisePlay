@@ -606,20 +606,20 @@
     button:active { background: rgba(255, 255, 255, .18); }
     svg { width: 56px; height: 56px; fill: none; stroke: currentColor; stroke-width: 2;
       stroke-linecap: round; stroke-linejoin: round; }
-    .enter { position: absolute; display: none; background: rgba(11, 11, 20, .8);
+    .enter { position: absolute; display: none; background: rgba(11, 10, 23, .8);
       border: 1px solid rgba(255, 255, 255, .14); }
-    .enter:active { background: rgba(74, 74, 88, .95); }
+    .enter:active { background: rgba(68, 61, 134, .95); }
     .bar { position: absolute; left: ${BAR_PX + 20}px; right: ${BAR_PX + 20}px; bottom: 32px;
       height: 120px; padding: 0 8px; display: flex; align-items: center; gap: 27px;
-      border-radius: 60px; background: rgba(11, 11, 20, .8);
+      border-radius: 60px; background: rgba(11, 10, 23, .8);
       border: 1px solid rgba(255, 255, 255, .14); pointer-events: auto; touch-action: none;
       opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; }
     .near { position: absolute; inset: 0; display: none;
       background: #000 center / contain no-repeat; }
     .back { position: absolute; left: ${BAR_PX + 20}px; top: 24px; display: none; opacity: .7;
-      background: rgba(11, 11, 20, .8); border: 1px solid rgba(255, 255, 255, .14);
+      background: rgba(11, 10, 23, .8); border: 1px solid rgba(255, 255, 255, .14);
       transition: opacity .2s; }
-    .back:active { background: rgba(74, 74, 88, .95); }
+    .back:active { background: rgba(68, 61, 134, .95); }
     .full .back { display: grid; }
     .full .bar.on ~ .back { opacity: 1; }
     .auto { width: auto; padding: 0 20px; display: none; grid-auto-flow: column; gap: 20px;
@@ -629,15 +629,15 @@
       position: relative; }
     .track::before { content: ''; position: absolute; left: 5px; top: 5px; width: 54px;
       height: 54px; border-radius: 27px; background: #fff; }
-    .auto[aria-checked=true] .track { background: #82a6ff; }
-    .auto[aria-checked=true] .track::before { left: 51px; background: #0b0b14; }
+    .auto[aria-checked=true] .track { background: #a39bff; }
+    .auto[aria-checked=true] .track::before { left: 51px; background: #0b0a17; }
     .bar.on { opacity: 1; visibility: visible; }
     .time { font-variant-numeric: tabular-nums; min-width: 2.2em; text-align: center; }
     .line { position: relative; flex: 1; height: 90px; touch-action: none; }
     .line::before, .done { content: ''; position: absolute; left: 0; top: 41px; height: 8px;
       border-radius: 4px; }
     .line::before { width: 100%; background: rgba(255, 255, 255, .3); }
-    .done { width: 0; background: #82a6ff; }
+    .done { width: 0; background: #a39bff; }
     .live .line { visibility: hidden; }`);
   inside.adoptedStyleSheets = [looks];
   const make = (tag, name, parent) => {

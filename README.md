@@ -1,4 +1,4 @@
-# FordPiLink
+# CruisePlay
 
 **A Raspberry Pi 5 that plugs into a Ford with SYNC 4 and puts its own apps on the big screen.** The car treats it like an iPhone with CarPlay, over one USB cable that also powers it. Written in Rust.
 
@@ -43,8 +43,8 @@ The Pi draws every screen itself and sends it as CarPlay video. SYNC 4 sends bac
 **Without a car or a Pi:** look at the interface on a PC with [Rust](https://rustup.rs) installed.
 
 ```sh
-git clone https://github.com/Vergona1/FordPiLink.git
-cd FordPiLink
+git clone https://github.com/Vergona1/CruisePlay.git
+cd CruisePlay
 cargo run -p carlink-shell -- --demo
 ```
 
@@ -99,16 +99,20 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 
 **Updates.** Install `carlinkd`, `carlink-shell` and `/usr/libexec/carlink-intent` together, from the same version.
 
-**What FordPiLink changes in Android.** At each start `carlinkd` empties the status bar, switches off the banners of notifications (heads-up, for all apps) and takes the right to picture in picture from Google Maps and Waze, whose small floating map covered other apps. The notifications themselves still arrive, and YouTube and all other apps keep their picture in picture. `quiet_apps = false` under `[apps.waydroid]` brings back what was set in Android before, at the next restart of `carlinkd`. `deploy/waydroid-setup.sh configure` also switches off the opening film of Android, so that apps open about 8 s sooner after power-on (expected, not measured yet); `--boot-film` keeps it.
+**What CruisePlay changes in Android.** At each start `carlinkd` empties the status bar, switches off the banners of notifications (heads-up, for all apps) and takes the right to picture in picture from Google Maps and Waze, whose small floating map covered other apps. The notifications themselves still arrive, and YouTube and all other apps keep their picture in picture. `quiet_apps = false` under `[apps.waydroid]` brings back what was set in Android before, at the next restart of `carlinkd`. `deploy/waydroid-setup.sh configure` also switches off the opening film of Android, so that apps open about 8 s sooner after power-on (expected, not measured yet); `--boot-film` keeps it.
 
 **Reading Waze's next turn is off by default** (`nav.control.turns = false`). When switched on, a helper app inside Android reads the notifications of Waze and Google Maps, and Waze's turn panel while Waze is in front, to show the next turn in the side bar, also beside other apps, and on the home screen, while the map is not in front. This probably conflicts with Waze's terms, which forbid automated access to its content. Whoever switches it on decides that for themselves.
+
+**Names and logos.** Waze, Google Maps, YouTube, Spotify and Starlink are names and marks of their owners. The app icons here are our own drawings, made so that you find the app at a glance. This project is not connected with any of these companies.
+
+**The old name.** Until December 2026 this project was called FordPiLink. The Android helper (`org.fordpilink.location`), two folders of the installer and its marks in the boot files keep that name, so that systems which are already installed go on working. The command `sudo fordpilink` works there too.
 
 ## License
 
 Copyright (C) 2026 vergona.
 
-FordPiLink is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). In short: you may use, change and share it for free for **noncommercial** purposes, such as hobby projects, study and research. You may not sell it or use it commercially without permission. If you pass it on, pass on the license and its `Required Notice:` line too. It comes with **no warranty**. The license text decides, not this summary.
+CruisePlay is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). In short: you may use, change and share it for free for **noncommercial** purposes, such as hobby projects, study and research. You may not sell it or use it commercially without permission. If you pass it on, pass on the license and its `Required Notice:` line too. It comes with **no warranty**. The license text decides, not this summary.
 
-The source is open to read, but this is not an "open source" license in the usual sense. For commercial use, [open an issue](https://github.com/Vergona1/FordPiLink/issues) and ask.
+The source is open to read, but this is not an "open source" license in the usual sense. For commercial use, [open an issue](https://github.com/Vergona1/CruisePlay/issues) and ask.
 
 The two libraries in `vendor/` come from [librespot](https://github.com/librespot-org/librespot) with our changes and keep their own MIT license ([connect](vendor/librespot-connect/LICENSE), [playback](vendor/librespot-playback/LICENSE)). Other libraries that are downloaded for the build keep theirs. CarPlay, iPhone, Ford, SYNC, Waze, Google Maps, Spotify, YouTube and Starlink are names of their owners.

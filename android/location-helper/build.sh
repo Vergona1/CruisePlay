@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and signs build/fordpilink-location.apk on Debian 13 (the Pi, or a
+# Builds and signs build/cruiseplay-location.apk on Debian 13 (the Pi, or a
 # debian:trixie container). Only Debian packages are used: no Google SDK, no
 # Gradle, no SDK licence. See README.md.
 #
@@ -93,32 +93,32 @@ if [ ! -f signing/release.keystore ]; then
         rm -f signing/new.keystore
         keytool -genkeypair -keystore signing/new.keystore -storetype PKCS12 \
             -storepass:file signing/password -alias fordpilink -keyalg RSA -keysize 3072 \
-            -validity 18250 -dname "CN=FordPiLink location"
+            -validity 18250 -dname "CN=CruisePlay location"
         mv signing/new.keystore signing/release.keystore
     )
 fi
 apksigner sign --ks signing/release.keystore --ks-pass file:signing/password \
     --ks-key-alias fordpilink --min-sdk-version 23 \
-    --out build/fordpilink-location.apk build/aligned.apk
+    --out build/cruiseplay-location.apk build/aligned.apk
 
 echo "Verifying"
-apksigner verify --min-sdk-version 23 build/fordpilink-location.apk
-zipalign -c 4 build/fordpilink-location.apk
-unzip -l build/fordpilink-location.apk classes.dex >/dev/null
+apksigner verify --min-sdk-version 23 build/cruiseplay-location.apk
+zipalign -c 4 build/cruiseplay-location.apk
+unzip -l build/cruiseplay-location.apk classes.dex >/dev/null
 # The icon is one of Android's own, so aapt needs the platform to read it.
-badging=$(aapt dump -I "$android_jar" badging build/fordpilink-location.apk)
+badging=$(aapt dump -I "$android_jar" badging build/cruiseplay-location.apk)
 case "$badging" in
     *"package: name='org.fordpilink.location'"*) ;;
     *) die "the APK does not have the expected package name" ;;
 esac
 # The screen service must stay limited to the two navigation apps.
-screen=$(aapt dump xmltree build/fordpilink-location.apk res/xml/screen_service.xml)
+screen=$(aapt dump xmltree build/cruiseplay-location.apk res/xml/screen_service.xml)
 case "$screen" in
     *'="com.waze,com.google.android.apps.maps"'*) ;;
     *) die "the screen service is not limited to Waze and Google Maps" ;;
 esac
 # Only Android itself may bind the services that read other apps.
-manifest=$(aapt dump xmltree build/fordpilink-location.apk AndroidManifest.xml)
+manifest=$(aapt dump xmltree build/cruiseplay-location.apk AndroidManifest.xml)
 for right in BIND_ACCESSIBILITY_SERVICE BIND_NOTIFICATION_LISTENER_SERVICE; do
     case "$manifest" in
         *"android.permission.$right"*) ;;
@@ -126,4 +126,4 @@ for right in BIND_ACCESSIBILITY_SERVICE BIND_NOTIFICATION_LISTENER_SERVICE; do
     esac
 done
 rm -f build/unsigned.apk build/aligned.apk
-echo "Built $(pwd)/build/fordpilink-location.apk"
+echo "Built $(pwd)/build/cruiseplay-location.apk"

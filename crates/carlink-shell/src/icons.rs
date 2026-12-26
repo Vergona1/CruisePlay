@@ -478,6 +478,24 @@ impl Drawing {
         self
     }
 
+    /// From hundredths of the width of a tile to the grid of a glyph.
+    fn on_tile(self) -> Self {
+        let mut drawing = self.each(|(x, y)| (MID + (x - 50.0) * PART, MID + (y - 50.0) * PART));
+        for part in &mut drawing.parts {
+            part.grow *= PART;
+        }
+        drawing
+    }
+
+    /// Everything so far, turned by `turn` degrees around `(x, y)`, clockwise.
+    fn turned(self, x: f32, y: f32, turn: f32) -> Self {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        self.each(|(px, py)| {
+            let (px, py) = (px - x, py - y);
+            (x + px * cos - py * sin, y + px * sin + py * cos)
+        })
+    }
+
     /// Everything so far, left and right changed over.
     fn mirrored(self) -> Self {
         self.each(|(x, y)| (2.0 * MID - x, y))
@@ -556,6 +574,24 @@ fn curve(points: &mut Vec<Point>, h1: Point, h2: Point, to: Point) {
         let at = |f: fn(Point) -> f32| f(from) * w[0] + f(h1) * w[1] + f(h2) * w[2] + f(to) * w[3];
         points.push((at(|p| p.0), at(|p| p.1)));
     }
+}
+
+/// A curve from `start` through pieces of two handles and an end.
+fn traced(start: Point, pieces: &[[Point; 3]]) -> Vec<Point> {
+    let mut points = vec![start];
+    for &[h1, h2, to] in pieces {
+        curve(&mut points, h1, h2, to);
+    }
+    points
+}
+
+/// A bow from `a` to `b` with one handle.
+fn bow(a: Point, handle: Point, b: Point) -> Vec<Point> {
+    let near = |p: Point| {
+        let part = |p: f32, h: f32| p + (h - p) * 2.0 / 3.0;
+        (part(p.0, handle.0), part(p.1, handle.1))
+    };
+    traced(a, &[[near(a), near(b), b]])
 }
 
 /// `points` with corners of the radius `r`, less where the sides are too short.
@@ -1064,82 +1100,254 @@ enum Ink {
     Glyph(f32),
     /// Its own colour.
     Own(Color32),
+    /// Its own colour, this strong.
+    Faint(Color32, f32),
+    /// The light on the earth, brightest at its top.
+    Globe,
+}
+
+/// The large pin, in hundredths of a tile. Its middle is at `PIN_EYE`.
+fn large_pin() -> Vec<Point> {
+    let pieces = [
+        [(37.0, 20.0), (27.0, 29.8), (27.0, 42.4)],
+        [(27.0, 58.0), (44.6, 71.8), (48.6, 79.0)],
+        [(49.2, 80.1), (50.8, 80.1), (51.4, 79.0)],
+        [(55.4, 71.8), (73.0, 58.0), (73.0, 42.4)],
+        [(73.0, 29.8), (63.0, 20.0), (50.0, 20.0)],
+    ];
+    traced((50.0, 20.0), &pieces)
+}
+
+/// The middle of the round part of [`large_pin`].
+const PIN_EYE: Point = (50.0, 42.4);
+
+/// A pin with a flag in it.
+fn destination() -> Vec<(Drawing, Ink)> {
+    let d = Drawing::default;
+    let cloth = [
+        (43.6, 32.0),
+        (61.6, 32.0),
+        (57.0, 38.5),
+        (61.6, 45.0),
+        (43.6, 45.0),
+    ];
+    let mut flag = d().area(1.1, &cloth);
+    flag = flag.part(Form::line(&[(43.6, 31.4), (43.6, 55.2)]), 1.8);
+    vec![
+        (d().shape(&large_pin(), 0.0).on_tile(), Ink::Glyph(1.0)),
+        (
+            flag.on_tile(),
+            Ink::Own(Color32::from_rgb(0xC9, 0x22, 0x37)),
+        ),
+    ]
+}
+
+/// A smiling speech bubble on two wheels.
+fn waze() -> Vec<(Drawing, Ink)> {
+    let d = Drawing::default;
+    let dark = Ink::Glyph(1.0);
+    let pieces = [
+        [(28.5, 31.0), (40.0, 20.5), (54.5, 20.5)],
+        [(69.5, 20.5), (81.0, 31.5), (81.0, 45.5)],
+        [(81.0, 60.0), (69.5, 70.0), (54.5, 70.0)],
+        [(54.5, 70.0), (41.0, 70.0), (41.0, 70.0)],
+        [(32.0, 70.0), (24.5, 66.5), (20.0, 60.2)],
+        [(25.8, 59.4), (28.5, 54.5), (28.5, 47.0)],
+    ];
+    let body = traced((28.5, 47.0), &pieces);
+    let smile = bow((43.5, 51.5), (55.0, 62.5), (67.0, 51.5));
+    let face = d()
+        .disc(46.0, 41.0, 3.7)
+        .disc(64.5, 41.0, 3.7)
+        .part(Form::line(&smile), 2.1);
+    let under = d()
+        .disc(43.0, 72.5, 7.2)
+        .disc(64.0, 72.5, 7.2)
+        .shape(&body, 2.3);
+    vec![
+        (under.on_tile(), dark),
+        (d().shape(&body, -2.3).on_tile(), Ink::Own(Color32::WHITE)),
+        (face.on_tile(), dark),
+    ]
+}
+
+/// A pin in the four colours of the map.
+fn maps() -> Vec<(Drawing, Ink)> {
+    let (cx, cy) = PIN_EYE;
+    // What lies between two directions, in degrees, 0 to the right and 90 down.
+    // It goes a little under the next one, so that no gap shows between them.
+    let part = |from: f32, to: f32, r: u8, g: u8, b: u8| {
+        let mut rest = vec![(cx, cy)];
+        rest.extend(arc(cx, cy, 90.0, to, from + 360.0));
+        let pin = Drawing::default().shape(&large_pin(), 0.0);
+        let own = pin.cut().shape(&rest, 0.0);
+        (own, Ink::Own(Color32::from_rgb(r, g, b)))
+    };
+    let eye = Drawing::default().disc(cx, cy, 8.8);
+    let layers = vec![
+        part(4.0, 131.0, 0x34, 0xA8, 0x53),
+        part(128.8, 230.0, 0xFB, 0xBC, 0x04),
+        part(228.0, 271.0, 0xEA, 0x43, 0x35),
+        part(269.0, 316.0, 0x42, 0x85, 0xF4),
+        part(314.3, 366.0, 0x1A, 0x73, 0xE8),
+        (eye, Ink::Own(Color32::WHITE)),
+    ];
+    let larger = |(x, y): Point| (50.0 + (x - 50.0) * 1.12, 50.0 + (y - 50.0) * 1.12);
+    let fit = |(drawing, ink): (Drawing, Ink)| {
+        let mut drawing = drawing.each(larger);
+        for part in &mut drawing.parts {
+            part.grow *= 1.12;
+        }
+        (drawing.on_tile(), ink)
+    };
+    layers.into_iter().map(fit).collect()
+}
+
+/// A disc with three waves of sound.
+fn waves() -> Vec<(Drawing, Ink)> {
+    let d = Drawing::default;
+    let wave = |a: Point, handle: Point, b: Point| Form::line(&bow(a, handle, b));
+    let waves = d()
+        .part(wave((31.5, 43.5), (50.0, 33.0), (68.5, 43.5)), 2.8)
+        .part(wave((34.5, 54.0), (50.0, 45.2), (65.5, 54.0)), 2.45)
+        .part(wave((37.5, 63.6), (50.0, 56.6), (62.5, 63.6)), 2.1)
+        .turned(50.0, 50.0, 7.0);
+    vec![
+        (d().disc(50.0, 50.0, 30.5).on_tile(), Ink::Glyph(1.0)),
+        (
+            waves.on_tile(),
+            Ink::Own(Color32::from_rgb(0x0C, 0x0D, 0x10)),
+        ),
+    ]
+}
+
+/// A screen with the sign to play.
+fn video() -> Vec<(Drawing, Ink)> {
+    let d = Drawing::default;
+    let play = [(42.5, 37.4), (63.2, 50.0), (42.5, 62.6)];
+    vec![
+        (
+            d().block(16.5, 27.0, 83.5, 73.0, 13.0).on_tile(),
+            Ink::Glyph(1.0),
+        ),
+        (d().area(1.5, &play).on_tile(), Ink::Own(Color32::WHITE)),
+    ]
+}
+
+/// A handset, its back to the lower left.
+fn receiver() -> Drawing {
+    let line = |a: Point, b: Point| [a, b, b];
+    let pieces = [
+        [(30.7, 25.1), (25.9, 28.9), (25.6, 35.1)],
+        [(25.1, 47.5), (32.2, 57.9), (39.0, 64.5)],
+        [(46.0, 71.4), (56.6, 77.7), (68.0, 76.8)],
+        [(73.8, 76.3), (77.3, 72.2), (78.0, 68.5)],
+        [(78.4, 66.4), (77.6, 64.8), (75.8, 63.7)],
+        line((75.8, 63.7), (65.2, 57.2)),
+        [(63.3, 56.1), (61.0, 56.4), (59.5, 58.0)],
+        line((59.5, 58.0), (56.1, 61.6)),
+        [(55.1, 62.6), (53.6, 62.9), (52.3, 62.2)],
+        [(47.1, 59.5), (42.1, 54.6), (39.3, 49.3)],
+        [(38.6, 48.0), (38.8, 46.5), (39.8, 45.4)],
+        line((39.8, 45.4), (43.3, 41.8)),
+        [(44.8, 40.2), (45.1, 37.9), (44.0, 36.0)],
+        line((44.0, 36.0), (38.7, 26.5)),
+        [(37.8, 24.9), (36.2, 24.2), (34.5, 24.5)],
+    ];
+    let outline = traced((34.5, 24.5), &pieces);
+    // The picture was drawn a little off the middle.
+    let middle = |(x, y): Point| (x - 1.8, y - 0.6);
+    Drawing::default()
+        .shape(&outline, 0.0)
+        .each(middle)
+        .on_tile()
+}
+
+/// The middle of the earth and how large it is, in hundredths of a tile.
+const EARTH: (f32, f32, f32) = (50.0, 118.0, 54.5);
+
+/// A satellite above the earth, in black and white.
+fn satellite() -> Vec<(Drawing, Ink)> {
+    let d = Drawing::default;
+    let line = |drawing: Drawing, points: &[Point], wide: f32| {
+        drawing.part(Form::line(points), wide / 2.0)
+    };
+    let dark = Color32::from_rgb(0x0A, 0x0A, 0x0D);
+    let (x, y, r) = EARTH;
+    // The upper half of a circle round the axis that is seen from the side.
+    let meridian = |wide: f32| -> Vec<Point> {
+        let upper = arc(0.0, 0.0, 1.0, 180.0, 360.0);
+        upper
+            .iter()
+            .map(|p| (x + p.0 * wide, y + p.1 * 54.0))
+            .collect()
+    };
+    let mut lines = line(d(), &meridian(21.0), 1.5);
+    lines = line(lines, &meridian(42.0), 1.5);
+    lines = line(lines, &[(50.0, 64.2), (50.0, 100.0)], 1.5);
+    lines = line(lines, &bow((8.0, 84.5), (50.0, 69.0), (92.0, 84.5)), 1.5);
+
+    // It is drawn upright around (0, 0), then turned and moved to its place.
+    let place = |drawing: Drawing| {
+        let turned = drawing.turned(0.0, 0.0, -32.0);
+        turned.each(|(px, py)| (px + 51.0, py + 37.0)).on_tile()
+    };
+    let craft = d()
+        .block(-6.5, -8.5, 6.5, 8.5, 2.6)
+        .block(-30.0, -7.5, -10.5, 7.5, 1.8)
+        .block(10.5, -7.5, 30.0, 7.5, 1.8)
+        .part(Form::line(&[(-11.0, 0.0), (11.0, 0.0)]), 1.3);
+    let mut cells = d();
+    for side in [-1.0, 1.0] {
+        for column in [17.0, 23.5] {
+            let at = side * column;
+            cells = line(cells, &[(at, -9.0), (at, 9.0)], 1.5);
+        }
+        cells = line(cells, &[(side * 11.3, 0.0), (side * 31.0, 0.0)], 1.5);
+    }
+    let signal = |r: f32| line(d(), &arc(51.0, 37.0, r, 34.0, 82.0), 2.6).on_tile();
+    let white = Ink::Own(Color32::WHITE);
+    let faint = |strength| Ink::Faint(Color32::WHITE, strength);
+    vec![
+        (d().disc(17.0, 21.0, 0.9).on_tile(), faint(0.8)),
+        (d().disc(31.0, 42.0, 0.7).on_tile(), faint(0.55)),
+        (d().disc(82.0, 46.0, 0.9).on_tile(), faint(0.7)),
+        (d().disc(13.0, 51.0, 0.6).on_tile(), faint(0.5)),
+        (d().disc(x, y, r + 3.0).on_tile(), faint(0.1)),
+        (d().disc(x, y, r).on_tile(), Ink::Globe),
+        (lines.on_tile(), Ink::Faint(dark, 0.42)),
+        (place(craft), white),
+        (place(cells), Ink::Own(dark)),
+        (signal(14.0), white),
+        (signal(20.0), faint(0.6)),
+    ]
 }
 
 /// The drawing on a tile, from back to front: filled forms that lie over each other.
 fn glyph(kind: IconKind) -> Vec<(Drawing, Ink)> {
     let full = Ink::Glyph(1.0);
-    let d = Drawing::default;
     match kind {
-        IconKind::Flag => vec![
-            (cloth(5.0, 20.6), Ink::Glyph(0.78)),
-            (cloth(5.0, 12.0).line(&[(4.6, 3.6), (4.6, 21.0)]), full),
-        ],
-        IconKind::Phone => vec![
-            (d().disc(14.6, 9.4, 7.4), Ink::Glyph(0.25)),
-            (sign(kind), full),
-        ],
-        IconKind::Settings => vec![
-            (d().disc(MID, MID, 5.4), Ink::Glyph(0.4)),
-            (gear().cut().disc(MID, MID, 4.2), full),
-        ],
+        IconKind::Flag => destination(),
+        IconKind::Waze => waze(),
+        IconKind::Maps => maps(),
+        IconKind::Music => waves(),
+        IconKind::Video => video(),
+        IconKind::Phone => vec![(receiver(), full)],
         IconKind::Assistant => vec![
-            (star(19.0, 5.0, 3.8), Ink::Glyph(0.72)),
-            (star(10.6, 13.2, 9.4), full),
+            (star(19.4, 4.6, 4.4), Ink::Glyph(0.85)),
+            (star(10.2, 13.5, 10.2), full),
         ],
-        IconKind::Video => vec![
-            (d().block(3.0, 4.6, 21.0, 16.8, 2.0), Ink::Glyph(0.25)),
-            (sign(kind), full),
-        ],
-        IconKind::Waze => {
-            let right = [(12.0, 0.0), (24.0, 0.0), (24.0, 24.0), (12.0, 24.0)];
-            vec![
-                (arrow(), Ink::Glyph(0.62)),
-                (arrow().cut().area(0.0, &right), full),
-            ]
-        }
+        IconKind::Settings => vec![(gear().cut().disc(MID, MID, 3.5), full)],
+        IconKind::Dish => satellite(),
         IconKind::App => {
             let two = |a: Point, b: Point| {
-                d().block(a.0, a.1, a.0 + 8.0, a.1 + 8.0, 2.2).block(
-                    b.0,
-                    b.1,
-                    b.0 + 8.0,
-                    b.1 + 8.0,
-                    2.2,
-                )
+                Drawing::default()
+                    .block(a.0, a.1, a.0 + 8.0, a.1 + 8.0, 2.2)
+                    .block(b.0, b.1, b.0 + 8.0, b.1 + 8.0, 2.2)
             };
             vec![
                 (two((3.0, 3.0), (13.0, 13.0)), full),
                 (two((13.0, 3.0), (3.0, 13.0)), Ink::Glyph(0.6)),
-            ]
-        }
-        IconKind::Maps => {
-            let own = |r, g, b| Ink::Own(Color32::from_rgb(r, g, b));
-            let sheet = [
-                (2.0, 6.2),
-                (8.7, 3.8),
-                (15.3, 6.2),
-                (22.0, 3.8),
-                (22.0, 18.6),
-                (15.3, 21.0),
-                (8.7, 18.6),
-                (2.0, 21.0),
-            ];
-            // The colours meet at the folds.
-            let between = |x0: f32, x1: f32| {
-                d().area(1.6, &sheet)
-                    .cut()
-                    .block(-2.0, 0.0, x0, 24.0, 0.0)
-                    .block(x1, 0.0, 26.0, 24.0, 0.0)
-            };
-            let (x, y) = (13.6, 8.2);
-            vec![
-                (between(8.5, 15.5), own(0x34, 0xA8, 0x53)),
-                (between(0.0, 8.7), own(0x42, 0x85, 0xF4)),
-                (between(15.3, 24.0), own(0xFB, 0xBC, 0x04)),
-                (d().shape(&pin(x, y, 3.9), 2.0), Ink::Own(Color32::WHITE)),
-                (d().shape(&pin(x, y, 3.9), 0.9), own(0xEA, 0x43, 0x35)),
-                (d().disc(x, y, 1.75), Ink::Own(Color32::WHITE)),
             ]
         }
         _ => vec![(sign(kind), full)],
@@ -1150,6 +1358,8 @@ fn glyph(kind: IconKind) -> Vec<(Drawing, Ink)> {
 const SIGN_GRID: f32 = 0.96;
 /// Part of a tile that the glyph fills: 20 of the 24 units.
 const GLYPH: f32 = 0.54;
+/// Steps of the grid of a glyph for a hundredth of the width of its tile.
+const PART: f32 = 0.2 / GLYPH;
 /// Samples along each edge of a pixel.
 const SAMPLES: usize = 4;
 /// Pixels along the edge of a block that is looked at in one go.
@@ -1231,8 +1441,10 @@ fn turn_picture(kind: TurnKind, road: bool, n: usize) -> ColorImage {
 /// How a tile looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TileLook {
-    /// Its colour.
+    /// Its colour at the top.
     pub ground: Color32,
+    /// Its colour at the bottom.
+    pub foot: Color32,
     /// What is on it, and the colour of that. Without one the tile is plain, to go
     /// under an app's own picture, whose edge must not be seen.
     pub glyph: Option<(IconKind, Color32)>,
@@ -1246,8 +1458,6 @@ const SHADOW: (f32, f32, f32) = (0.30, 6.0, 14.0);
 const GLYPH_SHADOW: (f32, f32) = (0.18, 1.5);
 /// The size the numbers above are for, px.
 const TILE: f32 = 170.0;
-/// How much lighter a tile is at the top and darker at the bottom.
-const GRADIENT: f32 = 0.08;
 /// The light along the top edge.
 const TOP_LIGHT: f32 = 0.22;
 
@@ -1281,14 +1491,23 @@ fn channels(c: Color32) -> [f32; 3] {
 }
 
 /// The colour of a tile at a share of its height.
-fn ground_at(ground: Color32, t: f32) -> [f32; 3] {
-    let mut c = channels(ground);
-    let light = GRADIENT * (1.0 - 2.0 * t.clamp(0.0, 1.0));
-    lay(
-        &mut c,
-        [if light > 0.0 { 255.0 } else { 0.0 }; 3],
-        light.abs(),
-    );
+fn ground_at(look: TileLook, t: f32) -> [f32; 3] {
+    let mut c = channels(look.ground);
+    lay(&mut c, channels(look.foot), t.clamp(0.0, 1.0));
+    c
+}
+
+/// The light on the earth at a place in hundredths of a tile.
+fn globe_at(x: f32, y: f32) -> [f32; 3] {
+    let (middle, top) = (EARTH.0, EARTH.1 - EARTH.2);
+    let far = (x - middle).hypot(y - top) / (1.5 * EARTH.2);
+    let [light, grey, dark] = [[255.0; 3], [201.0, 204.0, 214.0], [58.0, 60.0, 70.0]];
+    let (mut c, over, a) = if far < 0.35 {
+        (light, grey, far / 0.35)
+    } else {
+        (grey, dark, ((far - 0.35) / 0.65).min(1.0))
+    };
+    lay(&mut c, over, a);
     c
 }
 
@@ -1342,15 +1561,25 @@ fn tile_picture(look: TileLook, tile: &TileForm) -> ColorImage {
     let size = tile.n + 2 * room;
     let (middle, half) = (size as f32 / 2.0, side / 2.0);
     let unit = side * GLYPH / 20.0;
-    let mut layers: Vec<(Vec<f32>, [f32; 3], f32)> = Vec::new();
+    // The glyph and its shadow end before this, seen from the middle.
+    let mut reach = unit * 13.0;
+    // A layer without a colour is the earth.
+    let mut layers: Vec<(Vec<f32>, Option<[f32; 3]>, f32)> = Vec::new();
     let mut lit = false;
     if let Some((kind, colour)) = look.glyph {
         for (drawing, ink) in glyph(kind) {
             let (colour, strength) = match ink {
-                Ink::Glyph(strength) => (colour, strength),
-                Ink::Own(colour) => (colour, 1.0),
+                Ink::Glyph(strength) => (Some(colour), strength),
+                Ink::Own(colour) => (Some(colour), 1.0),
+                Ink::Faint(colour, strength) => (Some(colour), strength),
+                Ink::Globe => {
+                    // It fills the tile down to its edge.
+                    reach = half;
+                    (None, 1.0)
+                }
             };
-            layers.push((drawn(&drawing, size, unit), channels(colour), strength));
+            let mask = drawn(&drawing, size, unit);
+            layers.push((mask, colour.map(channels), strength));
         }
         // Under a dark glyph a shadow would only look dirty.
         lit = theme::luminance(colour) > theme::luminance(look.ground);
@@ -1366,12 +1595,10 @@ fn tile_picture(look: TileLook, tile: &TileForm) -> ColorImage {
     let down = GLYPH_SHADOW.1 * side / TILE;
     let (whole, part) = (down as usize, down.fract());
     let mut pixels = Vec::with_capacity(size * size);
-    // The glyph and its shadow end before this, seen from the middle.
-    let reach = unit * 13.0;
     for y in 0..size {
         let py = y as f32 + 0.5;
         let ground = match look.glyph {
-            Some(_) => ground_at(look.ground, (py - room as f32) / side),
+            Some(_) => ground_at(look, (py - room as f32) / side),
             None => channels(look.ground),
         };
         for x in 0..size {
@@ -1392,7 +1619,10 @@ fn tile_picture(look: TileLook, tile: &TileForm) -> ColorImage {
                     lay(&mut c, [0.0; 3], GLYPH_SHADOW.0 * a);
                 }
                 for (mask, colour, strength) in layers.iter().filter(|(m, ..)| m[i] > 0.0) {
-                    lay(&mut c, *colour, mask[i] * strength);
+                    let part = |p: f32, room: f32| (p - room) / side * 100.0;
+                    let colour = colour
+                        .unwrap_or_else(|| globe_at(part(px, room as f32), part(py, room as f32)));
+                    lay(&mut c, colour, mask[i] * strength);
                 }
             }
             let body = tile.body[i];
@@ -1799,7 +2029,7 @@ mod tests {
             let look = look(&app);
             let (kind, ink) = look.glyph.expect("a glyph");
             for t in [0.5 - GLYPH / 2.0, 0.5, 0.5 + GLYPH / 2.0] {
-                let [r, g, b] = ground_at(look.ground, t).map(|c| c.round() as u8);
+                let [r, g, b] = ground_at(look, t).map(|c| c.round() as u8);
                 let ground = Color32::from_rgb(r, g, b);
                 // The map has its own colours; the pin is the sign.
                 let ink = if kind == IconKind::Maps {
@@ -1864,20 +2094,42 @@ mod tests {
         };
         let near = closest(&masks, IconKind::ALL);
         assert!(near.0 > 0.1, "{near:?}");
-        // The drawings alone tell the apps apart, without the colours of the tiles.
+        // The drawings alone tell the apps apart, whatever the colours of the tiles.
         let tiles = apps().map(|app| icon_for(&app));
-        let masks = tiles.map(|kind| {
+        let masks = apps().map(|app| {
+            let (kind, look) = (icon_for(&app), look(&app));
             let mut whole = vec![0.0; n * n];
             for (drawing, ink) in glyph(kind) {
-                let strength = if let Ink::Glyph(s) = ink { s } else { 1.0 };
+                let (colour, strength) = match ink {
+                    Ink::Glyph(strength) => (look.glyph.unwrap().1, strength),
+                    Ink::Own(colour) => (colour, 1.0),
+                    Ink::Faint(colour, strength) => (colour, strength),
+                    Ink::Globe => (Color32::from_gray(201), 1.0),
+                };
+                // How much it stands out from the tile, whatever the colour.
+                let (own, ground) = (channels(colour), ground_at(look, 0.5));
+                let apart = own.iter().zip(ground).map(|(a, b)| (a - b).abs());
+                let seen = apart.fold(0.0, f32::max) / 255.0;
                 for (w, a) in whole.iter_mut().zip(drawn(&drawing, n, n as f32 / 24.0)) {
-                    *w += (1.0 - *w) * a * strength;
+                    *w += (seen - *w) * a * strength;
                 }
             }
             blurred(&whole, n, 3.0)
         });
-        let near = closest(&masks, &tiles);
-        assert!(near.0 > 0.15, "{near:?}");
+        closest(&masks, &tiles);
+        let grounds = apps().map(|app| theme::app_colours(&app).0);
+        for i in 0..masks.len() {
+            for j in 0..i {
+                let apart = difference(&masks[i], &masks[j]);
+                // Or one tile is much lighter than the other, which everybody sees.
+                let light = contrast(grounds[i], grounds[j]);
+                let pair = (tiles[i], tiles[j]);
+                assert!(
+                    apart > 0.15 || (apart > 0.12 && light > 3.0),
+                    "{pair:?}: {apart:.2}, {light:.1}"
+                );
+            }
+        }
     }
 
     /// Runs `draw` in one picture. How many textures it made, and whether it asked

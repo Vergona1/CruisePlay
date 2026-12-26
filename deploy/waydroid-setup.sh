@@ -192,18 +192,18 @@ EOF
         ;;
     location)
         need_waydroid
-        apk=${1:-$(dirname "$DEPLOY")/android/location-helper/build/fordpilink-location.apk}
+        apk=${1:-$(dirname "$DEPLOY")/android/location-helper/build/cruiseplay-location.apk}
         [ -f "$apk" ] || pretend || die "$apk does not exist: build it first, see android/location-helper/README.md"
-        say "Android must be running (open any Android app on the FordPiLink screen first)."
+        say "Android must be running (open any Android app on the CruisePlay screen first)."
         # A copy, because the carlink user cannot read the home directory of pi.
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
         chmod 0755 "$tmp"
-        run install -m 0644 "$apk" "$tmp/fordpilink-location.apk"
+        run install -m 0644 "$apk" "$tmp/cruiseplay-location.apk"
         before=
         if ! pretend; then before=$(android_app_time org.fordpilink.location); fi
-        say "Look at the FordPiLink screen now: Google Play Protect may ask there first. Tap \"Install anyway\"."
-        as_carlink waydroid app install "$tmp/fordpilink-location.apk"
+        say "Look at the CruisePlay screen now: Google Play Protect may ask there first. Tap \"Install anyway\"."
+        as_carlink waydroid app install "$tmp/cruiseplay-location.apk"
         if ! pretend; then
             wait_for_app org.fordpilink.location "$before" 60 || die "the app is not installed or updated yet, see above"
         fi
@@ -217,7 +217,7 @@ EOF
             say '  extra_apps = [["com.android.vending", "Google Play"]]'
             say "then: sudo systemctl restart carlinkd"
         fi
-        say "Android must be running (open Google Play on the FordPiLink screen first)."
+        say "Android must be running (open Google Play on the CruisePlay screen first)."
         if ! pretend; then
             id=$(waydroid shell -- sh -c "sqlite3 /data/data/*/*/gservices.db 'select value from main where name = \"android_id\";'" 2>/dev/null | tr -dc '0-9' || true)
             [ -n "$id" ] || die "no Android ID yet: wait a few minutes after the first start of Google Play, then try again"
@@ -228,7 +228,7 @@ Do this yourself, once, in a browser on your own computer:
   1. Open https://www.google.com/android/uncertified and sign in with your Google account.
   2. Enter the Android ID above and register it.
   3. Wait 10 to 30 minutes, then restart the Pi.
-  4. Open Google Play on the FordPiLink screen, sign in, and install Waze and Google Maps.
+  4. Open Google Play on the CruisePlay screen, sign in, and install Waze and Google Maps.
 EOF
         ;;
     status)

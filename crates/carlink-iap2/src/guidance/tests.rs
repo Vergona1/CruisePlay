@@ -26,6 +26,8 @@ impl Rig {
     fn with(guidance: bool, demo: bool, prepare: impl FnOnce(&mut FakeCar)) -> Self {
         let cfg = Iap2Config {
             device_uuid: Some("00000000-0000-4000-8000-000000000001".into()),
+            // The name in the recorded hash below.
+            device_name: "FordPiLink".into(),
             guidance,
             guidance_demo: demo,
             ..Iap2Config::default()

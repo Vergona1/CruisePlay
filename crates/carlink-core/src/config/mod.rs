@@ -826,10 +826,10 @@ mod tests {
         assert!(c.assistant.live.fallback_to_pipeline);
         assert!(c.assistant.live.hold_reply_until_quiet);
         assert_eq!(c.assistant.vad.end_silence_ms, 2_000);
-        assert_eq!(c.iap2.device_name, "FordPiLink");
-        assert_eq!(c.carplay.identity.name, "FordPiLink");
-        assert_eq!(c.phone.alias, "FordPiLink");
-        assert_eq!(c.shell.title, "FordPiLink");
+        assert_eq!(c.iap2.device_name, "CruisePlay");
+        assert_eq!(c.carplay.identity.name, "CruisePlay");
+        assert_eq!(c.phone.alias, "CruisePlay");
+        assert_eq!(c.shell.title, "CruisePlay");
         assert_eq!(c.usb.identity.product, "iPhone");
         assert_eq!(c.carplay.pairing_pin, "3939");
         assert_eq!(c.usb.identity.vendor_id, 0x05AC);

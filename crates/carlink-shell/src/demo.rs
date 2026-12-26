@@ -1281,7 +1281,7 @@ impl FakeDaemon {
             PairingCommand::StartHttpPairing => {
                 self.pairing.http_code = Some("428193".into());
                 self.pairing.http_code_expires_s = Some(120);
-                self.pairing.http_url = Some("http://fordpilink.local:8787/".into());
+                self.pairing.http_url = Some("http://cruiseplay.local:8787/".into());
                 self.pairings += 1;
                 self.pairing.setup_link = Some(format!(
                     "http://192.168.1.50:8787/#pair=demo-only-not-a-secret-{:04}",

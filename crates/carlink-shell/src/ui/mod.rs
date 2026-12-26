@@ -40,12 +40,31 @@ use carlink_core::config::ShellLook;
 use egui::Ui;
 
 use crate::app::{ShellApp, UiAction};
+use crate::background;
 use crate::layout::Layout;
 use crate::motion;
 use crate::screen::Screen;
 use crate::theme::Palette;
 
 impl ShellApp {
+    /// Draws what is behind the page in front. The page and the side bar both take it
+    /// from here, so that it goes on from one to the other.
+    pub(crate) fn draw_ground(&mut self, painter: &egui::Painter, l: &Layout, p: &Palette) {
+        let screen = self.stack.current();
+        match screen {
+            Screen::Home => self.home.wallpaper.paint(painter, l.screen(), p),
+            Screen::NowPlaying => self.draw_backdrop(painter, l, p),
+            Screen::Phone if self.call_fills_phone() => {
+                let quiet = background::quiet(p, background::CALL);
+                self.home.behind_call.paint(painter, l.screen(), &quiet);
+            }
+            _ => {
+                let quiet = background::quiet(p, background::PAGE);
+                self.home.behind.paint(painter, l.screen(), &quiet);
+            }
+        }
+    }
+
     /// Theme, movement and launcher: the daemon's choice once received, else the
     /// config.
     pub(crate) fn look(&self) -> ShellLook {

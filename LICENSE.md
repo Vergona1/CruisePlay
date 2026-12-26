@@ -1,4 +1,4 @@
-Required Notice: Copyright (C) 2026 vergona (https://github.com/Vergona1/FordPiLink)
+Required Notice: Copyright (C) 2026 vergona (https://github.com/Vergona1/CruisePlay)
 
 # PolyForm Noncommercial License 1.0.0
 

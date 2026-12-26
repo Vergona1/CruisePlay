@@ -130,8 +130,8 @@ check "compositor without a GPU draws in software" "pixman none" "$(renderer "$w
 # --- a path like /sys/x/*/y inside a comment ends the comment ---
 check "overlay comments close once" "$(grep -o '/\*' overlays/carlink-dwc2.dts | wc -l)" "$(grep -o '\*/' overlays/carlink-dwc2.dts | wc -l)"
 
-# --- "fordpilink boot" looks for lines that the programs really log ---
-steps=$(sed -n "s/.*grep -E '\([^']*\)'.*/\1/p" bin/fordpilink)
+# --- "cruiseplay boot" looks for lines that the programs really log ---
+steps=$(sed -n "s/.*grep -E '\([^']*\)'.*/\1/p" bin/cruiseplay)
 logged=$(grep -rh 'tracing::info!' ../crates --include='*.rs')
 while read -r text; do
     case $text in Started | Starting) continue ;; esac   # from systemd
@@ -257,7 +257,7 @@ status_with() { # <unit that is enabled> <unit that runs>
         }
         # shellcheck disable=SC2034 # read by the function above
         enabled=$1 running=$2
-        eval "$(sed -n '/^status() {/,/^}/p' bin/fordpilink)"
+        eval "$(sed -n '/^status() {/,/^}/p' bin/cruiseplay)"
         status 2>/dev/null
     ) | grep '^WARNING' || true
 }
@@ -266,7 +266,7 @@ check "status names them" 1 "$(status_with fpl-a.service fpl-b.service | grep -c
 
 # --- root and the directories of the carlink user ---
 check "probe unit reads nothing of the carlink user" "" "$(grep -E '^(ExecCondition|EnvironmentFile)=.*/var/lib/carlink/' systemd/carlink-probe.service || true)"
-check "fordpilink writes nothing there as root" "" "$(grep -nE '(>|chown|install -d|mktemp|rm -f).*(/var/lib/carlink|/etc/carlink/secrets)/' bin/fordpilink || true)"
+check "cruiseplay writes nothing there as root" "" "$(grep -nE '(>|chown|install -d|mktemp|rm -f).*(/var/lib/carlink|/etc/carlink/secrets)/' bin/cruiseplay || true)"
 # With a fake runuser that only records who does what.
 (
     . lib/common.sh
@@ -381,7 +381,7 @@ check "movement inside the apps is left alone" "" "$(grep animator "$work/androi
 check "this comes before the session ends" 1 "$(sed -n '/ transition_animation_scale/,$p' "$work/android" | grep -c 'waydroid session stop')"
 check "Android begins dark, as the car screen does" 'cmd uimode night yes' \
     "$(sed -n 's/^would run: waydroid shell -- \(cmd uimode .*\)/\1/p' "$work/android")"
-check "location app is installed as carlink" 1 "$(bash waydroid-setup.sh location x.apk | grep -c 'runuser -u carlink .*waydroid app install .*fordpilink-location.apk')"
+check "location app is installed as carlink" 1 "$(bash waydroid-setup.sh location x.apk | grep -c 'runuser -u carlink .*waydroid app install .*cruiseplay-location.apk')"
 check "certify names the Google Play tile" 1 "$(bash waydroid-setup.sh certify | grep -c 'extra_apps = .*com.android.vending')"
 check "clock cap kept" 1 "$(grep -c '^arm_freq=1500$' "$root/boot/firmware/config.txt")"
 

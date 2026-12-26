@@ -1,4 +1,4 @@
-# FordPiLink helper app
+# CruisePlay helper app
 
 A small Android app (`org.fordpilink.location`) that gives Waze and Google Maps
 inside Waydroid the car's position. Waydroid has no GPS bridge on a desktop Linux
@@ -116,7 +116,7 @@ The daemon switches it on through its root helper, which also hands over a new t
 at each start. With `nav.control.enabled = false` it switches it off once per start of
 Android, and the app forgets its token (start extra `--ez control_off true`).
 
-By hand, off: in Android's settings, Accessibility, FordPiLink voice control. Or with
+By hand, off: in Android's settings, Accessibility, CruisePlay voice control. Or with
 these commands, but **they switch off the accessibility services of all other apps too**:
 
     sudo waydroid shell -- settings delete secure enabled_accessibility_services
@@ -201,7 +201,7 @@ Or in a container on any machine, from the repository root:
 
     docker run --rm -v "$PWD/android/location-helper:/src" debian:trixie sh /src/build.sh --install-deps
 
-The result is `build/fordpilink-location.apk`.
+The result is `build/cruiseplay-location.apk`.
 
 All tools are Debian packages, so no Google SDK licence is involved. Debian 13
 dropped two of the needed pieces, the dex compiler (`dalvik-exchange`) and the
@@ -218,7 +218,7 @@ uninstall the app first and repeat the grant below. Never commit it.
 
 With the Waydroid session running, on the Pi:
 
-    waydroid app install build/fordpilink-location.apk
+    waydroid app install build/cruiseplay-location.apk
     sudo waydroid shell -- appops set org.fordpilink.location android:mock_location allow
     sudo waydroid shell -- am start-foreground-service -n org.fordpilink.location/.FeedService
 
@@ -240,7 +240,7 @@ Requirements on the Pi:
 
 ## Check that it works
 
-    sudo waydroid shell -- logcat -s FordPiLinkLocation
+    sudo waydroid shell -- logcat -s CruisePlayLocation
     sudo waydroid shell -- dumpsys location
 
 | Log text | Meaning |

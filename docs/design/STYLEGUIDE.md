@@ -1,11 +1,12 @@
-# FordPiLink style guide
+# CruisePlay style guide
 
 The design contract for `carlink-shell`. Exact values are in [tokens.json](tokens.json) and in
 `crates/carlink-shell/src/sizes.rs` and `theme.rs`. The prototype [index.html](index.html) shows
 another look; this guide wins.
 
 The layout follows CarPlay (a side bar, large app icons, one task per screen) with our own artwork.
-Apple's icons, fonts and wallpapers are not used.
+Apple's icons, fonts and wallpapers are not used. The icons of Waze, Google Maps, Spotify and YouTube are
+our own drawings in the look of those apps; their names and logos belong to their owners.
 
 ## 1. Principles
 
@@ -48,16 +49,16 @@ Apple's icons, fonts and wallpapers are not used.
 
 | Token | Day | Night | Use |
 |---|---|---|---|
-| `background` | `#E9E9EF` | `#0B0B14` | The page, and the strip beside an app (always the night one there) |
-| `surface` | `#FFFFFF` | `#2C2C36` | Rows and cards |
-| `key` | `#FFFFFF` | `#34343F` | Keys and plain buttons, always with an `edge` |
-| `surface_hi` | `#D6D6DE` | `#4A4A58` | What is chosen |
+| `background` | `#E9E9EF` | `#0B0A17` | The page, and the strip beside an app (always the night one there) |
+| `surface` | `#FFFFFF` | `#242144` | Rows and cards |
+| `key` | `#FFFFFF` | `#2B2752` | Keys and plain buttons, always with an `edge` |
+| `surface_hi` | `#D6D6DE` | `#443D86` | What is chosen |
 | `edge` | black 10 % | white 14 % | Edge of keys and glass, lines between rows |
 | `text` / `text_dim` | `#000000` / `#55555A` | `#FFFFFF` / `#BEBEC4` | Main / second line |
-| `accent` | `#2456DA` | `#82A6FF` | What can be tapped, what is chosen |
+| `accent` | `#5B45D6` | `#A39BFF` | What can be tapped, what is chosen |
 | `danger` | `#C21A12` | `#FF6B62` | Red text and signs: missed calls, faults. Not on a key or a chosen tile |
 | `danger_fill` | `#C21A12` | `#D92D23` | Red button with white words: ending |
-| `call` | `#E9E9EF` | `#323238` | The plain ground of a call |
+| `call` | `#E9E9EF` | `#0B0A17` | The ground of a call, under the curves |
 | `ok` | `#187034` | `#34C759` | Green text and signs |
 | `ANSWER` | `#187034` | `#187034` | Green button with white words: answering |
 | `warning` | `#825400` | `#F7B731` | Warnings |
@@ -67,6 +68,8 @@ Apple's icons, fonts and wallpapers are not used.
 - `text` on every plain ground: at least 7:1. All other text: at least 4.5:1. Unit tests enforce this.
 - Red only for ending, missed calls and faults. Green only for answering. Amber only for the assistant
   and warnings. No coloured text on a chosen tile: plain text and a sign.
+- The curves of the home picture are behind every page of ours: 20 % strong behind lists and small text, 50 %
+  behind a call. Cards are solid, so that nothing shows through behind their words.
 - Glass is a flat, see-through fill with a thin light edge. There is no live blur.
 - Status is never colour alone. Day and night cross over once, in 400 ms: the grounds fade, and words and
   signs change in one picture, when the new colour is the clearer one.
@@ -92,28 +95,31 @@ Apple's icons, fonts and wallpapers are not used.
 
 ## 4. App icons
 
-| App | Tile | Glyph |
+| App | Tile, top to bottom | Glyph |
 |---|---|---|
-| Destination | orange `#B8430C` | white flag |
-| Waze | `#33CCFF` | dark arrow that points the way |
-| Google Maps | white | folded map in four colours |
-| Spotify | `#1ED760` | near-black note |
-| YouTube | `#FF0033` | white television |
-| Phone | `#1F9D46` | white handset over a light disc |
-| Assistant | `#6A50E8`, edge of 1 px white 22 % | two white stars |
-| Settings | `#5B6B73` | white gear |
-| Starlink | blue `#1E4FA3` | white dish with a wave, our own, no mark of the company |
+| Destination | red `#F2404E` to `#A80F26` | white pin with a red flag |
+| Waze | light blue `#5AD6FF` to `#25B4EC` | white smiling speech bubble on two wheels |
+| Google Maps | white to `#E6E9F2` | pin in four colours |
+| Spotify | near black `#23262B` to `#0C0D10` | green disc `#1ED760` with three dark waves |
+| YouTube | white to `#E6E9F2` | red screen `#FF0033` with a white sign to play |
+| Phone | green `#27B25C` to `#0B6E34` | white handset |
+| Assistant | purple `#9478F8` to `#4632C8` | two white stars |
+| Settings | blue grey `#7F86B4` to `#434871` | white gear |
+| Starlink | black `#1B1C22` to `#000000` | white satellite above the earth, no mark of the company |
 
+- Assistant, Settings, Spotify and Starlink have an edge of 1 px, white 22 %, because they are close to the
+  colours of the home picture.
 - App colours are the same day and night.
-- Icon source, in order: a PNG the owner put in the icon folder; the icon of the app installed in
-  Waydroid; our own drawn glyph on the app's colour. Never download icons.
+- Icon source: a PNG the owner put in the icon folder, else our own drawing. Other Android apps have the icon
+  that Waydroid saved. Never download icons.
 - 170 px on the home screen, 80 px in the side bar. The form is a superellipse with exponent 5, and what
   lies on it under the finger or around it has the same form.
-- The tile is 8 % lighter at the top and 8 % darker at the bottom, with a light of 1 px along the top (white
-  22 %) and a soft shadow. The glyph has 54 % of its width. An app with its own picture gets a plain tile
+- The tile gets darker from top to bottom, with a light of 1 px along the top (white
+  22 %) and a soft shadow. A plain sign has 54 % of its width; the drawings of Waze, Google Maps,
+  Spotify, YouTube and Starlink have their own size. An app with its own picture gets a plain tile
   in the colour of the picture's edge.
 - Every sign is our own drawing on a grid of 24: stroke 2, round ends, round corners. It is made once per
-  size and kept as a texture. No mark of a brand or a standard: Bluetooth is a phone with waves.
+  size and kept as a texture. No file of a brand is used, and no mark of a standard: Bluetooth is a phone with waves.
 - The contact sheets are in `crates/carlink-shell/assets/icons`. After a change draw them again with
   `cargo test -p carlink-shell --lib contact_sheets -- --ignored` and look at them.
 - An app that is not there says so when it is tapped ("Waze isn't available yet").
@@ -143,7 +149,8 @@ turn, End or Back comes or goes, nothing else moves.
   The red button of End is drawn 80 px high, clear of the turn. Where one of them is not there its room stays empty.
 - Back is there only over an external app. Our own deeper pages have a round Back at the top left.
 - Holding Home over an app opens the sheet to type into it.
-- The bar stands on the picture of the home screen or of the song, else on the plain ground.
+- The bar stands on what is behind the page beside it: the picture of the home screen, the colour of the song, or
+  the quiet curves. Beside an app it stands on the plain ground. Its pills all have the same ground.
 
 An app that is tapped beside another one has its mark at once. End and Back share a place: it takes no tap for
 0.6 s after it changed from one to the other. The clock shows "--:--" until the car or the network has set it, and
@@ -209,7 +216,7 @@ there, together with Back, and beside the other map app too.
 
 **While an app opens** our screen stays at first and takes no more taps. If the app is not in front after
 150 ms, a picture fades in: its icon, 170 px, in the middle, on the colour of the app, 85 % of the way to
-`#0B0B14`. It is dark by day too, like the strip beside it. After 2 s it says "Opening Waze", after 8 s
+the night `background`. It is dark by day too, like the strip beside it. After 2 s it says "Opening Waze", after 8 s
 "Waze is taking longer than usual", with Try again and Home. While Android starts it says at once
 "Waze is getting ready" and below it "It opens by itself", without buttons; the 8 s
 begin when Android is there. Only after 100 s, or when Android gives up, come Try again and Home. The
@@ -237,7 +244,7 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   than 90 px are seen. Back from the numbers the contacts are where they were left.
 - **Phone**: four tabs over the width of the content, each with its sign and with the same room around its words: Favorites, Recents, Contacts, Keypad.
   It opens on Favorites, on Recents when the iPhone has no favorites or a call was missed, and else on the tab that was
-  tapped last. Nothing stands in boxes: people on the plain ground, one below the other.
+  tapped last. Nothing stands in boxes: people on the quiet curves, one below the other.
 - **People** are a round picture with the first letters of the first and the last name, white and bold on one of
   eight calm colours that run a little darker downwards. A name always has the same colour. None of them is a red or
   the green of Answer, and white has at least 4.5:1 on all. A number, "Office" and other places have a grey picture
@@ -263,7 +270,7 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   shows somebody else in the same place, a tap calls nobody. After "Ask again" it says "Asking your iPhone" until the
   answer is there, 45 s at most. The title is what is known: "Recents are not shared", "Your iPhone sent no recent calls", or, when the
   list was read, "No recent calls". The sentence names the switch, and the way to it is in Settings > iPhone.
-- **Call**: a plain ground, the name large in the middle, below it only the running time ("00:10"), or a word
+- **Call**: the curves at 50 %, without boxes, the name large in the middle, below it only the running time ("00:10"), or a word
   while it does not run ("Calling…", "Ringing…", "On hold", "Incoming call"). No picture, no circle with letters.
   Below that one row of round buttons of 150 with their names (38), at most 300 apart: End first, filled red, then
   Mute, Keypad and Add Call; with two calls Swap is in its place. Where the phone link cannot add a call, that place

@@ -25,7 +25,7 @@
 //! secret files and the atomic file writer.
 
 /// The product name: what the car, the phone and the UI title show.
-pub const PRODUCT_NAME: &str = "FordPiLink";
+pub const PRODUCT_NAME: &str = "CruisePlay";
 
 /// The name in the start intro, and only there. It is plain text and may be another
 /// one than [`PRODUCT_NAME`]; one that is too long is drawn smaller.

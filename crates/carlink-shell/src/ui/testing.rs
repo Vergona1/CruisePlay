@@ -84,6 +84,7 @@ mod screens {
     use egui::Shape;
 
     use super::*;
+    use crate::background;
     use crate::format;
     use crate::screen::grid::Grid;
     use crate::screen::{PhoneTab, Screen, SettingsPage};
@@ -416,6 +417,156 @@ mod screens {
         }
     }
 
+    /// Every screen, and what else changes the picture behind one.
+    fn grounds() -> Vec<(&'static str, Set)> {
+        fn call(app: &mut ShellApp, status: CallStatus) {
+            app.open(Screen::Phone);
+            app.state.call.status = status;
+        }
+        let mut all = screens();
+        all.extend([
+            ("home", (|app| app.open(Screen::Home)) as Set),
+            ("dialled", |app| {
+                app.open(Screen::Phone);
+                // A page that has only just come calls nobody.
+                app.guard = crate::ui::guard::Guard::default();
+                app.state.call.phone_connected = true;
+                app.dial("5125550123".into(), &mut Vec::new());
+                assert!(app.guard.dialled().is_some());
+                assert_eq!(app.state.call.status, CallStatus::Idle);
+            }),
+            ("search in a call", |app| {
+                call(app, CallStatus::Active);
+                app.contact_filter_open = true;
+            }),
+            ("somebody to add", |app| {
+                call(app, CallStatus::Active);
+                app.state.call.can_add = true;
+                app.adding_call = true;
+            }),
+            ("a call that rings while adding", |app| {
+                call(app, CallStatus::Active);
+                app.state.call.can_add = true;
+                app.state.call.waiting = Some(WaitingCall::default());
+                app.adding_call = true;
+            }),
+            ("video gate", |app| {
+                app.open(Screen::Video);
+                app.state.foreground = Some(carlink_core::AppId::YouTube);
+                app.state.gates.video_allowed = false;
+                assert!(app.state.video_gate_closed());
+            }),
+        ]);
+        all
+    }
+
+    #[test]
+    fn the_picture_behind_a_page_goes_on_behind_the_bar_and_is_drawn_once() {
+        for size in &SIZES[..2] {
+            for (name, set) in grounds() {
+                // The first picture has it right too, before the page has drawn once.
+                let mut stage = Stage::new(*size, |_| {});
+                set(&mut stage.app);
+                let bar = stage.app.layout(size.0, size.1).dock_w;
+                for _ in 0..2 {
+                    let (mut behind_bar, mut beside) = (Vec::new(), Vec::new());
+                    for shape in stage.draw(vec![]) {
+                        let Shape::Mesh(mesh) = &shape.shape else {
+                            continue;
+                        };
+                        if mesh.texture_id != egui::TextureId::default()
+                            || mesh.vertices.len() < 300
+                        {
+                            continue;
+                        }
+                        let part = if shape.clip_rect.center().x < bar {
+                            &mut behind_bar
+                        } else {
+                            &mut beside
+                        };
+                        part.push(mesh.vertices[0].color);
+                    }
+                    assert_eq!(behind_bar, beside, "{size:?} {name}");
+                    // The player has a colour of its cover instead.
+                    let curves = if name == "player" { 0 } else { 4 };
+                    assert_eq!(beside.len(), curves, "{size:?} {name}");
+                    let share = match name {
+                        "player" | "home" => continue,
+                        "call"
+                        | "call with keys"
+                        | "two calls"
+                        | "dialing"
+                        | "dialled"
+                        | "a call that rings while adding" => background::CALL,
+                        _ => background::PAGE,
+                    };
+                    let quiet = background::quiet(&stage.app.palette(), share);
+                    let strongest = quiet.curves[0].gamma_multiply(background::FADE[0].1);
+                    assert_eq!(beside[0], strongest, "{size:?} {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_covers_the_picture_with_the_plain_ground() {
+        for size in &SIZES[..2] {
+            for (name, set) in grounds() {
+                let mut stage = Stage::new(*size, set);
+                for moved in [0.0, 150.0] {
+                    stage.app.list.put(moved);
+                    let ground = stage.app.palette().background;
+                    let boxes = stage.draw(vec![]).into_iter().filter(|s| match &s.shape {
+                        // The ground itself is as high as the screen.
+                        Shape::Rect(r) => {
+                            r.fill == ground && r.rect.width() > 300.0 && r.rect.height() < 800.0
+                        }
+                        _ => false,
+                    });
+                    assert_eq!(boxes.count(), 0, "{size:?} {name} {moved}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_name_is_drawn_behind_the_letter_at_the_top() {
+        for size in &SIZES[..2] {
+            let mut stage = Stage::new(*size, |app| {
+                app.open(Screen::Phone);
+                app.stack.phone = PhoneTab::Contacts;
+            });
+            let contacts = stage.app.state.contacts.clone();
+            for moved in (0..700).step_by(7) {
+                stage.app.list.put(moved as f32);
+                let (mut letters, mut names) = (Vec::new(), Vec::new());
+                for shape in stage.draw(vec![]) {
+                    let Shape::Text(text) = &shape.shape else {
+                        continue;
+                    };
+                    let words = text.galley.text();
+                    let seen = text.visual_bounding_rect().intersect(shape.clip_rect);
+                    if !seen.is_positive() {
+                        continue;
+                    }
+                    if contacts.iter().any(|c| c.name == words) {
+                        names.push(seen);
+                    } else if words.len() == 1 && (150.0..200.0).contains(&seen.left()) {
+                        letters.push(seen);
+                    }
+                }
+                assert!(!letters.is_empty() && !names.is_empty(), "{moved}");
+                for (name, letter) in names
+                    .iter()
+                    .flat_map(|n| letters.iter().map(move |l| (n, l)))
+                {
+                    let apart = name.top() >= letter.bottom() || name.bottom() <= letter.top();
+                    assert!(apart, "{size:?} {moved}: {name:?} {letter:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn no_text_is_small_or_cut_without_an_ellipsis() {
         let mut wrong = Vec::new();
@@ -689,6 +840,8 @@ mod screens {
             let cards: Vec<Rect> = stage
                 .draw(vec![])
                 .iter()
+                // Not the curves of the picture behind the page.
+                .filter(|s| matches!(s.shape, Shape::Rect(_)))
                 .map(|s| s.shape.visual_bounding_rect())
                 .filter(|r| (500.0..560.0).contains(&r.width()) && r.height() > 150.0)
                 .collect();

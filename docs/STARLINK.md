@@ -4,7 +4,7 @@ An app of the shell with two parts: a page of ours with the state of the dish, a
 of Starlink. The official Android app cannot be installed here: Google Play offers it only to certified
 devices, and Waydroid is none. That is not got around.
 
-FordPiLink is not affiliated with Starlink or SpaceX. The sign of the app is our own drawing.
+CruisePlay is not affiliated with Starlink or SpaceX. The sign of the app is our own drawing.
 
 ## The page of the dish
 

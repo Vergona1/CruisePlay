@@ -48,7 +48,7 @@ const CURVES: [Curve; 4] = [
 ];
 
 /// How strong the colour is at a share of the way it runs out.
-const FADE: [(f32, f32); 5] = [
+pub(crate) const FADE: [(f32, f32); 5] = [
     (0.0, 0.92),
     (0.2, 0.62),
     (0.45, 0.3),
@@ -229,6 +229,22 @@ impl Wallpaper {
         if let Some((_, _, shapes)) = &self.cache {
             painter.extend(shapes.iter().cloned());
         }
+    }
+}
+
+/// How much of the home picture is seen behind a page with text.
+pub const PAGE: f32 = 0.20;
+/// The same behind a call, where the words are large.
+pub const CALL: f32 = 0.5;
+
+/// The colours of the picture behind a page: its curves, near the ground.
+#[must_use]
+pub fn quiet(p: &Palette, share: f32) -> Palette {
+    let near = |c: egui::Color32| p.background.lerp_to_gamma(c, share);
+    Palette {
+        curves: p.curves.map(near),
+        curve_line: near(p.curve_line),
+        ..*p
     }
 }
 

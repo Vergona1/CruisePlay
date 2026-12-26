@@ -12,7 +12,8 @@ use image::{ImageReader, Limits};
 
 /// Where Waydroid keeps them, under the home folder.
 const FOLDER: &str = ".local/share/waydroid/data/icons";
-/// Where the owner puts icons, under the home folder: `spotify.png`, `youtube.png`.
+/// Where the owner puts icons, under the home folder: `destination.png`, `waze.png`,
+/// `google-maps.png`, `spotify.png`, `youtube.png`. They win over the drawn ones.
 const OWN_FOLDER: &str = "icons";
 /// Largest file that is read, bytes.
 const LARGEST_FILE: u64 = 512 * 1024;
@@ -49,6 +50,9 @@ type Icons = HashMap<String, Known>;
 /// The folder and the name, without `.png`, of the icon of a tile.
 fn file(app: &AppId) -> Option<(&'static str, &str)> {
     match app {
+        AppId::Search => Some((OWN_FOLDER, "destination")),
+        AppId::Waze => Some((OWN_FOLDER, "waze")),
+        AppId::GoogleMaps => Some((OWN_FOLDER, "google-maps")),
         AppId::Spotify => Some((OWN_FOLDER, "spotify")),
         AppId::YouTube => Some((OWN_FOLDER, "youtube")),
         app => package(app).map(|name| (FOLDER, name)),
@@ -57,13 +61,9 @@ fn file(app: &AppId) -> Option<(&'static str, &str)> {
 
 /// The Android package whose icon a tile has.
 fn package(app: &AppId) -> Option<&str> {
-    let name = match app {
-        // The Google app: searching for places looks like searching there.
-        AppId::Search => "com.google.android.googlequicksearchbox",
-        AppId::Waze => "com.waze",
-        AppId::GoogleMaps => "com.google.android.apps.maps",
-        AppId::Android(package) => package,
-        _ => return None,
+    // The apps we know have a drawing of ours, all in one style.
+    let AppId::Android(name) = app else {
+        return None;
     };
     // The name becomes a file name.
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_';
@@ -136,10 +136,12 @@ mod tests {
 
     #[test]
     fn only_android_apps_with_a_plain_name_have_one() {
-        assert_eq!(package(&AppId::Waze), Some("com.waze"));
+        let other = AppId::Android("com.example.app".into());
+        assert_eq!(file(&other), Some((FOLDER, "com.example.app")));
+        assert_eq!(package(&AppId::Waze), None);
         assert_eq!(package(&AppId::Spotify), None);
         assert_eq!(file(&AppId::Spotify), Some((OWN_FOLDER, "spotify")));
-        assert_eq!(file(&AppId::Waze), Some((FOLDER, "com.waze")));
+        assert_eq!(file(&AppId::Waze), Some((OWN_FOLDER, "waze")));
         assert_eq!(file(&AppId::Phone), None);
         for bad in ["", "../x", "..", "a/b", "a\\b"] {
             assert_eq!(package(&AppId::Android(bad.into())), None, "{bad}");

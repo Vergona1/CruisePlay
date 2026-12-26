@@ -1,7 +1,7 @@
 # Copies the exported Wi-Fi profiles to the Raspberry Pi over SSH and installs
 # them into NetworkManager (root-owned, mode 600), then reloads NetworkManager.
 #
-#   powershell -ExecutionPolicy Bypass -File deploy\wifi\push-wifi.ps1 -PiHost pi@fordpilink.local
+#   powershell -ExecutionPolicy Bypass -File deploy\wifi\push-wifi.ps1 -PiHost pi@cruiseplay.local
 
 param(
     [Parameter(Mandatory = $true)][string]$PiHost,

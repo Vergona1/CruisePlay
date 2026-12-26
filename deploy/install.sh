@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs FordPiLink on a Raspberry Pi 5 with Raspberry Pi OS trixie.
+# Installs CruisePlay on a Raspberry Pi 5 with Raspberry Pi OS trixie.
 # Can be run again at any time: unchanged files stay, changed ones are replaced,
 # files that were there before are kept in /var/lib/fordpilink-install/original.
 # It never reboots and never makes the root file system read-only.
@@ -115,7 +115,7 @@ step_packages() {
 step_user() {
     if pretend || ! id -u "$CARLINK_USER" >/dev/null 2>&1; then
         run useradd --system --user-group --home-dir /var/lib/carlink --no-create-home \
-            --shell /usr/sbin/nologin --comment "FordPiLink services" "$CARLINK_USER"
+            --shell /usr/sbin/nologin --comment "CruisePlay services" "$CARLINK_USER"
     fi
     local g
     for g in video render input dialout bluetooth pipewire; do
@@ -133,7 +133,7 @@ step_user() {
 
 step_config() {
     local conf=/etc/carlink/carlink.toml tmp
-    put 0644 root:root "$DEPLOY/carlink.example.toml" /usr/share/doc/fordpilink/carlink.example.toml
+    put 0644 root:root "$DEPLOY/carlink.example.toml" /usr/share/doc/cruiseplay/carlink.example.toml
     if [ -e "$DEST$conf" ]; then
         say "kept: $conf"
         [ "$(toml_get shell spawn <"$DEST$conf")" = false ] ||
@@ -145,10 +145,10 @@ step_config() {
     fi
     tmp=$(mktemp)
     cat >"$tmp" <<EOF
-# FordPiLink settings. Only what differs from the defaults. The keys are listed
-# in /usr/share/doc/fordpilink/carlink.example.toml, those without a default
+# CruisePlay settings. Only what differs from the defaults. The keys are listed
+# in /usr/share/doc/cruiseplay/carlink.example.toml, those without a default
 # value (such as nav.home) in docs/ARCHITECTURE.md section 8. No API keys or
-# passwords here: use "sudo fordpilink key openai".
+# passwords here: use "sudo cruiseplay key openai".
 
 [shell]
 # carlink-shell.service starts the UI.
@@ -356,7 +356,10 @@ step_units() {
     local u
     put 0755 root:root "$DEPLOY/bin/probe-guard" /usr/libexec/carlink/probe-guard
     put 0755 root:root "$DEPLOY/bin/wifi-back" /usr/libexec/carlink/wifi-back
-    put 0755 root:root "$DEPLOY/bin/fordpilink" /usr/local/sbin/fordpilink
+    put 0755 root:root "$DEPLOY/bin/cruiseplay" /usr/local/sbin/cruiseplay
+    # The name of this command before the project was called CruisePlay.
+    [ ! -e "$DEST/usr/local/sbin/fordpilink" ] ||
+        put 0755 root:root "$DEPLOY/bin/cruiseplay" /usr/local/sbin/fordpilink
     for u in carlinkd carlink-compositor carlink-shell carlink-probe carlink-wifi-on carlink-mend carlink-mend-later; do
         put 0644 root:root "$DEPLOY/systemd/$u.service" "/etc/systemd/system/$u.service"
     done
@@ -418,11 +421,11 @@ step_boot_tuning() {
     # cups.service comes after its socket and path: disabling it takes them along,
     # and then they would not be remembered for uninstall.sh.
     # Whatever gives access from outside (SSH and so on) is deliberately not in this list.
-    # fordpilink-diag (from wifi/firstrun.sh) writes to the FAT boot partition in the
+    # cruiseplay-diag (from wifi/firstrun.sh) writes to the FAT boot partition in the
     # first nine minutes of every start: a power cut in the truck could damage it.
     for u in NetworkManager-wait-online.service apt-daily.timer apt-daily-upgrade.timer \
         man-db.timer ModemManager.service cups.socket cups.path cups.service cups-browsed.service \
-        triggerhappy.service fordpilink-diag.service; do
+        triggerhappy.service fordpilink-diag.service cruiseplay-diag.service; do
         disable_unit "$u"
     done
     if pretend; then
@@ -492,9 +495,9 @@ step_enable() {
     run systemctl enable carlink-wifi-on
     # Not started now: they check what the last power cut has left, before others start.
     run systemctl enable carlink-mend carlink-mend-later
-    # In probe mode the daemon stays off until "fordpilink normal".
+    # In probe mode the daemon stays off until "cruiseplay normal".
     if ! pretend && systemctl is-enabled --quiet carlink-probe 2>/dev/null; then
-        warn "probe mode is on: carlinkd stays disabled (sudo fordpilink normal)"
+        warn "probe mode is on: carlinkd stays disabled (sudo cruiseplay normal)"
         run systemctl enable carlink-compositor carlink-shell
         return 0
     fi
@@ -522,5 +525,5 @@ if wants build && old_version_runs; then
     say "  sudo systemctl restart carlink-compositor carlink-shell carlinkd"
     say "Not in the truck: it cuts the power of the Pi when carlinkd restarts. There the next start does it."
 elif wants enable; then
-    say "Next: sudo fordpilink key openai, then the truck power test in deploy/README.md."
+    say "Next: sudo cruiseplay key openai, then the truck power test in deploy/README.md."
 fi

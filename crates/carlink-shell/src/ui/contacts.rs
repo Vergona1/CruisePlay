@@ -195,11 +195,15 @@ impl ShellApp {
         }
         let list = self.roll_page(pen, frame, !strip);
         let ink = &pen.clipped(list.seen);
-        // What lies below the letter at the top takes no taps.
+        // What lies below the letter at the top takes no taps, and is not drawn: the
+        // letter has no ground of its own.
         let mut open = list;
+        let mut names = list.seen;
         if lettered {
             open.seen.min.y += LETTER_HIGH;
+            names.min.y = letter_at_top(book, list.top, list.seen).1 + LETTER_HIGH;
         }
+        let names = &pen.clipped(names);
 
         let from = (list.seen.top() - list.top).max(0.0);
         let to = list.seen.bottom() - list.top;
@@ -213,12 +217,12 @@ impl ShellApp {
             let first = slot == 0 || book.sections.iter().any(|s| s.first == slot);
             let r = area(LEFT, list.top + top, right - LEFT, PERSON_ROW);
             let part = open.reach(r);
-            if draw_contact(ink, r, part, !first, &contacts[who], slot) {
+            if draw_contact(names, r, part, !first, &contacts[who], slot) {
                 tapped = Some(who);
             }
         }
         if lettered {
-            draw_letters(ink, book, list.top, list.seen, right);
+            draw_letters(ink, book, list.top, list.seen);
         }
         if strip {
             let top = book.section_at(list.seen.top() - list.top + 1.0);
@@ -604,21 +608,26 @@ fn draw_contact(
     response.is_some_and(|r| r.clicked())
 }
 
-/// The letters between the names. That of the names at the top stays in sight until
-/// the next one pushes it away.
-fn draw_letters(pen: &Pen<'_>, book: &Book, top: f32, seen: Rect, right: f32) {
+/// The section of the names at the top, and where its letter is: that stays in sight
+/// until the next one pushes it away.
+fn letter_at_top(book: &Book, top: f32, seen: Rect) -> (usize, f32) {
     let first = book.section_at(seen.top() - top);
+    let at = |n: usize| book.sections.get(n).map(|s| top + s.top);
+    let next = at(first + 1).unwrap_or(f32::MAX);
+    let y = at(first).unwrap_or(seen.top()).max(seen.top());
+    (first, y.min(next - LETTER_HIGH))
+}
+
+/// The letters between the names.
+fn draw_letters(pen: &Pen<'_>, book: &Book, top: f32, seen: Rect) {
+    let (first, at_top) = letter_at_top(book, top, seen);
     for (n, section) in book.sections.iter().enumerate().skip(first) {
         let mut y = top + section.top;
         if y >= seen.bottom() {
             break;
         }
         if n == first {
-            let next = book.sections.get(n + 1).map_or(f32::MAX, |s| top + s.top);
-            y = y.max(seen.top()).min(next - LETTER_HIGH);
-            // The names go below it.
-            let ground = area(LEFT - EDGE, y, right - LEFT + EDGE * 2.0, LETTER_HIGH);
-            pen.fill(ground, 0.0, pen.p.background);
+            y = at_top;
         }
         let (cy, left) = (y + LETTER_HIGH / 2.0 + 4.0, Align2::LEFT_CENTER);
         let letter = section.letter.to_string();

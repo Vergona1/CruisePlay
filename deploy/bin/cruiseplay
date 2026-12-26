@@ -5,7 +5,7 @@ PROBE_DIR=/var/lib/fordpilink-probe
 
 usage() {
     cat <<'T'
-usage: sudo fordpilink <command>
+usage: sudo cruiseplay <command>
   status             what runs, what is installed, supply voltage
   boot               how long the last start took, step by step
   pair               pair a phone over Bluetooth from this terminal
@@ -14,7 +14,7 @@ usage: sudo fordpilink <command>
   probe-log          show the probe log
   normal             back to normal operation
   key <name>         store a key: openai, google-places or mapbox (input is hidden)
-  logs               follow the logs of all FordPiLink services
+  logs               follow the logs of all CruisePlay services
 T
 }
 [ "$(id -u)" = 0 ] || { echo "run this with sudo" >&2; exit 1; }
@@ -85,7 +85,7 @@ status() {
 boot() {
     systemd-analyze time || true
     echo
-    echo "FordPiLink since the kernel started:"
+    echo "CruisePlay since the kernel started:"
     journalctl -b --no-pager -o short-monotonic -u carlinkd -u carlink-compositor -u carlink-shell |
         grep -E 'Started|Starting|gadget presented|configured by the car|virtual audio nodes are ready|uinput touch device created|CarPlay session streaming' |
         head -n 30 || true
@@ -113,7 +113,7 @@ probe() {
     systemctl enable carlink-probe
     sync
     echo "Probe mode ($mode) for the next 3 boots. Shut down (sudo poweroff), then plug the"
-    echo "Pi into the truck. Afterwards: sudo fordpilink probe-log, sudo fordpilink normal."
+    echo "Pi into the truck. Afterwards: sudo cruiseplay probe-log, sudo cruiseplay normal."
 }
 
 case ${1:-} in

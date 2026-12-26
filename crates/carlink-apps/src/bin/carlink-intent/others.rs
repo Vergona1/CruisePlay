@@ -1,7 +1,7 @@
 //! Which files are looked after besides those of Waze: small ones that hold a sign-in, a
 //! key or settings, wherever a power cut can ruin them.
 //!
-//! - what FordPiLink, the keys, Bluetooth and the Wi-Fi networks need ([`Part::Start`]).
+//! - what CruisePlay, the keys, Bluetooth and the Wi-Fi networks need ([`Part::Start`]).
 //!   They are checked before the programs start that use them, and without SQLite
 //! - the sign-ins of each Chromium profile, and of Android: its accounts, its keys, and
 //!   the databases and settings of every app that the owner has installed, also later

@@ -2220,8 +2220,16 @@ impl eframe::App for ShellApp {
                 // Without a screen of ours an external app shows through; overlays
                 // are drawn below.
                 if self.state.video_gate_closed() {
+                    let behind = ui.painter().with_clip_rect(layout.beside_dock());
+                    self.draw_ground(&behind, &layout, &palette);
                     crate::ui::media::draw_video_hidden(ui.painter(), &layout, &palette);
                 } else if self.ours_drawn() {
+                    // These two and the setup sheet draw their own.
+                    let own = matches!(self.stack.current(), Screen::Home | Screen::NowPlaying);
+                    if !own && self.setup.is_none() {
+                        let behind = ui.painter().with_clip_rect(layout.beside_dock());
+                        self.draw_ground(&behind, &layout, &palette);
+                    }
                     self.draw_screen(ui, &layout, &palette, &mut actions, now);
                 }
                 self.draw_opening(ui, &layout, &mut actions, now);

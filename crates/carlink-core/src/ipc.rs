@@ -458,7 +458,7 @@ pub struct PairingState {
     pub http_code: Option<String>,
     /// Seconds until the code expires.
     pub http_code_expires_s: Option<u32>,
-    /// URL to show next to the code (`http://fordpilink.local:8787/`).
+    /// URL to show next to the code (`http://cruiseplay.local:8787/`).
     pub http_url: Option<String>,
     /// Link for the QR code while pairing is open: the setup page by IP
     /// address, with the one-time secret in the fragment, so a phone camera

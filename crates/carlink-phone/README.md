@@ -76,7 +76,7 @@ Section `[phone]` of the carlink configuration:
 | `enabled` | `true` | Starts the subsystem. When `false` every call returns `Unavailable`. |
 | `backend` | `"auto"` | `"auto"` tries `"pipewire_telephony"`, then `"ofono"`. The two names force one. |
 | `adapter` | `"hci0"` | BlueZ adapter used for pairing and reconnects. |
-| `alias` | `"FordPiLink"` | Name the Pi shows to the phone while pairing. |
+| `alias` | `"CruisePlay"` | Name the Pi shows to the phone while pairing. |
 | `pairing_timeout_s` | `180` | How long the pairing window stays open. |
 | `auto_accept_pairing` | `false` | Accepts the passkey without a press on the screen. Use only for bench tests. |
 | `bluetooth` | `true` | The adapter is on. Can be changed in Settings. |

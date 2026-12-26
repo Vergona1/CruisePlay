@@ -1,5 +1,5 @@
 #!/bin/bash
-# Takes FordPiLink off the Pi again: stops the services, removes every file
+# Takes CruisePlay off the Pi again: stops the services, removes every file
 # install.sh recorded, puts replaced files back and undoes the boot changes.
 # Packages stay. Settings, keys and data stay unless --purge is given.
 set -euo pipefail
@@ -27,7 +27,7 @@ need_root
 [ -f "$MANIFEST" ] || die "nothing to do: $MANIFEST does not exist"
 
 if [ "$PURGE" = 1 ] && [ "$YES" = 0 ] && ! pretend; then
-    say "--purge deletes your keys, Bluetooth contacts cache, Android data and all FordPiLink settings."
+    say "--purge deletes your keys, Bluetooth contacts cache, Android data and all CruisePlay settings."
     read -rp "Type purge to go on: " answer
     [ "$answer" = purge ] || die "stopped, nothing changed"
 fi
