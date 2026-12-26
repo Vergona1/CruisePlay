@@ -37,6 +37,7 @@ pub(super) const DAY: Palette = Palette {
     background: Color32::from_rgb(0xEC, 0xEE, 0xF3),
     surface_hi: Color32::from_rgb(0xD6, 0xD9, 0xE2),
     text_dim: Color32::from_rgb(0x4B, 0x51, 0x62),
+    warning: Color32::from_rgb(0xB0, 0x5A, 0x00),
     ..Palette::LIGHT
 };
 /// The ground at its top and at its foot, by night and by day.
@@ -320,6 +321,42 @@ impl<'a> Page<'a> {
         widgets::figures_close(&self.pen.painter, at, align, value, &id, ink, close);
     }
 
+    /// Writes an amount with its unit that ends at `right`, with its figures in cells of one
+    /// width too.
+    pub(super) fn amount(&self, right: f32, y: f32, words: &str, ink: Color32) {
+        self.figures([right, y], Side::Right, words, WORDS, ink);
+    }
+
+    /// The width of such an amount.
+    pub(super) fn amount_width(&self, words: &str) -> f32 {
+        let (painter, font) = (&self.pen.painter, self.font_id(WORDS));
+        widgets::figures_width(painter, words, &font) / self.pen.g.px(1.0)
+    }
+
+    /// The words on as many lines as they need. Two of them have a sentence each where that
+    /// fits, and are as equal as can be otherwise.
+    pub(super) fn lines(&self, words: &str, font: Font, room: f32) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for word in words.split(' ') {
+            match lines.last_mut() {
+                Some(line) if self.width(&format!("{line} {word}"), font) <= room => {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+                _ => lines.push(word.to_owned()),
+            }
+        }
+        if lines.len() != 2 {
+            return lines;
+        }
+        let ends = words.match_indices(". ");
+        let mut both = ends.map(|(at, _)| [words[..=at].to_owned(), words[at + 2..].to_owned()]);
+        let fits = |both: &[String; 2]| both.iter().all(|line| self.width(line, font) <= room);
+        both.find(fits)
+            .unwrap_or_else(|| self.halves(words, font))
+            .into()
+    }
+
     /// The words on two lines that are as equal as can be; the second is empty when there
     /// is only one word.
     pub(super) fn halves(&self, words: &str, font: Font) -> [String; 2] {
@@ -383,6 +420,13 @@ impl<K> Default for Kept<K> {
             #[cfg(test)]
             made: 0,
         }
+    }
+}
+
+impl<K> Kept<K> {
+    /// Drops the form.
+    pub(super) fn forget(&mut self) {
+        self.last = None;
     }
 }
 

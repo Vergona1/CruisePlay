@@ -1297,6 +1297,9 @@ impl ShellApp {
         for input in inputs {
             self.state.apply(input, now_ms);
         }
+        if !self.state.starlink_map.is_known() {
+            self.starlink_view.forget_map();
+        }
         if !self.state.connected {
             self.search.drop_pending(now_ms);
         }

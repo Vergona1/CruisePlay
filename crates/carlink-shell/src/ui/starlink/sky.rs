@@ -32,6 +32,10 @@ pub(super) const PARTS: usize = 120;
 const INSIDE_DEG: f32 = 12.0;
 /// So many blocked cells in one of the parts give its mark the full colour.
 const FULL: f32 = 5.0;
+/// From here on a place counts as blocked in the picture, see [`Seen::cell`].
+pub(super) const SPOT: f32 = 0.16;
+/// Up to so many cells in the colour of the blocked ones are a few small spots.
+const SPOTS: usize = 60;
 
 const TOWARDS: [&str; 8] = [
     "north",
@@ -64,8 +68,12 @@ pub(super) struct Sky {
     /// The dish has not looked anywhere yet.
     empty: bool,
     blocked: String,
+    /// How many of its cells the picture shows as blocked, fully or in part.
+    spots: usize,
     picture: Option<Picture>,
     making: Option<Making>,
+    /// No picture could be made of this one: it is not tried again with every drawing.
+    failed: Option<Of>,
     /// How often a picture was made.
     #[cfg(test)]
     pub made: usize,
@@ -107,12 +115,14 @@ impl Sky {
             self.number += 1;
             self.known = map.is_known();
             (self.young, self.empty, self.blocked) = (false, false, String::new());
+            self.spots = 0;
             if self.known {
                 self.young = is_young(map);
                 self.empty = map.cells.iter().all(|cell| *cell == 0);
                 self.blocked = blocked_towards(map);
+                self.spots = spots(map);
             } else {
-                (self.picture, self.making) = (None, None);
+                self.forget();
             }
         }
         if !self.known {
@@ -127,8 +137,11 @@ impl Sky {
                     self.show(ctx, of, made);
                 }
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => self.making = None,
+                Err(TryRecvError::Disconnected) => self.give_up(making.of, "it broke off"),
             }
+        }
+        if self.failed == Some(of) {
+            return;
         }
         if self
             .picture
@@ -157,8 +170,32 @@ impl Sky {
         });
         match begun {
             Ok(_) => self.making = Some(Making { of, done }),
-            Err(e) => tracing::warn!("no picture of the sky: {e}"),
+            Err(e) => self.give_up(of, &e.to_string()),
         }
+    }
+
+    /// The picture before stays until the next map, or until the colours change.
+    fn give_up(&mut self, of: Of, why: &str) {
+        tracing::warn!("no picture of the sky: {why}");
+        (self.making, self.failed) = (None, Some(of));
+    }
+
+    /// Drops the map and all that was made of it. `false` when there was none.
+    pub(super) fn forget(&mut self) -> bool {
+        let had = self.known || self.picture.is_some() || self.making.is_some();
+        if had {
+            // Counted on: what is kept elsewhere belongs to a number.
+            let number = self.number + 1;
+            #[cfg(test)]
+            let made = self.made;
+            *self = Self {
+                number,
+                #[cfg(test)]
+                made,
+                ..Self::default()
+            };
+        }
+        had
     }
 
     fn show(&mut self, ctx: &Context, of: Of, (seen, image): (Seen, ColorImage)) {
@@ -212,6 +249,8 @@ impl Sky {
             None => "Sky view",
         };
         let some = share.is_some_and(|share| share > 0.05) || now;
+        // The words may not deny what the picture shows.
+        let spots = self.spots;
         let place = if !known {
             "No map yet"
         } else if self.young {
@@ -220,8 +259,12 @@ impl Sky {
             &self.blocked
         } else if self.map.frame == SkyFrame::Dish {
             "The map turns with the dish"
+        } else if spots > SPOTS {
+            "Partly blocked in places"
         } else if some {
             "By something small"
+        } else if spots > 0 {
+            "Only a few small spots"
         } else {
             "Nothing in the way"
         };
@@ -333,6 +376,43 @@ fn blend(cells: &[f32], rows: usize, cols: usize, own: f32) -> Vec<f32> {
     along(&across, cols, |i, cols| i / cols, rows)
 }
 
+/// How much of each cell is blocked, 0 to 1.
+fn blocked_cells(map: &StarlinkMap) -> Vec<f32> {
+    let most = f32::from(StarlinkMap::CLEAR - 1);
+    let level = |cell: &u8| cell.min(&StarlinkMap::CLEAR).checked_sub(1);
+    let blocked = |cell| level(cell).map_or(0.0, |level| 1.0 - f32::from(level) / most);
+    map.cells.iter().map(blocked).collect()
+}
+
+/// The same with cells that run into each other. What is in the way may be thin, and has to
+/// stay: one cell alone is a spot.
+fn run_together(blocked: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+    let once = blend(blocked, rows, cols, 5.0);
+    let twice = blend(&once, rows, cols, 3.0);
+    let both = once.iter().zip(twice);
+    both.map(|(once, twice)| twice.max(once * 0.85)).collect()
+}
+
+/// How many cells the picture shows as blocked.
+fn spots(map: &StarlinkMap) -> usize {
+    let (rows, cols) = (usize::from(map.rows), usize::from(map.cols));
+    let near = run_together(&blocked_cells(map), rows, cols);
+    near.iter().filter(|near| **near > SPOT).count()
+}
+
+/// For each cell the largest value of it and of those around it.
+fn most_around(cells: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+    let around = |at: usize, n: usize| at.saturating_sub(1)..(at + 2).min(n);
+    let most = |i: usize| {
+        let (row, col) = (i / cols, i % cols);
+        let near = around(row, rows).flat_map(|row| around(col, cols).map(move |col| (row, col)));
+        near.fold(0.0, |most: f32, (row, col)| {
+            most.max(cells[row * cols + col])
+        })
+    };
+    (0..cells.len()).map(most).collect()
+}
+
 /// From one end of a colour to the other.
 fn mix<const N: usize>(from: [f32; N], to: [f32; N], share: f32) -> [f32; N] {
     std::array::from_fn(|n| from[n] + (to[n] - from[n]) * share)
@@ -346,6 +426,8 @@ pub(super) struct Seen {
     /// How much a cell was seen, and how much of it is blocked.
     seen: Vec<f32>,
     blocked: Vec<f32>,
+    /// How much the worst cell there is blocked: the picture may not show more than that.
+    level: Vec<f32>,
     /// The light around what is blocked.
     halo: Vec<f32>,
     /// The same as `seen` with a wide soft edge.
@@ -358,12 +440,9 @@ pub(super) struct Seen {
 impl Seen {
     pub(super) fn of(map: &StarlinkMap) -> Self {
         let (rows, cols) = (usize::from(map.rows), usize::from(map.cols));
-        let most = f32::from(StarlinkMap::CLEAR - 1);
-        let level = |cell: &u8| cell.min(&StarlinkMap::CLEAR).checked_sub(1);
-        let seen = |cell| f32::from(u8::from(level(cell).is_some()));
-        let blocked = |cell| level(cell).map_or(0.0, |level| 1.0 - f32::from(level) / most);
+        let seen = |cell: &u8| f32::from(u8::from(*cell > 0));
         let seen: Vec<f32> = map.cells.iter().map(seen).collect();
-        let blocked: Vec<f32> = map.cells.iter().map(blocked).collect();
+        let blocked = blocked_cells(map);
         let often = |cells: &[f32], own: &[f32]| {
             let first = cells.to_vec();
             let each = own.iter();
@@ -381,13 +460,8 @@ impl Seen {
                 often(&seen, &[1.6; 2])
             },
             halo: often(&blocked, &[1.2; 7]),
-            // What is in the way may be thin, and has to stay: one cell alone is a spot.
-            blocked: {
-                let once = often(&blocked, &[5.0]);
-                let twice = often(&once, &[3.0]);
-                let both = once.iter().zip(twice);
-                both.map(|(once, twice)| twice.max(once * 0.85)).collect()
-            },
+            level: most_around(&blocked, rows, cols),
+            blocked: run_together(&blocked, rows, cols),
             parts: blocked_parts(map),
         }
     }
@@ -448,6 +522,7 @@ impl Seen {
                 let texel = Texel {
                     seen: soft(0.42, 0.60, at(&self.seen)),
                     near: at(&self.blocked),
+                    level: at(&self.level),
                     halo: at(&self.halo),
                     wide: at(&self.wide),
                     lit: dome::light(top, side),
@@ -475,8 +550,9 @@ fn between(at: f32, n: usize) -> (usize, usize, f32) {
 /// What a texel of the picture is made of.
 struct Texel {
     seen: f32,
-    /// How much of the cells around it is blocked.
+    /// How much of the cells around it is blocked, and how much of the worst one.
     near: f32,
+    level: f32,
     halo: f32,
     wide: f32,
     /// How much light falls on the dome there, and how much it shines at its rim.
@@ -486,9 +562,12 @@ struct Texel {
 
 impl Texel {
     /// Clear is blue and blocked is amber. A thin line in the colour of the ground parts
-    /// them: the brightest blue and the amber have nearly the same light.
+    /// them: the brightest blue and the amber have nearly the same light. What is blocked
+    /// in part only is a paler amber, and never one with blue in it, which would be mud.
     fn colour(&self, day: bool, edge: f32) -> Color32 {
-        let blocked = soft(0.10, 0.30, self.near);
+        let blocked = soft(SPOT - 0.04, SPOT + 0.04, self.near);
+        // The words and the scale count a cell from the half on.
+        let full = soft(0.20, 0.50, self.level);
         // Not around a cell that is blocked in part only: that would be a dark spot.
         let gap = self.seen
             * (1.0 - blocked)
@@ -506,6 +585,7 @@ impl Texel {
             let ink = mix(ink, [255.0, 206.0, 140.0], glow);
             let ink = mix(ink, [255.0, 252.0, 244.0], 0.85 * gap);
             let brown = mix([188.0, 98.0, 0.0], [166.0, 80.0, 0.0], core);
+            let brown = mix([226.0, 168.0, 98.0], brown, full);
             (mix(ink, brown, blocked), share)
         } else {
             let clear = if lit < 0.5 {
@@ -524,6 +604,7 @@ impl Texel {
             let shade = 0.90 + 0.18 * lit;
             let [green, blue] = mix([210.0, 104.0], [150.0, 26.0], core);
             let amber = [255.0, (green * shade).min(255.0), blue * shade];
+            let amber = mix([255.0, 224.0, 160.0], amber, full);
             (mix(ink, amber, blocked), share)
         };
         let share = mix([share], [1.0], blocked)[0] * edge;
@@ -717,10 +798,88 @@ mod tests {
         one.cells[0] = 1;
         sky.follow(&ctx, &one, false, true);
         assert_eq!(sky.made, 2);
+        // One that cannot be made is not tried again until there is another map.
+        let ctx = &ctx;
+        one.cells[1] = 1;
+        sky.follow(ctx, &one, false, false);
+        sky.give_up((sky.number, false), "a test");
+        for _ in 0..3 {
+            sky.follow(ctx, &one, false, false);
+            assert!(sky.making.is_none() && sky.picture().is_some());
+        }
+        one.cells[2] = 1;
+        sky.follow(ctx, &one, false, true);
+        assert_eq!(sky.made, 3);
         // A map with another number of cells than it says is none.
         one.rows += 1;
-        sky.follow(&ctx, &one, false, true);
-        assert!(sky.picture().is_none() && sky.made == 2);
+        sky.follow(ctx, &one, false, true);
+        assert!(sky.picture().is_none() && sky.made == 3);
+    }
+
+    /// The words may not say that nothing is in the way beside a picture with amber in it.
+    #[test]
+    fn small_spots_and_thin_things_have_their_words() {
+        let ctx = Context::default();
+        let status = StarlinkStatus {
+            obstructed: Some(false),
+            obstructed_pct: Some(0.0),
+            watched_s: Some(600),
+            ..StarlinkStatus::default()
+        };
+        let clear = map(SkyFrame::North, |_, _| false);
+        let place = |cells: &[(usize, usize)], level: u8| {
+            let mut map = clear.clone();
+            for (row, col) in cells {
+                map.cells[row * usize::from(SIDE) + col] = level;
+            }
+            let mut sky = Sky::default();
+            sky.follow(&ctx, &map, false, true);
+            let is_amber = |ink: &Color32| ink.r() > 200 && ink.b() < 190;
+            let amber = Seen::of(&map).picture(false);
+            let amber = amber.pixels().iter().any(is_amber);
+            (sky.verdict(&status).place, amber)
+        };
+        assert_eq!(place(&[], 1), ("Nothing in the way".to_owned(), false));
+        let spots = ("Only a few small spots".to_owned(), true);
+        assert_eq!(place(&[(40, 50)], 1), spots);
+        assert_eq!(place(&[(40, 50), (70, 44)], 1), spots);
+        // Hardly blocked at all: no spot, and no word.
+        let nothing = ("Nothing in the way".to_owned(), false);
+        assert_eq!(place(&[(40, 50)], StarlinkMap::CLEAR - 2), nothing);
+        let area: Vec<_> = (30..45)
+            .flat_map(|row| (40..55).map(move |col| (row, col)))
+            .collect();
+        let part = StarlinkMap::level(0.7);
+        let thin = ("Partly blocked in places".to_owned(), true);
+        assert_eq!(place(&area, part), thin);
+    }
+
+    /// The words and the scale count a cell from the half on: what is blocked in part only
+    /// may not look like a wall.
+    #[test]
+    fn what_is_blocked_in_part_is_paler() {
+        let side = usize::from(SIDE);
+        let clear = map(SkyFrame::North, |_, _| false);
+        let middle = |level: u8, wide: usize, day: bool| {
+            let mut map = clear.clone();
+            for row in 40 - wide..=40 + wide {
+                for col in 50 - wide..=50 + wide {
+                    map.cells[row * side + col] = level;
+                }
+            }
+            let image = Seen::of(&map).picture(day);
+            image.pixels()[(40 * FINE + FINE / 2) * image.width() + 50 * FINE + FINE / 2]
+        };
+        // How far a colour is from a grey, as a share of its light.
+        let strength = |ink: Color32| 1.0 - f32::from(ink.b()) / f32::from(ink.r());
+        for day in [false, true] {
+            let (part, whole) = (middle(StarlinkMap::level(0.7), 8, day), middle(1, 8, day));
+            let (pale, full) = (strength(part), strength(whole));
+            assert!(pale > 0.25, "{day}: amber, not mud: {part:?}");
+            assert!(full - pale > 0.3, "{day}: {part:?} {whole:?}");
+            let alone = strength(middle(1, 0, day));
+            assert!(alone > pale + 0.1, "{day}: one full cell: {alone} {pale}");
+        }
     }
 
     /// In the car the picture is worked out beside the drawing.
@@ -802,6 +961,7 @@ mod tests {
         let texel = |near: f32, halo: f32, lit: f32| Texel {
             seen: 1.0,
             near,
+            level: near,
             halo,
             wide: 1.0,
             lit,

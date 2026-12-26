@@ -7,6 +7,8 @@ use carlink_core::StarlinkStatus;
 
 use super::NOTHING;
 use super::graph::scale_top;
+use crate::icons::IconKind;
+
 use super::ink::{
     DEGREES, Form, GAUGE, HAZE, HEAD, Ink, Kept, Page, SHINE, Side, TIGHT, WORDS, on_circle,
 };
@@ -17,8 +19,10 @@ use crate::motion::Motion;
 const FROM: f32 = -135.0;
 const TO: f32 = 135.0;
 const TICK: f32 = 4.5;
-/// The needle of the compass is at least this wide to each side, degrees.
-const NARROW: f32 = 6.0;
+/// The letters of the compass stand this far inside of its ring.
+const LETTERS: f32 = 17.0;
+/// How far off a direction may be is shown up to here, to each side, degrees.
+const WIDEST: f32 = 90.0;
 /// The marks for the best aim, to each side, degrees.
 const BEST_SIDE: f32 = 8.0;
 const BEST_HIGH: f32 = 7.0;
@@ -30,7 +34,7 @@ const STEM: f32 = 32.0;
 pub(super) struct Dials {
     power: Kept<GaugeOf>,
     signal: Kept<GaugeOf>,
-    side: Kept<DialOf<[f32; 2]>>,
+    side: Kept<DialOf<(f32, Option<f32>)>>,
     high: Kept<DialOf<f32>>,
     pub all_well: Kept<([f32; 3], Ink)>,
 }
@@ -51,6 +55,8 @@ struct Gauge<'a> {
     bad: bool,
     value: &'a str,
     caption: &'a str,
+    /// What its scale ends with, when that is known.
+    top: Option<f32>,
 }
 
 impl Dials {
@@ -79,6 +85,7 @@ impl Dials {
             bad: false,
             value: &value,
             caption: if now.is_some() { "W" } else { "" },
+            top: now.or(peak).map(|_| top),
         };
         gauge.draw(page, &mut self.power);
     }
@@ -101,6 +108,7 @@ impl Dials {
             bad,
             value: &value,
             caption: word,
+            top: share.map(|_| 100.0),
         };
         gauge.draw(page, &mut self.signal);
     }
@@ -117,15 +125,15 @@ impl Dials {
         let (p, [cx, cy, radius]) = (&page.pen.p, at);
         let aim = &status.aim;
         let deg = aim.azimuth.map(whole_turn);
-        let sure = aim.uncertainty.unwrap_or(0.0).clamp(NARROW, 60.0).round();
-        let needle = deg.map(|deg| [motion.bearing("aim side", deg), sure]);
+        let off = aim.uncertainty.map(|off| off.round().clamp(0.0, WIDEST));
+        let needle = deg.map(|deg| (motion.bearing("aim side", deg), off));
         let key = (at, page.ink, needle, best);
         let form = self.side.get(page.pen.g, key, |form| {
             compass(form, at, page.ink, p.background, needle, best);
         });
         page.show(&form);
         for (letter, turn) in [("N", 0.0), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
-            let [x, y] = on_circle([cx, cy], radius - 11.0, turn);
+            let [x, y] = on_circle([cx, cy], radius - LETTERS, turn);
             let (font, ink) = if turn == 0.0 {
                 (HEAD, p.text)
             } else {
@@ -185,13 +193,25 @@ fn tick(form: &mut Form, c: [f32; 2], radius: f32, deg: f32, long: f32, wide: f3
     form.line(ends[0], ends[1], wide, ink);
 }
 
+/// How far below the middle of a gauge its number and its caption stand.
+fn under(radius: f32) -> [f32; 2] {
+    if radius < 120.0 {
+        [20.0, 56.0]
+    } else {
+        [26.0, 66.0]
+    }
+}
+
 impl Gauge<'_> {
     fn draw(&self, page: &Page<'_>, kept: &mut Kept<GaugeOf>) {
         let (p, [cx, cy, radius]) = (&page.pen.p, self.at);
         let key = (self.at, page.ink, self.share, self.peak, self.bad);
         let form = kept.get(page.pen.g, key, |form| self.form(form, page.ink));
         page.show(&form);
-        let at = [cx, cy + 26.0];
+        // The caption stands on the same line whatever it says: between the ticks there is
+        // less and less room below the middle.
+        let [number, down] = under(radius);
+        let at = [cx, cy + number];
         if self.value == NOTHING {
             page.put(at, Side::Middle, self.value, GAUGE, p.text_dim);
         } else if self.value.ends_with('%') {
@@ -199,15 +219,23 @@ impl Gauge<'_> {
         } else {
             page.figures(at, Side::Middle, self.value, GAUGE, p.text);
         }
-        // Between the ticks there is less room below the middle.
-        let room = 2.0 * ((radius - 14.0).powi(2) - 68.0_f32.powi(2)).max(0.0).sqrt() - 24.0;
-        let (font, down) = if page.width(self.caption, WORDS) > room {
-            (TIGHT, 62.0)
-        } else {
-            (WORDS, 68.0)
-        };
-        let at = [cx, cy + down];
-        page.put(at, Side::Middle, self.caption, font, p.text_dim);
+        let room = 2.0 * ((radius - 14.0).powi(2) - down * down).max(0.0).sqrt() - 24.0;
+        let tight = page.width(self.caption, WORDS) > room;
+        let font = if tight { TIGHT } else { WORDS };
+        let ink = if self.bad { p.text } else { p.text_dim };
+        page.put([cx, cy + down], Side::Middle, self.caption, font, ink);
+        if self.bad {
+            // Above the number: beside the word there is no room.
+            let y = cy + number - 87.0;
+            page.pen.icon(IconKind::Warning, cx, y, 38.0, p.warning);
+        }
+        if let Some(top) = self.top {
+            let [x, y] = on_circle([0.0; 2], radius, TO);
+            for (at, end) in [(cx - x, 0.0), (cx + x, top)] {
+                let at = [at, cy + y + 43.0];
+                page.put(at, Side::Middle, &format!("{end:.0}"), TIGHT, p.text_dim);
+            }
+        }
     }
 
     fn form(&self, form: &mut Form, ink: Ink) {
@@ -272,7 +300,7 @@ fn compass(
     [cx, cy, radius]: [f32; 3],
     ink: Ink,
     ground: Color32,
-    needle: Option<[f32; 2]>,
+    needle: Option<(f32, Option<f32>)>,
     best: Option<f32>,
 ) {
     let c = [cx, cy];
@@ -286,13 +314,10 @@ fn compass(
             continue;
         }
         let main = deg % 30.0 == 0.0;
-        let near = |[to, sure]: [f32; 2]| {
-            ((deg - to + 180.0).rem_euclid(360.0) - 180.0).abs() <= sure + 0.1
-        };
-        let (wide, ink) = match needle {
-            Some(needle) if near(needle) => (3.4, ink.needle()),
-            _ if main => (2.2, ink.faint(0.75)),
-            _ => (1.6, ink.faint(0.30)),
+        let (wide, ink) = if main {
+            (2.2, ink.faint(0.75))
+        } else {
+            (1.6, ink.faint(0.30))
         };
         tick(
             form,
@@ -309,7 +334,12 @@ fn compass(
         let ends = [best - BEST_SIDE, best + BEST_SIDE];
         form.arc(c, radius + 8.0, ends, 8.0, ink.well(1.0));
     }
-    if let Some([to, _]) = needle {
+    if let Some((to, off)) = needle {
+        // How far off it may be: the arc goes on behind the letters. Nothing is said when
+        // the dish did not tell it.
+        if let Some(off) = off.filter(|off| *off > 0.0) {
+            form.arc(c, radius + 3.5, [to - off, to + off], 5.0, ink.needle());
+        }
         if !ink.day {
             form.glow(on_circle(c, radius + 16.0, to), 30.0, SHINE, 0.50);
         }

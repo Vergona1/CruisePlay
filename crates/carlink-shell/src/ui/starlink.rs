@@ -30,7 +30,8 @@ use dome::{Dome, Place};
 use gauges::Dials;
 use graph::{Graph, Plot};
 use ink::{
-    ALARM, EMBER, Ink, Kept, Page, READING, SAYING, SAYING_SMALL, SHARE, STATE, STRONG, Side, WORDS,
+    ALARM, EMBER, Ink, Kept, Page, READING, SAYING, SAYING_SMALL, SHARE, STATE, STRONG, Side,
+    TIGHT, WORDS,
 };
 use sky::Sky;
 
@@ -94,6 +95,14 @@ impl StarlinkView {
     fn turn_to(&mut self, details: bool) {
         (self.details, self.warnings_from, self.more_lines) = (details, 0, false);
     }
+
+    /// The daemon has no map any more, because the page was left or the dish is lost: what
+    /// was drawn of it goes too.
+    pub(crate) fn forget_map(&mut self) {
+        if self.sky.forget() {
+            self.dome.forget();
+        }
+    }
 }
 
 /// The ground of the page, which goes on behind the side bar.
@@ -125,7 +134,7 @@ fn state_words(status: &StarlinkStatus) -> (&'static str, &'static str, Mood) {
         DishState::Starting => ("Starting", "This can take a few minutes", Mood::Waits),
         DishState::Obstructed => ("Blocked", "Something is in the way", Mood::Bad),
         DishState::Stowed => ("Folded", "Folded for transport", Mood::Bad),
-        DishState::TooHot => ("Too hot", "Off until it has cooled down", Mood::Bad),
+        DishState::TooHot => ("Too hot", "Off until it cools down", Mood::Bad),
         DishState::Asleep => ("Asleep", "It sleeps to save power", Mood::Waits),
         DishState::NoInternet => ("No internet", "The dish is on", Mood::Bad),
         DishState::Unknown => ("Dish found", "It did not say if it is online", Mood::Waits),
@@ -154,7 +163,7 @@ fn warning_words(alert: DishAlert) -> &'static str {
         DishAlert::PowerSupplyHot => "The power supply is hot",
         DishAlert::SavingPower => "Saving power",
         DishAlert::WeakSignal => "Signal below expected",
-        DishAlert::MapReset => "The sky map starts anew",
+        DishAlert::MapReset => "Sky map starts over",
         DishAlert::WaterInDish => "Water in the dish",
         DishAlert::WaterInRouter => "Water in the router",
         DishAlert::SpeedLimited => "The speed is limited",
@@ -217,15 +226,25 @@ fn dropouts(history: &StarlinkHistory) -> (String, Option<bool>) {
     }
 }
 
-/// For how long it runs.
+/// For how long it runs: the largest unit, and the next one when that is not 0.
 fn runs_for(seconds: u64) -> String {
     let minutes = seconds / 60;
     let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
-    match (days, hours) {
+    let whole = runs_about(seconds);
+    match (days, hours, minutes) {
+        (0, 0, _) | (0, _, 0) | (1.., 0, _) => whole,
+        (0, _, minutes) => format!("{whole} {minutes} min"),
+        (_, hours, _) => format!("{whole} {hours} h"),
+    }
+}
+
+/// The same in the largest unit alone.
+fn runs_about(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    match (minutes / 1440, minutes / 60) {
         (0, 0) => format!("{} min", minutes.max(1)),
-        (0, _) => format!("{hours} h {minutes} min"),
-        (1, _) => format!("1 day {hours} h"),
-        _ => format!("{days} days {hours} h"),
+        (0, hours) => format!("{hours} h"),
+        (days, _) => plural(days, "day"),
     }
 }
 
@@ -320,19 +339,9 @@ fn without_dish(
     view.dome.draw(page, motion, &mut sky, at, &nothing, false);
     page.put([cx, 570.0], Side::Middle, title, font, p.text);
     let mut y = 628.0;
-    let mut line = String::new();
-    let mut words = sentence.split(' ').peekable();
-    while let Some(word) = words.next() {
-        line.push_str(word);
-        let more = words.peek().map(|next| format!("{line} {next}"));
-        match more {
-            Some(more) if page.width(&more, WORDS) <= room => line.push(' '),
-            more => {
-                page.put([cx, y], Side::Middle, &line, WORDS, p.text_dim);
-                line.clear();
-                y += if more.is_some() { LINE } else { 0.0 };
-            }
-        }
+    for (n, line) in page.lines(sentence, WORDS, room).iter().enumerate() {
+        y = 628.0 + LINE * n as f32;
+        page.put([cx, y], Side::Middle, line, WORDS, p.text_dim);
     }
     let button = area(cx - ACCOUNT / 2.0, y + 38.0, ACCOUNT, MAIN_TOUCH);
     page.pen
@@ -358,7 +367,7 @@ fn overview(
     } else {
         // In the middle between the edge and the graphs.
         Place {
-            c: [(frame::LEFT + graphs_at - 40.0) / 2.0, 470.0],
+            c: [(frame::LEFT + graphs_at - 40.0) / 2.0, 478.0],
             radius: 184.0,
             points: 1300,
         }
@@ -366,7 +375,7 @@ fn overview(
     let marks = verdict.share.is_some() || status.obstructed == Some(true);
     let sky = &mut view.sky;
     let aimed = view.dome.draw(page, motion, sky, at, status, marks);
-    state(page, &mut view.light, status, graphs_at - 40.0);
+    state(page, &mut view.light, status, at, graphs_at - 40.0);
     say_verdict(page, &verdict, status);
     if page.wide {
         legend(page, &mut view.legend, aimed);
@@ -377,9 +386,15 @@ fn overview(
     }
 }
 
-/// How it is: a sign and a word, a sentence, and for how long it runs. In the small picture
-/// it ends at `right`.
-fn state(page: &Page<'_>, light: &mut Kept<(Ink, bool)>, status: &StarlinkStatus, right: f32) {
+/// How it is: a sign and a word, a sentence, and for how long it runs. In the wide picture
+/// the last line ends before the scale of the dome, in the small one all ends at `right`.
+fn state(
+    page: &Page<'_>,
+    light: &mut Kept<(Ink, bool)>,
+    status: &StarlinkStatus,
+    dome: Place,
+    right: f32,
+) {
     let (p, x) = (&page.pen.p, frame::LEFT);
     let dim = p.text_dim;
     let (name, sentence, mood) = state_words(status);
@@ -409,16 +424,47 @@ fn state(page: &Page<'_>, light: &mut Kept<(Ink, bool)>, status: &StarlinkStatus
             x + 58.0
         }
     };
-    let runs = status.uptime_s.map(runs_for);
-    let runs = runs.map_or(String::new(), |runs| format!("Running {runs}"));
+    let running = |words: fn(u64) -> String| {
+        let runs = status.uptime_s.map(words);
+        runs.map_or(String::new(), |runs| format!("Running {runs}"))
+    };
     if !page.wide {
         let named = page.put([words_at, 189.0], Side::Left, name, STATE, p.text);
         let said = page.put([x, 237.0], Side::Left, sentence, WORDS, dim);
-        // Beside the one or the other; the details have it too.
-        let from = right - page.width(&runs, WORDS) - 20.0;
+        // Beside the one or the other: what the round sign above has no room for, or for how
+        // long it runs. The details have both.
         let ends = [(words_at + named, 189.0), (x + said, 237.0)];
-        if let Some((_, y)) = ends.into_iter().find(|(end, _)| *end < from) {
-            page.put([right, y], Side::Right, &runs, WORDS, dim);
+        let beside = |words: &str, font, sign: f32| {
+            let from = right - page.width(words, font) - sign - 20.0;
+            ends.into_iter().find(|(end, _)| *end < from)
+        };
+        let mut all = Vec::new();
+        match status.alerts.as_slice() {
+            _ if status.contact != DishContact::Reached => {}
+            [one] => {
+                let words = warning_words(*one);
+                all.extend([WORDS, TIGHT].map(|font| (words.to_owned(), font, 0.0)));
+            }
+            many => {
+                let [bad, news] = counted(many);
+                if bad > 0 && news > 0 {
+                    all.push((plural(news, "note"), WORDS, 46.0));
+                }
+            }
+        }
+        let told = all.len();
+        all.extend([runs_for, runs_about].map(|words| (running(words), WORDS, 0.0)));
+        for (n, (words, font, sign)) in all.into_iter().enumerate() {
+            let Some((_, y)) = beside(&words, font, sign) else {
+                continue;
+            };
+            let ink = if n < told { p.text } else { dim };
+            let wide = page.put([right, y], Side::Right, &words, font, ink);
+            if sign > 0.0 {
+                let cx = right - wide - 27.0;
+                page.pen.icon(IconKind::Note, cx, y - 12.0, 40.0, dim);
+            }
+            return;
         }
         return;
     }
@@ -443,7 +489,14 @@ fn state(page: &Page<'_>, light: &mut Kept<(Ink, bool)>, status: &StarlinkStatus
         page.put([x, 237.0 + down], Side::Left, sentence, WORDS, dim);
         281.0
     };
-    page.put([x, runs_at + down], Side::Left, &runs, WORDS, dim);
+    let y = runs_at + down;
+    // Without the hours, or the minutes, when the scale of the dome comes too near.
+    let room = dome.scale_at(y) - 16.0 - x;
+    let mut runs = running(runs_for);
+    if page.width(&runs, WORDS) > room {
+        runs = running(runs_about);
+    }
+    page.put([x, y], Side::Left, &runs, WORDS, dim);
 }
 
 /// What the sky is like: a large number or a few words, where, and for how much of the time.
@@ -575,12 +628,13 @@ fn chip(page: &Page<'_>, all: &[DishAlert]) -> bool {
 }
 
 /// So many are warnings, and so many mere news.
-fn counted(all: &[DishAlert]) -> [usize; 2] {
-    let news = all.iter().filter(|alert| is_mere_news(**alert)).count();
-    [all.len() - news, news]
+fn counted(all: &[DishAlert]) -> [u64; 2] {
+    let news = all.iter().filter(|alert| is_mere_news(**alert)).count() as u64;
+    [all.len() as u64 - news, news]
 }
 
-fn plural(count: usize, what: &str) -> String {
+fn plural(count: impl Into<u64>, what: &str) -> String {
+    let count = count.into();
     format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 

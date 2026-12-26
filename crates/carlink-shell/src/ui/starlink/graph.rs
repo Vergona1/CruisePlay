@@ -25,7 +25,13 @@ const PALE: f32 = 0.5;
 /// A column is at least this high, px: a quiet time is a fine dotted line.
 const LEAST: f32 = 2.0;
 /// The oldest column has this part of its colour.
-const OLD: f32 = 0.62;
+const OLD: f32 = 0.80;
+/// A peak has this part of the colour of its mean, by night and by day. With the bursts of a
+/// usual household the mean is a few pixels high, and the peaks are the whole picture.
+const PEAK: [f32; 2] = [0.60, 0.55];
+/// The light beside a dropout, px of the design. It takes a third of the free space at
+/// most, and none where there is less than this: what lies between has to stay black.
+const GLOW: f32 = 12.0;
 /// The most points of a line in one area. A longer line goes on in the next.
 const PIECE: usize = 100;
 /// The point of now is brighter for this time after a new step, ms.
@@ -54,6 +60,11 @@ pub(super) fn lost_ink(ink: Ink, gone: bool) -> Color32 {
     ink.amber(if gone { 1.0 } else { PALE })
 }
 
+/// The colour of a peak above its mean, which is paler the older it is.
+fn peak_ink(ink: Ink, age: f32) -> Color32 {
+    ink.ice(age * PEAK[usize::from(ink.day)])
+}
+
 /// How a graph shows its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Look {
@@ -79,8 +90,8 @@ pub(super) struct Graph {
     pub form: Kept<Shown>,
     /// The light of now: its place, how new it is, and its colours.
     point: Kept<([f32; 2], f32, Ink)>,
-    /// The newest second, and since when it is shown, ms.
-    newest: Option<(u64, u64)>,
+    /// The number of the newest step, and since when it is shown, ms.
+    pub newest: Option<(u64, u64)>,
 }
 
 /// All that the form depends on.
@@ -130,13 +141,14 @@ impl Graph {
         };
 
         // The light of now, a moment brighter when a step is new.
-        let second = history.first + u64::from(history.seconds);
+        let seconds = history.first + u64::from(history.seconds);
+        let step = seconds.div_ceil(u64::from(history.step_s.max(1)));
         let since = match self.newest {
-            Some((last, since)) if last == second => since,
+            Some((last, since)) if last == step => since,
             Some(_) => motion.now(),
             None => 0,
         };
-        self.newest = Some((second, since));
+        self.newest = Some((step, since));
         let gone = motion.now().saturating_sub(since) as f32 / NEW_MS;
         let fresh = if gone < 1.0 && since > 0 && !motion.rests() {
             motion.moves();
@@ -215,8 +227,13 @@ impl Shown {
                 }
             }
             Look::Line => {
+                // The light of the dropouts is behind the line, which stays white.
+                let bars = self.bars();
+                self.glows(form, &bars);
                 self.line(form);
-                self.gaps(form);
+                for (bar, gone) in bars {
+                    form.quad_px(bar, [lost_ink(self.ink, gone); 4]);
+                }
             }
         }
     }
@@ -255,9 +272,8 @@ impl Shown {
             let (mean, most) = (self.y(step.mean), self.y(step.peak.max(step.mean)));
             let end = self.end(self.line.len(), n);
             let slab = |top: f32, foot: f32| Rect::from_min_max(pos2(x, top), pos2(end, foot));
-            let above = ink.ice(age * if ink.day { 0.32 } else { 0.36 });
             if most < mean {
-                form.quad_px(slab(most, mean), [above; 4]);
+                form.quad_px(slab(most, mean), [peak_ink(ink, age); 4]);
             }
             let high = ink.ice(age);
             let low = ink.either(([70, 120, 240], 0.42 * age), ([30, 88, 214], 0.40 * age));
@@ -362,30 +378,45 @@ impl Shown {
         bars
     }
 
-    fn gaps(&self, form: &mut Form) {
-        let bars = self.bars();
-        let glow = form.px(12.0);
-        for (bar, _) in bars.iter().filter(|(_, gone)| *gone && !self.ink.day) {
-            let (none, most) = (Color32::TRANSPARENT, super::ink::part(EMBER, 0.32));
+    /// Light at both sides of each dropout, by night.
+    fn glows(&self, form: &mut Form, bars: &[(Rect, bool)]) {
+        if self.ink.day {
+            return;
+        }
+        let most = form.px(GLOW);
+        let (none, ink) = (Color32::TRANSPARENT, super::ink::part(EMBER, 0.32));
+        let wide = |free: f32| {
+            if free < most {
+                0.0
+            } else {
+                most.min(free / 3.0)
+            }
+        };
+        for (n, (bar, _)) in bars.iter().enumerate().filter(|(_, (_, gone))| *gone) {
+            let before = n.checked_sub(1).map(|n| bars[n].0.right());
+            let after = bars.get(n + 1).map(|(next, _)| next.left());
+            let left = before.map_or(most, |end| wide(bar.left() - end));
+            let right = after.map_or(most, |next| wide(next - bar.right()));
             let beside = |from: f32, to: f32| {
                 Rect::from_min_max(
                     pos2(from.max(self.place.left()), bar.top()),
                     pos2(to.min(self.place.right()), bar.bottom()),
                 )
             };
-            let (left, right) = (
-                beside(bar.left() - glow, bar.left()),
-                beside(bar.right(), bar.right() + glow),
-            );
-            if left.is_positive() {
-                form.quad_px(left, [none, most, none, most]);
+            for (r, inks) in [
+                (
+                    beside(bar.left() - left, bar.left()),
+                    [none, ink, none, ink],
+                ),
+                (
+                    beside(bar.right(), bar.right() + right),
+                    [ink, none, ink, none],
+                ),
+            ] {
+                if r.is_positive() {
+                    form.quad_px(r, inks);
+                }
             }
-            if right.is_positive() {
-                form.quad_px(right, [most, none, most, none]);
-            }
-        }
-        for (bar, gone) in bars {
-            form.quad_px(bar, [lost_ink(self.ink, gone); 4]);
         }
     }
 }
@@ -567,6 +598,55 @@ mod tests {
         graph.line = vec![None; STEPS];
         assert_eq!(graph.bars(), [(graph.place, true)]);
         assert_eq!(graph.now(), None);
+    }
+
+    /// Bursts are the usual case: a mean of nothing, and all that is seen are the peaks.
+    #[test]
+    fn peaks_stand_out_from_the_ground_and_from_their_means() {
+        use crate::theme::contrast;
+        use crate::ui::starlink::ink::{DAY, NIGHT};
+        for (day, ground, seen, apart) in [
+            (false, NIGHT.background, 3.0, 2.0),
+            (true, DAY.background, 1.9, 1.8),
+        ] {
+            let ink = Ink { day };
+            for age in [OLD, 1.0] {
+                let peak = ground.blend(peak_ink(ink, age));
+                let mean = ground.blend(ink.ice(age));
+                let (on, beside) = (contrast(peak, ground), contrast(peak, mean));
+                assert!(on >= seen, "{day} {age}: on the ground {on}");
+                assert!(beside >= apart, "{day} {age}: beside the mean {beside}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_of_dropouts_leaves_the_good_time_between_them_black() {
+        // One alone, two with little between them, and two a little further away.
+        let gone = [20, 60, 63, 100, 108];
+        let mut graph = shown(Look::Line, 720.0, vec![None; STEPS]);
+        graph.lost = (0..STEPS)
+            .map(|n| gone.contains(&n).then(|| [100.0, 100.0].into()))
+            .collect();
+        let mut form = Form::new(grid());
+        graph.glows(&mut form, &graph.bars());
+        let glows: Vec<Rect> = form
+            .finish()
+            .vertices
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|four| Rect::from_min_max(four[0].pos, four[3].pos))
+            .collect();
+        let bars: Vec<Rect> = graph.bars().iter().map(|(bar, _)| *bar).collect();
+        assert_eq!(glows.len(), 8, "none between the two that are near");
+        for pair in bars.windows(2) {
+            let (from, to) = (pair[0].right(), pair[1].left());
+            let lit = glows.iter().filter(|r| r.left() >= from && r.right() <= to);
+            let lit: f32 = lit.map(|r| r.width()).sum();
+            assert!(lit <= (to - from) * 0.67, "{lit} of {}", to - from);
+        }
+        assert_eq!(glows[0].width(), grid().px(GLOW));
     }
 
     #[test]

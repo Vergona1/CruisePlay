@@ -11,9 +11,10 @@ use egui::{Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2, 
 
 use carlink_core::StarlinkStatus;
 
+use super::details::SURE;
 use super::ink::{Form, HAZE, Kept, Page, Side, WORDS, on_circle, part};
 use super::ink::{HEAD, Ink};
-use super::sky::{PARTS, Picture, Seen, Sky, soft};
+use super::sky::{PARTS, Picture, SPOT, Seen, Sky, soft};
 use crate::motion::Motion;
 
 /// The sine and the cosine of 60 degrees: so steep one looks down on it.
@@ -87,6 +88,13 @@ impl Place {
         [self.c[0] + x, self.c[1] + y * STEEP]
     }
 
+    /// The left edge of the scale around it at a height of the page.
+    pub(super) fn scale_at(&self, y: f32) -> f32 {
+        let far = self.radius * SCALE;
+        let up = (y - self.c[1]) / (far * STEEP);
+        self.c[0] - far * (1.0 - up * up).max(0.0).sqrt()
+    }
+
     /// An ellipse on the ground.
     fn round(&self, away: f32, every: usize) -> Vec<[f32; 2]> {
         let all = (0..360).step_by(every);
@@ -106,7 +114,7 @@ pub(super) struct Dome {
     lines: Kept<Key>,
     points: Kept<Key>,
     /// The dish and where it looks to, or whether it is only an outline.
-    dish: Kept<(Place, Ink, Option<[f32; 3]>, bool)>,
+    dish: Kept<(Place, Ink, Option<[f32; 4]>, bool)>,
     dot: Option<TextureHandle>,
     /// The points of light are all there, or since when they come, ms.
     lit: bool,
@@ -123,6 +131,14 @@ impl Dome {
     /// The page is opened: the points of light come once more.
     pub(super) fn begin(&mut self) {
         (self.lit, self.since) = (false, None);
+    }
+
+    /// There is no map any more: nothing that was made of one stays.
+    pub(super) fn forget(&mut self) {
+        for part in [&mut self.ground, &mut self.surface, &mut self.points] {
+            part.forget();
+        }
+        self.dish.forget();
     }
 
     /// How often parts were worked out.
@@ -267,6 +283,9 @@ impl Dome {
     ) -> bool {
         let side = at.radius * 0.115;
         let aim = &status.aim;
+        // How far it may be off, when that is too much to call it an aim.
+        let off = aim.uncertainty.filter(|off| *off > SURE);
+        let off = off.map_or(0.0, |off| off.round().min(45.0));
         let aim = aim.azimuth.zip(aim.elevation).filter(|_| north && known);
         let away = |high: f32| (90.0 - high) / edge;
         let Some((deg, high)) = aim.filter(|(_, high)| (0.0..=1.0).contains(&away(*high))) else {
@@ -280,11 +299,11 @@ impl Dome {
         let deg = motion.bearing("dome side", deg.round());
         let high = motion.needle("dome high", high.round());
         let to = at.towards(deg, away(high));
-        let key = (at, page.ink, Some([deg, high, edge]), true);
+        let key = (at, page.ink, Some([deg, high, edge, off]), true);
         let form = self.dish.get(page.pen.g, key, |form| {
-            beam(form, at, to, page.ink);
+            beam(form, at, to, off, page.ink);
             plate(form, at.c, side, [deg, high], page.ink, false);
-            aim_sign(form, to, (at.radius * 0.045).max(13.0), page.ink);
+            aim_sign(form, to, (at.radius * 0.045).max(13.0), off > 0.0, page.ink);
         });
         page.show(&form);
         true
@@ -513,7 +532,7 @@ fn points(
             .clamp(0.0, 1.0)
             .powf(1.3);
         let (known, blocked) = seen.map_or((false, 0.0), |seen| seen.cell(north, east));
-        let (radius, colour) = if blocked > 0.2 {
+        let (radius, colour) = if blocked > SPOT {
             let colour = ink.either(([255, 226, 160], 0.85), ([255, 226, 170], 0.75));
             (1.5, colour.gamma_multiply(there(away)))
         } else if known {
@@ -560,9 +579,25 @@ fn letters(page: &Page<'_>, at: Place) {
     }
 }
 
-/// The light from the dish to the place that it looks to.
-fn beam(form: &mut Form, at: Place, to: [f32; 2], ink: Ink) {
+/// The light from the dish to the place that it looks to. While its direction is hardly
+/// known, up to `off` degrees to each side, it is as wide as that and has no line.
+fn beam(form: &mut Form, at: Place, to: [f32; 2], off: f32, ink: Ink) {
     let colour = |night: f32, day: f32| ink.either(([255; 3], night), ([0, 20, 80], day));
+    if off > 0.0 {
+        let (x, y) = (to[0] - at.c[0], to[1] - at.c[1]);
+        let (long, mid) = (x.hypot(y), x.atan2(-y).to_degrees());
+        // Brightest at the aim, and soft on all sides.
+        for share in [1.0, 0.8, 0.6, 0.4] {
+            let ends = [mid - off * share, mid + off * share];
+            let stops = [
+                (0.0, colour(0.02, 0.02)),
+                (long * 0.9, colour(0.09, 0.07)),
+                (long * 1.3, Color32::TRANSPARENT),
+            ];
+            form.radial(at.c, ends, 1.0, &stops);
+        }
+        return;
+    }
     form.ribbon(&[
         (at.c, 0.0, colour(0.0, 0.05)),
         (to, 0.09 * at.radius, colour(0.38, 0.30)),
@@ -570,11 +605,19 @@ fn beam(form: &mut Form, at: Place, to: [f32; 2], ink: Ink) {
     form.line(at.c, to, 1.6, colour(0.90, 0.85));
 }
 
-/// The sign for the aim of the dish.
-pub(super) fn aim_sign(form: &mut Form, at: [f32; 2], radius: f32, ink: Ink) {
+/// The sign for the aim of the dish. Its ring is broken while the aim is hardly known.
+fn aim_sign(form: &mut Form, at: [f32; 2], radius: f32, broken: bool, ink: Ink) {
     let white = ink.either(([255; 3], 1.0), ([10, 18, 48], 1.0));
     let behind = ink.either(([4, 8, 24], 0.55), ([255; 3], 0.65));
     form.disc(at, radius + 2.0, behind);
+    if broken {
+        for n in 0..6 {
+            let from = 60.0 * n as f32 - 17.0;
+            form.arc(at, radius, [from, from + 34.0], 3.0, white);
+        }
+        form.disc(at, 3.2, white);
+        return;
+    }
     form.ring(at, radius, 3.0, white);
     form.disc(at, 3.2, white);
     for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {

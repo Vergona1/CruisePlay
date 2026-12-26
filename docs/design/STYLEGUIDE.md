@@ -413,30 +413,37 @@ and no curves**, and its ground goes on behind the side bar. The code has the ex
 - **Two views**, with the tabs of the phone and the music. Neither scrolls. "Open account" is always there: at the
   right end of the same row, and without the dish as the main button of the page.
 - **Warnings** are a round sign between the tabs and the button, and a tap leads to their list. It is amber when
-  something is wrong. For mere news it is as quiet as the tabs, with an "i" in a ring.
+  something is wrong. For mere news it is as quiet as the tabs, with an "i" in a ring. In the small picture it
+  has only room for their number: beside the state stands the name of a single one, where that fits, or how many notes
+  there are besides the warnings.
 - **Overview**: at the left a sign, one word and one sentence for the state, and how long the dish runs. The sign is
   no green point while something is in the way or 20 % of the pings or more get lost. Below stands what the sky is
   like, as a number (92 light) or in a few words (60 light), then where, and for how much of the time. The sky is
   called clear only when the dish has looked at it. The dome is in the middle, the graphs at the right.
 - **The dome** is the sky over the dish, seen from the south and from above. It is a flat lens, no half ball, so that no
-  place of the sky hides another one. What was seen clear is blue and full of points of light, what is blocked is
-  amber with a line in the colour of the ground around it, and what was never seen lets the ground through. One
-  blocked cell alone stays a visible point. The scale around it has an amber arc in the directions that are blocked. N, E,
-  S and W, the beam and the ring for the aim are there only when the top of the map is known to be north, and only
-  then, and with enough of the map, is a direction named. Without that knowledge all ticks are equal and the dish lies
-  flat.
+  place of the sky hides another one. What was seen clear is blue and full of points of light, what is blocked is amber
+  with a line in the colour of the ground around it, and what was never seen lets the ground through. One blocked cell
+  alone stays a visible point. Less than half blocked is a paler amber, and never one mixed with blue. The words do not
+  say "nothing in the way" while there is any amber. The scale around it has an amber arc in the directions that are
+  blocked. N, E, S and W, the beam and the ring for the aim are there only when the top of the map is known to be north,
+  and only then, and with enough of the map, is a direction named. Without that knowledge all ticks are equal and the
+  dish lies flat.
 - **Graphs**: one column for each step of five seconds, with nothing put together or smoothed. The column is the mean
-  with a bright cap, and the pale part above it the peak. The delay is a line, and lost pings are amber columns in it, as
-  high as the share that was lost: a dropout (more than half) in the full colour with a glow, a smaller loss (15 % or
-  more) paler. Dropouts are marked on the rulers of download and upload too. The words have the same mark. The ruler
-  has a tick for each minute. The top is a round number that suits the highest value. All edges lie on whole pixels, and a
-  new step moves all columns by one place; only a new scale glides.
-- **Details**: round gauges for power and signal, power with its peak and what the shown time would be in a day, a
-  compass and the height of the aim, and below them the other numbers and the warnings in columns under hairlines. If
-  there are more warnings than room, a tap shows the next ones. In the small picture the numbers are a list with two
-  sides, and a tap turns it over.
-- **Compass and height**: the white ticks show how sure the direction is. The green arc on the edge is the best aim. The
-  same green mark stands before the words for it, and there is no arc without such words.
+  with a bright cap, and the paler part above it the peak, which still has 3 : 1 on the ground by night: with the bursts
+  of a usual household the peaks are nearly all there is to see. The delay is a line, and lost pings are amber columns
+  in it, as high as the share that was lost: a dropout (more than half) in the full colour, with a glow where the next
+  one is not near, a smaller loss (15 % or more) paler. Dropouts are marked on the rulers of download and upload too.
+  The words have the same mark. The ruler has a tick for each minute. The top is a round number that suits the highest
+  value. All edges lie on whole pixels, and a new step moves all columns by one place; only a new scale glides.
+- **Details**: round gauges for power and signal with the ends of their scales, power with its peak and its rate, as
+  "1.6 kWh a day". A bad signal has the sign of a warning in its gauge, with a percentage or without. Then a compass and
+  the height of the aim, and below them the other numbers and the warnings in columns under hairlines. If there are more
+  warnings than room, a tap shows the next ones. In the small picture the numbers are a list with two sides, and a tap
+  turns it over.
+- **Compass and height**: the white arc on the compass shows how far off the direction may be, and is not there when the
+  dish does not tell it. Above 10 degrees the beam on the dome is wide and soft, and its ring is broken. The green arc
+  on the edge is the best aim. The same green mark stands before the words for it, and there is no arc without such
+  words. What to do is said with verbs, "Turn 20° right, raise 12°": "up" is always the height above the horizon.
 - A number that is not known is "–", as pale as its name and never 0. Its gauge is not lit. While the dish is looked for,
   the page stands already. Units stay at one place, so that a new number moves nothing. Speeds are in Mbps, and
   in Gbps only from 1000 on.

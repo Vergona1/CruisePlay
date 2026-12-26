@@ -3,7 +3,9 @@
 
 use egui::Color32;
 
-use carlink_core::{DishContact, DishSignal, DishUpdate, StarlinkHistory, StarlinkStatus};
+use carlink_core::{
+    DishAlert, DishContact, DishSignal, DishUpdate, StarlinkHistory, StarlinkStatus,
+};
 
 use super::gauges::{self, whole_turn};
 use super::graph::{self, Look, Plot};
@@ -22,7 +24,12 @@ use crate::sizes::frame;
 const LINE: f32 = 50.0;
 /// The same in the small picture, and between two warnings there.
 const LINE_SMALL: f32 = 45.0;
-const WARNING_SMALL: f32 = 46.0;
+/// The first line of the list there, and the one below its hairline.
+const TOP_SMALL: f32 = 478.0;
+const LAST_SMALL: f32 = TOP_SMALL + LINE_SMALL * SIDE as f32 + 10.0;
+/// The first line of the columns in the wide picture. The last one stands where the last
+/// words of the first view do.
+const TOP: f32 = super::FOOT - LINE * 4.0;
 /// The width of the list there.
 const LIST: f32 = 540.0;
 /// A line of letters is this much below the middle of a sign beside it.
@@ -30,7 +37,7 @@ const SIGN_UP: f32 = 12.0;
 /// The dish need not be turned for less than this, degrees.
 const WELL: f32 = 5.0;
 /// Its direction is known well enough to say how far it has to be turned.
-const SURE: f32 = 10.0;
+pub(super) const SURE: f32 = 10.0;
 /// So many lines are on each side of the list in the small picture.
 const SIDE: usize = 8;
 /// A dish that leans less than this lies flat: which way it looks means little.
@@ -100,25 +107,17 @@ fn wide(
     let plot = area(x, 200.0, right - x, 212.0);
     view.graphs[3].draw(page, motion, plot, history, &power_plot(history));
     let [used, day] = energy_words(history);
-    for (y, name, value) in [(470.0, "Used", used), (516.0, "In a day", day)] {
-        let wide = page.put([x, y], Side::Left, name, WORDS, dim);
-        page.cut(
-            [right, y],
-            Side::Right,
-            &value,
-            told(page, &value),
-            right - x - wide - 16.0,
-        );
+    for (y, name, value) in [(470.0, "Used", used), (516.0, "Rate", day)] {
+        page.put([x, y], Side::Left, name, WORDS, dim);
+        page.amount(right, y, &value, told(page, &value));
     }
 
-    // The words below name the best aim, so its marks are always there.
-    let aim = &status.aim;
+    // The words below name the best aim, so its marks are there whenever they are.
+    let (side, high) = best_marks(status, true);
     let at = [1089.0, cy, radius];
-    view.dials
-        .compass(page, motion, at, status, aim.wanted_azimuth);
+    view.dials.compass(page, motion, at, status, side);
     let (at, number) = ([1364.0, 392.0, 170.0], [1442.0, 454.0]);
-    let best = aim.wanted_elevation;
-    view.dials.height(page, motion, at, number, status, best);
+    view.dials.height(page, motion, at, number, status, high);
     let middle = 1244.0;
     say_advice(page, [middle, TITLE], &advice(status));
     if let Some(best) = best_words(status) {
@@ -173,14 +172,13 @@ fn small(
     let word = signal_word(status);
     view.dials.signal(page, motion, at, status.signal_pct, word);
     // The marks for the best aim come only with words that say what they are.
-    let (aim, advice) = (&status.aim, advice(status));
+    let advice = advice(status);
     let marks = view.more_lines || matches!(advice, Advice::Turn(..));
+    let (side, high) = best_marks(status, marks);
     let at = [588.0 + aside, cy, radius];
-    let best = aim.wanted_azimuth.filter(|_| marks);
-    view.dials.compass(page, motion, at, status, best);
+    view.dials.compass(page, motion, at, status, side);
     let (at, number) = ([822.0 + aside, 364.0, 150.0], [882.0 + aside, 424.0]);
-    let best = aim.wanted_elevation.filter(|_| marks);
-    view.dials.height(page, motion, at, number, status, best);
+    view.dials.height(page, motion, at, number, status, high);
     say_advice(page, [735.0 + aside, TITLE], &advice);
 
     // It ends as far from the list as that is from it on the narrowest picture.
@@ -191,23 +189,12 @@ fn small(
     view.graphs[3].draw(page, motion, plot, history, &power_plot(history));
     let ([used, day], y) = (energy_words(history), 630.0);
     let wide = page.put([left, y], Side::Left, "Used", WORDS, dim);
-    page.put(
-        [left + wide + 12.0, y],
-        Side::Left,
-        &used,
-        WORDS,
-        told(page, &used),
-    );
-    let day_wide = page.put([right, y], Side::Right, &day, WORDS, told(page, &day));
-    // The words before it stand still while its figures change.
-    let wide = day_wide.max(page.width("4.4 kWh", WORDS));
-    page.put(
-        [right - wide - 12.0, y],
-        Side::Right,
-        "In a day",
-        WORDS,
-        dim,
-    );
+    // The unit stands still while the figures change.
+    let room = page.amount_width("0.0 Wh").max(page.amount_width("00 Wh"));
+    page.amount(left + wide + 12.0 + room, y, &used, told(page, &used));
+    // Its own words say that it is a rate.
+    let known = if day == NOTHING { "– a day" } else { &day };
+    page.amount(right, y, known, told(page, &day));
     page.hairline(left, right, 648.0);
     warnings_small(page, view, status);
     two_sides(page, view, status, history);
@@ -220,7 +207,6 @@ fn two_sides(
     status: &StarlinkStatus,
     history: &StarlinkHistory,
 ) {
-    const TOP: f32 = 478.0;
     let (x, end) = (page.end - LIST, page.end);
     let mut lines = used_lines(history);
     for line in &mut lines {
@@ -247,11 +233,11 @@ fn two_sides(
         .press(whole.expand2([12.0, 0.0].into()), 22.0, &response);
     let side = if view.more_lines { &others } else { &lines };
     for (n, line) in side.iter().enumerate() {
-        line.draw(page, x, end, TOP + LINE_SMALL * n as f32);
+        line.draw(page, x, end, TOP_SMALL + LINE_SMALL * n as f32);
     }
-    page.hairline(x, end, TOP + LINE_SMALL * (SIDE - 1) as f32 + 16.0);
-    let y = TOP + LINE_SMALL * SIDE as f32 + 10.0;
-    let words = ["Sky, aim and more", "Back to the first"][usize::from(view.more_lines)];
+    let y = LAST_SMALL;
+    page.hairline(x, end, y - LINE_SMALL + 6.0);
+    let words = ["Sky, aim and more", "Traffic, GPS and more"][usize::from(view.more_lines)];
     page.put([x, y], Side::Left, words, WORDS, page.pen.p.text);
     page.chevron(end - 8.0, y - SIGN_UP);
 }
@@ -271,11 +257,12 @@ fn power_plot(history: &StarlinkHistory) -> Plot<'_> {
     }
 }
 
-/// What it used in the shown time, and what that would be in a day.
+/// What it used in the shown time, and the rate of that. It is no use of a whole day, which
+/// nobody has measured.
 fn energy_words(history: &StarlinkHistory) -> [String; 2] {
     [
         known(history.energy_wh, |wh| format!("{} Wh", mbps(wh))),
-        known(per_day(history), |kwh| format!("{} kWh", mbps(kwh))),
+        known(per_day(history), |kwh| format!("{} kWh a day", mbps(kwh))),
     ]
 }
 
@@ -297,12 +284,12 @@ fn column(page: &Page<'_>, [x, wide]: [f32; 2], title: &str, lines: &[Line]) {
 }
 
 fn head(page: &Page<'_>, [x, wide]: [f32; 2], title: &str) {
-    page.put([x, 572.0], Side::Left, title, HEAD, page.pen.p.text);
-    page.hairline(x, x + wide, 588.0);
+    page.put([x, TOP - 56.0], Side::Left, title, HEAD, page.pen.p.text);
+    page.hairline(x, x + wide, TOP - 40.0);
 }
 
 fn first_line(n: usize) -> f32 {
-    628.0 + LINE * n as f32
+    TOP + LINE * n as f32
 }
 
 fn known<T>(value: Option<T>, words: impl Fn(T) -> String) -> String {
@@ -328,7 +315,10 @@ fn seconds(s: f32) -> String {
         s if s < 59.5 => format!("{s:.0} s"),
         s => {
             let s = s.round() as u32;
-            format!("{} min {} s", s / 60, s % 60)
+            match (s / 60, s % 60) {
+                (minutes, 0) => format!("{minutes} min"),
+                (minutes, s) => format!("{minutes} min {s} s"),
+            }
         }
     }
 }
@@ -385,6 +375,14 @@ fn best_words(status: &StarlinkStatus) -> Option<String> {
     let (side, high) = (aim.wanted_azimuth?, aim.wanted_elevation?);
     let side = whole_turn(side);
     Some(format!("{} {side:.0}°, {high:.0}° up", compass_point(side)))
+}
+
+/// Where the green marks on the dials are, when they are wanted: only for an aim that the
+/// words can name.
+fn best_marks(status: &StarlinkStatus, wanted: bool) -> (Option<f32>, Option<f32>) {
+    let aim = &status.aim;
+    let both = aim.wanted_azimuth.zip(aim.wanted_elevation);
+    both.filter(|_| wanted).unzip()
 }
 
 /// A word for the signal, and whether it is bad.
@@ -468,8 +466,9 @@ impl Line {
         page.cut([right, y], Side::Right, &self.value, ink, room + 2.0);
         let before = right - value.min(room);
         if self.bad {
-            let (cx, cy) = (before - sign + 16.0, y - SIGN_UP);
-            page.pen.icon(IconKind::Warning, cx, cy, 38.0, p.warning);
+            let (cx, side) = if close { (14.0, 32.0) } else { (16.0, 38.0) };
+            let (cx, cy) = (before - sign + cx, y - SIGN_UP);
+            page.pen.icon(IconKind::Warning, cx, cy, side, p.warning);
         }
         if self.best {
             best_sign(page, before - sign + 16.0, y);
@@ -535,16 +534,23 @@ fn advice(status: &StarlinkStatus) -> Advice {
     Advice::Turn(turn, high - elevation)
 }
 
-/// Words for a turn to the side, and for up or down. Empty when it is well.
-fn turn_words(turn: f32, raise: f32) -> [String; 2] {
-    let words = |by: f32, more: &str, less: &str| {
-        let whole = by.abs().round();
-        if whole < 1.0 {
-            return String::new();
-        }
-        format!("{whole:.0}° {}", if by > 0.0 { more } else { less })
+/// How to turn it to the side, and how to raise or lower it. "Up" is not said here: that is
+/// the height above the horizon everywhere else.
+fn turn_words(turn: f32, raise: f32) -> String {
+    let whole = |by: f32| Some(by.abs().round()).filter(|by| *by >= 1.0);
+    let side = whole(turn).map(|by| {
+        let way = if turn > 0.0 { "right" } else { "left" };
+        format!("Turn {by:.0}° {way}")
+    });
+    let verb = match (raise > 0.0, side.is_some()) {
+        (true, true) => "raise",
+        (true, false) => "Raise",
+        (false, true) => "lower",
+        (false, false) => "Lower",
     };
-    [words(turn, "right", "left"), words(raise, "up", "down")]
+    let high = whole(raise).map(|by| format!("{verb} {by:.0}°"));
+    let both: Vec<String> = side.into_iter().chain(high).collect();
+    both.join(", ")
 }
 
 /// What to do about the direction, above the dials.
@@ -556,15 +562,7 @@ fn say_advice(page: &Page<'_>, [cx, y]: [f32; 2], advice: &Advice) {
         Advice::Flat => "Lies flat".to_owned(),
         Advice::Unsure(off) => format!("Still finding out, ±{off:.0}°"),
         Advice::Itself => "It turns by itself".to_owned(),
-        Advice::Turn(turn, raise) => {
-            let [side, raise] = turn_words(*turn, *raise);
-            let apart = if side.is_empty() || raise.is_empty() {
-                ""
-            } else {
-                ", "
-            };
-            format!("Better: {side}{apart}{raise}")
-        }
+        Advice::Turn(turn, raise) => turn_words(*turn, *raise),
     };
     let half = page.width(&words, WORDS) / 2.0;
     let by = match advice {
@@ -611,6 +609,8 @@ struct Room {
     top: f32,
     each: f32,
     fits: usize,
+    /// The line of the last one that fits, or of what leads to the others.
+    last: f32,
     /// The size of the signs.
     side: f32,
     /// What takes the taps when there are more.
@@ -625,11 +625,12 @@ fn warnings(page: &Page<'_>, view: &mut StarlinkView, status: &StarlinkStatus) {
         sign: x,
         words: x + 46.0,
         end: page.end,
-        top: first_line(0),
+        top: TOP,
         each: LINE,
         fits: 5,
+        last: first_line(4),
         side: 36.0,
-        hit: area(x, 540.0, wide, 310.0),
+        hit: area(x, 554.0, wide, 296.0),
     };
     if status.contact != DishContact::Reached {
         head(page, [x, wide], "Warnings");
@@ -642,9 +643,9 @@ fn warnings(page: &Page<'_>, view: &mut StarlinkView, status: &StarlinkStatus) {
     }
     if status.alerts.is_empty() {
         head(page, [x, wide], "Warnings");
-        let (cx, cy) = (x + wide / 2.0, 682.0);
+        let (cx, cy) = (x + wide / 2.0, 696.0);
         well_sign(page, view, [cx, cy, 64.0], 10);
-        page.put([cx, 798.0], Side::Middle, "No warnings", WORDS, p.text);
+        page.put([cx, 812.0], Side::Middle, "No warnings", WORDS, p.text);
         return;
     }
     room.list(page, view, status);
@@ -659,9 +660,11 @@ fn warnings_small(page: &Page<'_>, view: &mut StarlinkView, status: &StarlinkSta
         sign: x,
         words: x + 56.0,
         end: x + wide,
-        top: 698.0,
-        each: WARNING_SMALL,
+        // On the lines of the list beside it.
+        top: TOP_SMALL + LINE_SMALL * 5.0,
+        each: LINE_SMALL,
         fits: 4,
+        last: LAST_SMALL,
         side: 38.0,
         hit: area(x, 655.0, wide, 195.0),
     };
@@ -706,13 +709,22 @@ impl Room {
             let ground = self.hit.expand2([12.0, 0.0].into());
             page.pen.press(ground, 22.0, response);
         }
-        let line = |n: usize| self.top + self.each * n as f32;
+        let line = |n: usize| match n + 1 {
+            n if n == self.fits => self.last,
+            _ => self.top + self.each * n as f32,
+        };
+        // One size for all that are shown.
+        let room = self.end - self.words;
+        let is_wide = |alert: &DishAlert| page.width(warning_words(*alert), WORDS) > room;
+        let font = if part.iter().any(is_wide) {
+            TIGHT
+        } else {
+            WORDS
+        };
         for (n, alert) in part.iter().enumerate() {
             let (y, words) = (line(n), warning_words(*alert));
             let middle = self.sign + self.side / 2.0;
             alert_sign(page, is_mere_news(*alert), middle, y, self.side);
-            let tight = page.width(words, WORDS) > self.end - self.words;
-            let font = if tight { TIGHT } else { WORDS };
             page.put([self.words, y], Side::Left, words, font, p.text);
         }
         if !more {
@@ -722,7 +734,7 @@ impl Room {
         let left = all.len() - (from + part.len());
         // They add up to the numbers in the line of the state.
         let words = match counted(&all[from + part.len()..]) {
-            [0, 0] => "Back to the first".to_owned(),
+            [0, 0] => "First warnings again".to_owned(),
             [_, 0] => format!("{left} more"),
             [0, news] => format!("{news} more {}", if news == 1 { "note" } else { "notes" }),
             [bad, news] => format!("{bad} more, {}", plural(news, "note")),
@@ -774,8 +786,31 @@ mod tests {
         assert_eq!(with(|a| a.uncertainty = Some(20.0)), Advice::Unsure(20.0));
         assert_eq!(with(|a| a.motors = Some(true)), Advice::Itself);
         assert_eq!(with(|a| a.wanted_elevation = None), Advice::None);
-        assert_eq!(turn_words(20.0, 0.2), ["20° right", ""]);
-        assert_eq!(turn_words(-7.0, -12.0), ["7° left", "12° down"]);
+        assert_eq!(turn_words(20.0, 0.2), "Turn 20° right");
+        assert_eq!(turn_words(-7.0, -12.0), "Turn 7° left, lower 12°");
+        assert_eq!(turn_words(168.0, 41.0), "Turn 168° right, raise 41°");
+        assert_eq!(turn_words(0.3, 41.0), "Raise 41°");
+        assert_eq!(turn_words(-0.3, -9.0), "Lower 9°");
+    }
+
+    /// There is no green mark that no words explain.
+    #[test]
+    fn the_best_aim_is_marked_only_when_the_words_can_name_it() {
+        let mut status = StarlinkStatus::default();
+        status.aim.wanted_azimuth = Some(12.0);
+        assert_eq!(
+            (best_marks(&status, true), best_words(&status)),
+            ((None, None), None)
+        );
+        status.aim.wanted_elevation = Some(72.0);
+        assert!(best_words(&status).is_some());
+        assert_eq!(best_marks(&status, true), (Some(12.0), Some(72.0)));
+        assert_eq!(best_marks(&status, false), (None, None));
+        status.aim.wanted_azimuth = None;
+        assert_eq!(
+            (best_marks(&status, true), best_words(&status)),
+            ((None, None), None)
+        );
     }
 
     #[test]
@@ -789,8 +824,8 @@ mod tests {
         ]
         .map(bytes);
         assert_eq!(said, ["20 kB", "1.2 MB", "56 MB", "6.8 GB", "123 GB"]);
-        let said = [0.2, 1.0, 47.6, 236.0].map(seconds);
-        assert_eq!(said, ["Never", "1 s", "48 s", "3 min 56 s"]);
+        let said = [0.2, 1.0, 47.6, 120.0, 236.0].map(seconds);
+        assert_eq!(said, ["Never", "1 s", "48 s", "2 min", "3 min 56 s"]);
         let history = StarlinkHistory {
             seconds: 900,
             energy_wh: Some(15.0),

@@ -28,6 +28,42 @@ const STATES: [&str; 13] = [
     "starlink-new",
 ];
 
+const ALL_ALERTS: [DishAlert; 22] = [
+    DishAlert::MotorsStuck,
+    DishAlert::Hot,
+    DishAlert::TooHot,
+    DishAlert::NotUpright,
+    DishAlert::WrongPlace,
+    DishAlert::UnexpectedPlace,
+    DishAlert::PlaceUnknown,
+    DishAlert::SlowCable,
+    DishAlert::NoCable,
+    DishAlert::UpdateWaiting,
+    DishAlert::Heating,
+    DishAlert::PowerSupplyHot,
+    DishAlert::SavingPower,
+    DishAlert::WeakSignal,
+    DishAlert::MapReset,
+    DishAlert::WaterInDish,
+    DishAlert::WaterInRouter,
+    DishAlert::SpeedLimited,
+    DishAlert::TooFast,
+    DishAlert::AccountStopped,
+    DishAlert::ServiceOff,
+    DishAlert::Other,
+];
+const ALL_STATES: [DishState; 9] = [
+    DishState::Online,
+    DishState::Searching,
+    DishState::Starting,
+    DishState::Obstructed,
+    DishState::Stowed,
+    DishState::TooHot,
+    DishState::Asleep,
+    DishState::NoInternet,
+    DishState::Unknown,
+];
+
 /// The letters of the car, from a variable font file that `SNAPSHOT_INTER` names as for the
 /// example "snapshot". Without it the built-in ones are measured.
 fn inter() -> Option<egui::FontDefinitions> {
@@ -160,6 +196,14 @@ fn numbers_are_short_and_keep_their_unit() {
     assert_eq!(runs_for(3 * 3600 + 12 * 60), "3 h 12 min");
     assert_eq!(runs_for(26 * 3600), "1 day 2 h");
     assert_eq!(runs_for(49 * 3600), "2 days 1 h");
+    // Without a part that is 0.
+    assert_eq!(
+        [5, 24, 96].map(|h| runs_for(h * 3600)),
+        ["5 h", "1 day", "4 days"]
+    );
+    assert_eq!(runs_for(24 * 3600 + 59 * 60), "1 day");
+    let about = [20, 3 * 3600 + 12 * 60, 47 * 3600, 49 * 3600].map(runs_about);
+    assert_eq!(about, ["1 min", "3 h", "1 day", "2 days"]);
 }
 
 #[test]
@@ -211,13 +255,18 @@ fn a_dish_that_tells_little_is_not_praised() {
 
 /// What is wrong with the words on the page: cut, over another, or outside of it.
 fn wrong_words(stage: &mut Stage, name: &str) -> Vec<String> {
+    /// Content ends 32 px before the edge. The box around a line can go on for so much,
+    /// because its last letter has soft edges.
+    const SOFT: f32 = 1.0;
+    /// The last words stand on 842 and 848, and a "g" hangs 8 px below that.
+    const LOWEST: f32 = 848.0 + 8.0;
     let (size, words) = (stage.size, stage.words());
     let mut wrong = Vec::new();
     for (n, (word, r)) in words.iter().enumerate() {
         if word.contains('…') {
             wrong.push(format!("{size:?} {name}: {word}"));
         }
-        if r.right() > size.0 as f32 - 30.0 || r.bottom() > 856.0 {
+        if r.right() > size.0 as f32 - 32.0 + SOFT || r.bottom() > LOWEST {
             wrong.push(format!("{size:?} {name}: {word} at {r:?}"));
         }
         for (other, by) in &words[..n] {
@@ -467,47 +516,12 @@ fn a_sky_that_nobody_has_seen_is_not_praised() {
 /// Every warning alone in the line of the state, and in the list of the details.
 #[test]
 fn every_warning_and_every_state_has_room() {
-    let alerts = [
-        DishAlert::MotorsStuck,
-        DishAlert::Hot,
-        DishAlert::TooHot,
-        DishAlert::NotUpright,
-        DishAlert::WrongPlace,
-        DishAlert::UnexpectedPlace,
-        DishAlert::PlaceUnknown,
-        DishAlert::SlowCable,
-        DishAlert::NoCable,
-        DishAlert::UpdateWaiting,
-        DishAlert::Heating,
-        DishAlert::PowerSupplyHot,
-        DishAlert::SavingPower,
-        DishAlert::WeakSignal,
-        DishAlert::MapReset,
-        DishAlert::WaterInDish,
-        DishAlert::WaterInRouter,
-        DishAlert::SpeedLimited,
-        DishAlert::TooFast,
-        DishAlert::AccountStopped,
-        DishAlert::ServiceOff,
-        DishAlert::Other,
-    ];
-    let states = [
-        DishState::Online,
-        DishState::Searching,
-        DishState::Starting,
-        DishState::Obstructed,
-        DishState::Stowed,
-        DishState::TooHot,
-        DishState::Asleep,
-        DishState::NoInternet,
-        DishState::Unknown,
-    ];
     for size in SIZES {
         let mut stage = Stage::new(size, "starlink-details");
         for details in [false, true] {
             stage.app.starlink_view.details = details;
-            for (n, alert) in alerts.into_iter().enumerate() {
-                stage.app.state.starlink.state = states[n % states.len()];
+            for (n, alert) in ALL_ALERTS.into_iter().enumerate() {
+                stage.app.state.starlink.state = ALL_STATES[n % ALL_STATES.len()];
                 stage.app.state.starlink.alerts = vec![alert];
                 let words = stage.words();
                 let cut = words.iter().find(|(word, _)| word.contains('…'));
@@ -516,6 +530,215 @@ fn every_warning_and_every_state_has_room() {
             }
         }
     }
+}
+
+/// How long it runs never lies on the scale of the dome, in one line or below two.
+#[test]
+fn a_long_time_ends_before_the_scale_of_the_dome() {
+    let long = 128 * 86_400 + 22 * 3600;
+    for state in ALL_STATES {
+        for uptime in [long, 23 * 3600 + 59 * 60] {
+            let mut stage = Stage::new(SIZES[1], "starlink");
+            let status = &mut stage.app.state.starlink;
+            (status.state, status.uptime_s) = (state, Some(uptime));
+            let dome = Place {
+                c: [776.0, 462.0],
+                radius: 292.0,
+                points: 0,
+            };
+            let words = stage.words();
+            let runs = words.iter().find(|(word, _)| word.starts_with("Running"));
+            let (word, r) = runs.expect("how long it runs");
+            let free = dome.scale_at(r.bottom()) - r.right();
+            assert!(
+                free >= 12.0,
+                "{state:?}: {word} is {free} px from the scale"
+            );
+            stage.tap("\"Details\"");
+            assert!(stage.says(&runs_for(uptime)), "the details have all of it");
+        }
+    }
+}
+
+/// The small picture has no room for a name in the round sign, so it stands below. Notes
+/// beside warnings are told there too.
+#[test]
+fn the_small_first_view_names_a_warning_and_the_notes() {
+    let mut named = 0;
+    for alert in ALL_ALERTS {
+        let mut stage = Stage::new(SIZES[0], "starlink-roof");
+        stage.app.state.starlink.alerts = vec![alert];
+        named += usize::from(stage.says(warning_words(alert)));
+        assert_eq!(wrong_words(&mut stage, "one"), Vec::<String>::new());
+    }
+    // With the built-in letters, which are wider, some fewer.
+    let least = if inter().is_some() { 14 } else { 9 };
+    assert!(named >= least, "{named} have room");
+    let mut stage = Stage::new(SIZES[0], "starlink-trouble");
+    assert!(stage.says("5 warnings") && stage.says("2 notes"));
+}
+
+/// The two lists at the bottom of the small picture stand on the same lines.
+#[test]
+fn both_lists_of_the_small_picture_share_their_lines() {
+    let mut stage = Stage::new(SIZES[0], "starlink-trouble-details");
+    let words = stage.words();
+    let place = |what: &str| {
+        let found = words.iter().find(|(word, _)| word == what);
+        found.unwrap_or_else(|| panic!("no {what}")).1.center().y
+    };
+    // Of words with letters of the same height.
+    for (left, right) in [
+        ("The dish is not upright", "Cable"),
+        ("2 more, 2 notes", "Sky, aim and more"),
+    ] {
+        let (left, right) = (place(left), place(right));
+        assert!((left - right).abs() < 5.0, "{left} {right}");
+    }
+}
+
+fn gauge_at(size: (u32, u32)) -> ([f32; 2], f32) {
+    let end = size.0 as f32 - 32.0;
+    if size == SIZES[1] {
+        ([end - 132.0, 330.0], 124.0)
+    } else {
+        ([end - 121.0, 306.0], 112.0)
+    }
+}
+
+/// The words in the ring of a gauge keep clear of its ticks.
+#[test]
+fn the_word_for_the_signal_is_clear_of_the_ticks() {
+    use carlink_core::DishSignal;
+    for size in SIZES {
+        for (signal, word) in [
+            (DishSignal::AlwaysWeak, "Too weak"),
+            (DishSignal::Weak, "Weak"),
+            (DishSignal::Good, "Good"),
+        ] {
+            let mut stage = Stage::new(size, "starlink-trouble-details");
+            stage.app.state.starlink.signal = signal;
+            let words = stage.words();
+            let (_, r) = words.iter().find(|(w, _)| w == word).expect(word);
+            let (c, radius) = gauge_at(size);
+            for n in 0..=60 {
+                let deg = -135.0 + 4.5 * n as f32;
+                let long = if n % 6 == 0 { 20.0 } else { 14.0 };
+                for by in 0..=long as usize {
+                    let [x, y] = ink::on_circle(c, radius - by as f32, deg);
+                    let far = r.distance_to_pos(Pos2::new(x, y));
+                    assert!(far >= 6.0, "{size:?} {word}: {far} px to the tick at {deg}");
+                }
+            }
+        }
+    }
+}
+
+/// The word and the percentage are two fields of the answer: one can be there alone.
+#[test]
+fn a_bad_signal_has_its_sign_without_a_percentage_too() {
+    for size in SIZES {
+        let mut signs = [0, 0];
+        for (n, signal) in [
+            carlink_core::DishSignal::Good,
+            carlink_core::DishSignal::AlwaysWeak,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut stage = Stage::new(size, "starlink-roof-details");
+            let status = &mut stage.app.state.starlink;
+            (status.signal, status.signal_pct) = (signal, None);
+            let (c, radius) = gauge_at(size);
+            let inside = Rect::from_center_size(c.into(), vec2(radius, radius * 1.6));
+            let amber = ink::NIGHT.warning;
+            let shapes = stage.draw(vec![]);
+            let found = shapes.iter().filter(|s| {
+                let r = s.shape.visual_bounding_rect();
+                inside.contains_rect(r) && format!("{:?}", s.shape).contains(&format!("{amber:?}"))
+            });
+            signs[n] = found.count();
+        }
+        assert!(signs[0] == 0 && signs[1] > 0, "{size:?}: {signs:?}");
+    }
+}
+
+/// The letters of the compass, wherever the dish looks and wherever it should.
+#[test]
+fn the_letters_of_the_compass_stand_free() {
+    for size in SIZES {
+        let (c, radius) = if size == SIZES[1] {
+            ([1089.0, 330.0], 124.0)
+        } else {
+            ([588.0, 306.0], 112.0)
+        };
+        for deg in [0.0, 90.0, 180.0, 270.0] {
+            let mut stage = Stage::new(size, "starlink-trouble-details");
+            stage.app.starlink_view.more_lines = true;
+            let aim = &mut stage.app.state.starlink.aim;
+            (aim.azimuth, aim.wanted_azimuth) = (Some(deg), Some(deg + 180.0));
+            for _ in 0..12 {
+                stage.draw(vec![]);
+            }
+            let words = stage.words();
+            let number = format!("{deg:.0}°");
+            let (_, number) = words.iter().find(|(word, _)| *word == number).expect("it");
+            for letter in ["N", "E", "S", "W"] {
+                let near = |r: &Rect| r.center().distance(c.into()) > radius * 0.7;
+                let here = words.iter().filter(|(word, r)| word == letter && near(r));
+                let (_, r) = here
+                    .min_by(|(_, a), (_, b)| {
+                        let far = |r: &Rect| r.center().distance(c.into());
+                        far(a).total_cmp(&far(b))
+                    })
+                    .expect(letter);
+                // All arcs and the tip of the needle begin 1 px outside or more.
+                let corners = [
+                    r.left_top(),
+                    r.right_top(),
+                    r.left_bottom(),
+                    r.right_bottom(),
+                    r.center_top(),
+                    r.center_bottom(),
+                ];
+                let far = corners.map(|at| at.distance(c.into()));
+                let far = far.into_iter().fold(0.0, f32::max);
+                assert!(far <= radius + 0.5, "{size:?} {letter}: {far} of {radius}");
+                let beside = (r.left() - number.right()).max(number.left() - r.right());
+                let over = (r.top() - number.bottom()).max(number.top() - r.bottom());
+                let free = beside.max(over);
+                assert!(free >= 10.0, "{size:?} {letter}: {free} px to the number");
+            }
+        }
+    }
+}
+
+/// The page is left, or the dish is lost: its map stays nowhere.
+#[test]
+fn the_map_is_forgotten_with_the_page() {
+    let mut stage = Stage::new(SIZES[1], "starlink");
+    assert!(stage.app.starlink_view.sky.picture().is_some());
+    stage.app.open(Screen::Home);
+    stage.app.state.starlink_map = carlink_core::StarlinkMap::default();
+    stage.draw(vec![]);
+    let view = &mut stage.app.starlink_view;
+    assert!(view.sky.picture().is_none() && !view.sky.is_north());
+    assert!(!view.sky.forget(), "nothing is left to forget");
+}
+
+/// A new answer within the same five seconds is no new step.
+#[test]
+fn the_light_of_now_flares_for_a_new_step_only() {
+    let mut stage = Stage::new(SIZES[1], "starlink-roof");
+    let mut since = |t: u64| {
+        stage.app.state.starlink_history = dish::history(t);
+        stage.draw(vec![]);
+        stage.app.starlink_view.graphs[0].newest
+    };
+    let first = since(1);
+    assert!(first.is_some());
+    assert_eq!(since(4), first);
+    assert_ne!(since(6), first);
 }
 
 #[test]
@@ -594,13 +817,15 @@ fn new_numbers_move_nothing() {
                 state.starlink_history.energy_wh = Some(energy);
                 let figures = |word: &str| word.chars().all(|c| c.is_ascii_digit() || c == '.');
                 let words = stage.words().into_iter().filter(|(word, _)| !figures(word));
-                // These say another number themselves, and keep one of their ends.
-                let words = words.map(|(word, r)| match word.as_str() {
-                    day if day.ends_with(" kWh") => (String::new(), r.right()),
-                    used if used.ends_with(" Wh") && size == SIZES[0] => (String::new(), r.left()),
-                    used if used.ends_with(" Wh") => (String::new(), r.right()),
-                    _ => (format!("{word} {r:?}"), 0.0),
-                });
+                // These say another number themselves, and their units stay in their place.
+                let units = [" kWh a day", " Wh"];
+                let words =
+                    words.map(
+                        |(word, r)| match units.iter().find(|unit| word.ends_with(**unit)) {
+                            Some(unit) => ((*unit).to_owned(), r.right()),
+                            None => (format!("{word} {r:?}"), 0.0),
+                        },
+                    );
                 words.collect::<Vec<_>>()
             };
             let first = places(54.0, 31.0, 65.0, 17.0);
@@ -614,9 +839,9 @@ fn new_numbers_move_nothing() {
                 let what = format!("{size:?} {name}: {watts} W, {energy} Wh");
                 assert_eq!(first.len(), next.len(), "{what}");
                 for ((word, end), (new, new_end)) in first.iter().zip(&next) {
-                    // A 1 does not fill the place that a 6 has.
+                    // The places of letters are rounded.
                     assert!(
-                        word == new && (end - new_end).abs() < 3.0,
+                        word == new && (end - new_end).abs() < 0.5,
                         "{what}: {word} {new}"
                     );
                 }
