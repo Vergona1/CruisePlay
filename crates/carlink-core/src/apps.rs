@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::music::{MusicOrigin, MusicSort};
 use crate::nav::NavApp;
 
 /// Everything that can own the screen.
@@ -260,10 +261,11 @@ impl HomeLayout {
 }
 
 /// Kinds of Spotify items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MusicKind {
     /// A song.
+    #[default]
     Track,
     /// An album.
     Album,
@@ -277,8 +279,8 @@ pub enum MusicKind {
     Episode,
 }
 
-/// A search result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A search result, or something on a [`MusicPage`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MusicItem {
     /// What it is.
     pub kind: MusicKind,
@@ -298,9 +300,34 @@ pub struct MusicItem {
     /// The first artist's page, of a track or an album.
     #[serde(default)]
     pub artist_uri: Option<String>,
-    /// The album's page, of a track.
+    /// The page of the album of a track, or of the show of an episode.
     #[serde(default)]
     pub album_uri: Option<String>,
+    /// Tells this entry of a queue or playlist from another one with the same song.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    /// It is in the library. `None` when that is not known, or nothing one can save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<bool>,
+    /// Marked as explicit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit: bool,
+    /// The service does not offer it here any more. It stands in the list, grey. Only set
+    /// when that is certain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    /// Its number on the disc of an album.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// The day an episode came out, as `2026-12-24`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<String>,
+    /// Where an episode goes on, ms. `None` when it was not begun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_ms: Option<u64>,
+    /// An episode that was heard to its end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 /// What happens at the end of a list or a song.
@@ -316,9 +343,13 @@ pub enum RepeatMode {
     One,
 }
 
-/// A page of the music screen: the start page, the library, an artist, an album or
-/// a playlist. Pages are named by a URI: `spotify:artist:…`, `spotify:album:…`,
-/// `spotify:playlist:…`, or one of [`MusicPage::HOME`] and [`MusicPage::LIKED`].
+/// A page of the music screen: the start page, the library, an artist, an album, a
+/// playlist or a podcast. Pages are named by a URI: `spotify:artist:…`,
+/// `spotify:album:…`, `spotify:playlist:…`, `spotify:show:…`, or one of the constants
+/// here.
+///
+/// A list has at most [`MusicPage::PART`] songs in one answer. The rest comes with
+/// [`PageRequest::from`](crate::music::PageRequest::from).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MusicPage {
     /// The URI that was asked for.
@@ -343,6 +374,35 @@ pub struct MusicPage {
     /// The rows and shelves, top to bottom; none is empty.
     #[serde(default)]
     pub sections: Vec<MusicSection>,
+    /// It is in the library: saved, or followed. `None` when that is not known. Whether
+    /// that can be changed says [`MusicAbilities::save`](crate::music::MusicAbilities).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<bool>,
+    /// A playlist of the owner: songs can be taken out of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub editable: bool,
+    /// The songs of the whole list, or those that were found in it. `None` when that is
+    /// not known, and for a page that is no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
+    /// The place of the first song of this answer in the list.
+    #[serde(default, skip_serializing_if = "crate::music::is_zero")]
+    pub from: u32,
+    /// The orders to choose from; empty when there is no choice. A page with orders can
+    /// also be searched with [`PageRequest::find`](crate::music::PageRequest::find).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sorts: Vec<MusicSort>,
+    /// The order of this answer.
+    #[serde(default, skip_serializing_if = "MusicSort::is_own")]
+    pub sort: MusicSort,
+    /// Some requests failed and something is missing. A fuller page that is there already
+    /// is not replaced by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    /// It comes from the memory and may be old. Show it, and ask once more with
+    /// [`PageRequest::fresh`](crate::music::PageRequest::fresh).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 impl MusicPage {
@@ -350,8 +410,18 @@ impl MusicPage {
     pub const HOME: &'static str = "spotify:home";
     /// The songs the owner likes.
     pub const LIKED: &'static str = "spotify:collection";
-    /// The library: the owner's playlists, artists and albums, a section for each.
+    /// The library: the owner's playlists, artists, albums and podcasts, a section for
+    /// each.
     pub const LIBRARY: &'static str = "spotify:library";
+    /// Everything that was played last, newest first, in one section without a title.
+    pub const RECENTS: &'static str = "spotify:recents";
+    /// What plays next, a section for each [`MusicOrigin`]. `play_uri` is empty, and
+    /// `subtitle` names the list that plays.
+    pub const QUEUE: &'static str = "spotify:queue";
+    /// The playlists that songs can be added to, in one section without a title.
+    pub const ADD_TO: &'static str = "spotify:add-to";
+    /// Most songs in one answer.
+    pub const PART: usize = 200;
 }
 
 /// A titled group of items on a [`MusicPage`]. Tracks are shown as a list, anything
@@ -362,6 +432,10 @@ pub struct MusicSection {
     pub title: String,
     /// The items.
     pub items: Vec<MusicItem>,
+    /// On [`MusicPage::QUEUE`]: why these songs come next. Those of the queue can be
+    /// moved and taken out by their `uid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MusicOrigin>,
 }
 
 /// What to play.
@@ -391,10 +465,11 @@ pub enum MusicTarget {
 }
 
 /// Which player a now-playing record describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaSource {
     /// Spotify.
+    #[default]
     Spotify,
     /// YouTube in Chromium.
     #[serde(rename = "youtube")]
@@ -412,10 +487,17 @@ pub struct PickUp {
     pub context_uri: Option<String>,
     /// Where in the item, ms.
     pub position_ms: u64,
+    /// The song of the list after which it goes on, when `uri` itself is not in the list:
+    /// it came from the queue, or was a similar one.
+    pub after: Option<String>,
+    /// The driver's choice of random order; `None` when not known.
+    pub shuffle: Option<bool>,
+    /// The driver's choice of what repeats.
+    pub repeat: Option<RepeatMode>,
 }
 
 /// What is playing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct NowPlaying {
     /// The player.
     pub source: MediaSource,
@@ -424,7 +506,7 @@ pub struct NowPlaying {
     /// Artist or channel.
     #[serde(default)]
     pub artist: Option<String>,
-    /// Album.
+    /// Album, or the show of an episode.
     #[serde(default)]
     pub album: Option<String>,
     /// Provider URI or URL.
@@ -433,7 +515,7 @@ pub struct NowPlaying {
     /// The first artist's page.
     #[serde(default)]
     pub artist_uri: Option<String>,
-    /// The album's page.
+    /// The page of the album or the show.
     #[serde(default)]
     pub album_uri: Option<String>,
     /// Plays in random order; `None` when not known.
@@ -445,9 +527,15 @@ pub struct NowPlaying {
     /// The list it plays from ("Liked Songs"), when known.
     #[serde(default)]
     pub context_title: Option<String>,
-    /// The page of that list.
+    /// The page of that list. It stays while a song of the queue plays.
     #[serde(default)]
     pub context_uri: Option<String>,
+    /// Where this song came from; `None` when not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MusicOrigin>,
+    /// The last song of the list that played, when this one is not in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_uri: Option<String>,
     /// Cover image URL.
     #[serde(default)]
     pub image_url: Option<String>,
@@ -459,6 +547,9 @@ pub struct NowPlaying {
     pub position_ms: Option<u64>,
     /// Playing (true) or paused.
     pub playing: bool,
+    /// How fast it plays, per cent. `None` for something without a speed: that is 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_pct: Option<u16>,
     /// The name of the device it plays on when that is not this one.
     #[serde(default)]
     pub device: Option<String>,
@@ -471,6 +562,21 @@ pub struct NowPlaying {
     /// When this record was taken, ms since the Unix epoch.
     #[serde(default)]
     pub updated_unix_ms: u64,
+}
+
+impl NowPlaying {
+    /// It is a podcast episode: it has steps of 15 s and a speed, and neither a heart nor
+    /// shuffle nor repeat.
+    pub fn is_episode(&self) -> bool {
+        let uri = self.uri.as_deref();
+        uri.is_some_and(|uri| uri.starts_with("spotify:episode:"))
+    }
+
+    /// Where it is after it has played on for `ms`, by its speed.
+    pub fn played_on(&self, ms: u64) -> u64 {
+        let speed = u64::from(self.speed_pct.unwrap_or(100));
+        ms.saturating_mul(speed) / 100
+    }
 }
 
 /// A YouTube search result.
@@ -994,6 +1100,30 @@ mod tests {
         );
         let s: SeekTo = serde_json::from_str(r#"{"type":"relative","seconds":-10}"#).unwrap();
         assert_eq!(s, SeekTo::Relative { seconds: -10.0 });
+    }
+
+    #[test]
+    fn music_from_before_the_new_fields_still_parses() {
+        let item = r#"{"kind":"track","uri":"spotify:track:a","title":"A"}"#;
+        let item: MusicItem = serde_json::from_str(item).unwrap();
+        assert!(item.uid.is_none() && !item.gone && !item.explicit && !item.finished);
+        // And what is not told is not sent, so that a page of 200 songs stays small.
+        let line = serde_json::to_string(&item).unwrap();
+        assert!(!line.contains("uid") && !line.contains("gone"), "{line}");
+        let page = r#"{"uri":"spotify:home","title":"Home",
+            "sections":[{"title":"","items":[]}]}"#;
+        let page: MusicPage = serde_json::from_str(page).unwrap();
+        assert!(!page.incomplete && !page.stale && page.sorts.is_empty());
+        assert_eq!((page.from, page.total, page.saved), (0, None, None));
+        assert_eq!(page.sections[0].origin, None);
+        let now = r#"{"source":"spotify","title":"A","playing":true}"#;
+        let mut now: NowPlaying = serde_json::from_str(now).unwrap();
+        assert!(!now.is_episode() && now.origin.is_none());
+        assert_eq!(now.played_on(3_000), 3_000);
+        now.speed_pct = Some(150);
+        assert_eq!(now.played_on(3_000), 4_500);
+        now.uri = Some("spotify:episode:a".into());
+        assert!(now.is_episode());
     }
 
     #[test]

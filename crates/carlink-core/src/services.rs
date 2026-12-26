@@ -23,12 +23,20 @@ use crate::apps::{
 };
 use crate::error::{ServiceError, ServiceResult};
 use crate::media::{AudioFormat, PcmChunk};
+use crate::music::{
+    Lyrics, MusicDevice, MusicSearches, MusicStatus, PageRequest, PlayOptions, SleepTimer,
+    SoundSettings,
+};
 use crate::nav::{
     Destination, FuelQuery, GeoPoint, MapTurn, NavOutcome, NavRequest, NavStatus, Place,
     PlaceQuery, PlaceSuggestion, ReportKind, RouteOption, RoutePreferences, RouteProgress,
 };
 use crate::shutdown::Shutdown;
 use crate::vehicle::{DataSource, VehicleReading};
+
+fn not_available(what: &str) -> ServiceError {
+    ServiceError::not_supported(format!("{what} is not available here"))
+}
 
 fn no_app_control() -> ServiceError {
     ServiceError::not_supported("the navigation app cannot be operated from here")
@@ -123,6 +131,18 @@ pub trait MusicPlayer: Send + Sync {
     ) -> ServiceResult<Vec<MusicItem>>;
     /// Starts playback of a URI or of the best match; returns what was started.
     async fn play(&self, target: MusicTarget) -> ServiceResult<MusicItem>;
+    /// The same, in random order or in the order of the list on the screen. One command,
+    /// so that a list that cannot start never mixes the music that plays.
+    async fn play_with(
+        &self,
+        target: MusicTarget,
+        options: PlayOptions,
+    ) -> ServiceResult<MusicItem> {
+        if options == PlayOptions::default() {
+            return self.play(target).await;
+        }
+        Err(not_available("Playing it in another order"))
+    }
     /// Pauses.
     async fn pause(&self) -> ServiceResult<()>;
     /// Resumes.
@@ -159,12 +179,49 @@ pub trait MusicPlayer: Send + Sync {
     async fn seek(&self, to: SeekTo) -> ServiceResult<()>;
     /// Adds an item to the queue; returns what was queued.
     async fn queue(&self, target: MusicTarget) -> ServiceResult<MusicItem>;
+    /// Goes to a song that is up next. `uid` tells two entries of it apart.
+    async fn skip_to(&self, _uri: &str, _uid: Option<&str>) -> ServiceResult<()> {
+        Err(not_available("The queue"))
+    }
+    /// Takes a song out of the queue.
+    async fn remove_queued(&self, _uid: &str) -> ServiceResult<()> {
+        Err(not_available("The queue"))
+    }
+    /// Moves a song of the queue before another one, or to its end.
+    async fn move_queued(&self, _uid: &str, _before: Option<&str>) -> ServiceResult<()> {
+        Err(not_available("The queue"))
+    }
+    /// Takes every song out of the queue.
+    async fn clear_queue(&self) -> ServiceResult<()> {
+        Err(not_available("The queue"))
+    }
     /// Sets the player volume, 0..=100.
     async fn set_volume(&self, percent: u8) -> ServiceResult<()>;
     /// What is playing; `None` when nothing is loaded.
     async fn now_playing(&self) -> ServiceResult<Option<NowPlaying>>;
     /// Saves (`true`) or removes (`false`) the current track in the library.
     async fn set_liked(&self, liked: bool) -> ServiceResult<()>;
+    /// Puts something into the library or takes it out: a track is liked, an album saved,
+    /// an artist, a playlist and a show are followed. `Ok` once the service has it, and
+    /// then `CoreEvent::MusicSaved` tells so. When the service does not allow it for a
+    /// kind, that kind leaves [`MusicStatus::can`] before the error is returned.
+    async fn set_saved(&self, _uri: &str, _on: bool) -> ServiceResult<()> {
+        Err(not_available("Saving"))
+    }
+    /// Adds a song, an episode or all songs of an album to a playlist of the owner;
+    /// returns the name of the playlist.
+    async fn add_to_playlist(&self, _playlist: &str, _uri: &str) -> ServiceResult<String> {
+        Err(not_available("Adding to a playlist"))
+    }
+    /// Takes one entry out of a playlist of the owner; returns its name.
+    async fn remove_from_playlist(
+        &self,
+        _playlist: &str,
+        _uri: &str,
+        _uid: Option<&str>,
+    ) -> ServiceResult<String> {
+        Err(not_available("Changing a playlist"))
+    }
     /// Random order on or off.
     async fn set_shuffle(&self, _on: bool) -> ServiceResult<()> {
         Err(ServiceError::unavailable("this player has no shuffle"))
@@ -176,6 +233,57 @@ pub trait MusicPlayer: Send + Sync {
     /// A page of the music screen (see [`MusicPage`]).
     async fn browse(&self, _uri: &str) -> ServiceResult<MusicPage> {
         Err(ServiceError::unavailable("this player has no pages"))
+    }
+    /// A part of a page, or a page in another order. A page from the memory says that it
+    /// is `stale`; [`PageRequest::fresh`] passes the memory by.
+    async fn page(&self, request: &PageRequest) -> ServiceResult<MusicPage> {
+        if request.is_plain() {
+            return self.browse(&request.uri).await;
+        }
+        Err(not_available("This part of the list"))
+    }
+    /// The words of a song. `NotFound` when it has none.
+    async fn lyrics(&self, _uri: &str) -> ServiceResult<Lyrics> {
+        Err(not_available("Lyrics"))
+    }
+    /// The devices of the account that can play now.
+    async fn devices(&self) -> ServiceResult<Vec<MusicDevice>> {
+        Err(not_available("The list of devices"))
+    }
+    /// Lets another device go on with the music.
+    async fn play_on(&self, _device: &str) -> ServiceResult<()> {
+        Err(not_available("Playing on another device"))
+    }
+    /// Goes on here with what another device of the account plays. `Ok` once it plays.
+    async fn take_over(&self) -> ServiceResult<()> {
+        Err(not_available("Taking the music over"))
+    }
+    /// Pauses after a while, or at the end of the item; `None` turns that off. The timer
+    /// belongs to the player and ends with a restart of it.
+    async fn set_sleep(&self, _timer: Option<SleepTimer>) -> ServiceResult<()> {
+        Err(not_available("The sleep timer"))
+    }
+    /// How fast episodes play, per cent. Songs always play at 100.
+    async fn set_speed(&self, _percent: u16) -> ServiceResult<()> {
+        Err(not_available("The speed"))
+    }
+    /// How the player is to sound. It counts from its next start: music that plays is not
+    /// interrupted for it.
+    fn set_sound(&self, _sound: SoundSettings) {}
+    /// What the player can do and how it is set. Changes come as
+    /// `CoreEvent::MusicStatus`.
+    fn music_status(&self) -> MusicStatus {
+        MusicStatus::default()
+    }
+    /// The last searches from the screen.
+    fn searches(&self) -> MusicSearches {
+        MusicSearches::default()
+    }
+    /// Keeps the words of a search from the screen that found something.
+    async fn note_search(&self, _query: &str) {}
+    /// Forgets one search, or all of them.
+    async fn forget_search(&self, _query: Option<&str>) -> ServiceResult<()> {
+        Err(not_available("The list of searches"))
     }
     /// Starts the radio of an artist, album, track or playlist.
     async fn radio(&self, _uri: &str) -> ServiceResult<()> {
@@ -645,6 +753,97 @@ mod tests {
         async fn find_nodes(&self, _pattern: &str) -> ServiceResult<Vec<String>> {
             Ok(Vec::new())
         }
+    }
+
+    /// A player from before there was more to do than to play.
+    struct OldMusic;
+
+    #[async_trait]
+    impl MusicPlayer for OldMusic {
+        async fn search(
+            &self,
+            _query: &str,
+            _kinds: &[MusicKind],
+            _limit: usize,
+        ) -> ServiceResult<Vec<MusicItem>> {
+            Ok(Vec::new())
+        }
+        async fn play(&self, _target: MusicTarget) -> ServiceResult<MusicItem> {
+            Ok(MusicItem::default())
+        }
+        async fn pause(&self) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn resume(&self) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn next(&self) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn previous(&self) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn seek(&self, _to: SeekTo) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn queue(&self, _target: MusicTarget) -> ServiceResult<MusicItem> {
+            Ok(MusicItem::default())
+        }
+        async fn set_volume(&self, _percent: u8) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn now_playing(&self) -> ServiceResult<Option<NowPlaying>> {
+            Ok(None)
+        }
+        async fn set_liked(&self, _liked: bool) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn browse(&self, uri: &str) -> ServiceResult<MusicPage> {
+            Ok(MusicPage {
+                uri: uri.into(),
+                ..MusicPage::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_player_that_can_only_play_says_so_and_offers_nothing_more() {
+        let music: Box<dyn MusicPlayer> = Box::new(OldMusic);
+        let target = || MusicTarget::Uri {
+            uri: "spotify:album:a".into(),
+        };
+        assert!(
+            music
+                .play_with(target(), PlayOptions::default())
+                .await
+                .is_ok()
+        );
+        let shuffled = PlayOptions {
+            shuffle: Some(true),
+            ..PlayOptions::default()
+        };
+        // Never the list in its fixed order in place of a random one.
+        let refused = music.play_with(target(), shuffled).await;
+        assert!(matches!(refused, Err(ServiceError::NotSupported(_))));
+        let mut request = PageRequest::of(MusicPage::HOME);
+        assert_eq!(music.page(&request).await.unwrap().uri, MusicPage::HOME);
+        request.from = 200;
+        assert!(
+            music.page(&request).await.is_err(),
+            "not the first part again"
+        );
+        for refused in [
+            music.skip_to("spotify:track:a", None).await,
+            music.clear_queue().await,
+            music.set_saved("spotify:album:a", true).await,
+            music.take_over().await,
+            music.set_sleep(None).await,
+            music.set_speed(150).await,
+        ] {
+            assert!(matches!(refused, Err(ServiceError::NotSupported(_))));
+        }
+        assert!(music.lyrics("spotify:track:a").await.is_err());
+        assert_eq!(music.music_status(), MusicStatus::default());
     }
 
     #[tokio::test]

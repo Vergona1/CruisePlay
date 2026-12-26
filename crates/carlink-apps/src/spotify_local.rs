@@ -486,23 +486,10 @@ pub(crate) mod fake {
             state.loaded(NowPlaying {
                 source: carlink_core::apps::MediaSource::Spotify,
                 title: format!("title of {uri}"),
-                artist: None,
-                album: None,
                 uri: Some(uri.into()),
-                artist_uri: None,
-                album_uri: None,
-                shuffle: None,
-                repeat: None,
-                context_title: None,
-                context_uri: None,
                 image_url: Some("https://i.scdn.co/image/x".into()),
                 duration_ms: Some(200_000),
-                position_ms: None,
-                playing: false,
-                device: None,
-                volume_pct: None,
-                liked: None,
-                updated_unix_ms: 0,
+                ..NowPlaying::default()
             });
             state.moved(0, playing);
             drop(state);

@@ -1124,6 +1124,7 @@ impl Resume {
                 uri: song.uri,
                 context_uri: song.context_uri,
                 position_ms: song.position_ms,
+                ..PickUp::default()
             },
             _ => PickUp::default(),
         }

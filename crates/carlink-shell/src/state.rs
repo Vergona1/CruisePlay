@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use carlink_core::ipc::{MusicCommand, PairingState, SettingsSnapshot};
+use carlink_core::music::{Lyrics, MusicDevice, MusicSearches, MusicStatus};
 use carlink_core::nav::Guidance;
 use carlink_core::vehicle::{MotionState, VehicleState};
 use carlink_core::{
@@ -89,6 +90,8 @@ pub struct Expected {
     pub places: Option<u64>,
     /// Spotify search.
     pub music: Option<u64>,
+    /// The words of a song.
+    pub lyrics: Option<u64>,
     /// YouTube search.
     pub videos: Option<u64>,
     /// Contacts search.
@@ -283,6 +286,14 @@ pub struct ShellState {
     music_pages: Vec<(String, Result<Arc<MusicPage>, String>)>,
     /// Pages on their way: request, URI, and when it was asked for.
     pages_asked: Vec<(u64, String, u64)>,
+    /// What the music player can do and how it is set.
+    pub music: MusicStatus,
+    /// The devices of the music account, as they were told last.
+    pub music_devices: Vec<MusicDevice>,
+    /// The last searches for music.
+    pub music_searches: MusicSearches,
+    /// The words of the song they were asked for, or why there are none.
+    pub lyrics: Option<Result<Arc<Lyrics>, ServiceError>>,
     /// Covers that arrived and were not taken yet: address and file.
     pub pictures: Vec<(String, Option<String>)>,
     /// YouTube player status.
@@ -376,6 +387,10 @@ impl Default for ShellState {
             music_results: Vec::new(),
             music_pages: Vec::new(),
             pages_asked: Vec::new(),
+            music: MusicStatus::default(),
+            music_devices: Vec::new(),
+            music_searches: MusicSearches::default(),
+            lyrics: None,
             pictures: Vec::new(),
             video: VideoStatus::default(),
             sign_in_field: None,
@@ -425,6 +440,7 @@ impl ShellState {
                 self.intro.clear();
                 self.pages_asked.clear();
                 self.expected.music = None;
+                self.expected.lyrics = None;
                 self.connected = false;
                 self.hello = false;
                 self.foreground = None;
@@ -547,6 +563,16 @@ impl ShellState {
             }
             ShellEvent::MusicPage { request_id, result } => {
                 self.on_music_page(request_id, result);
+            }
+            ShellEvent::MusicStatus(status) => self.music = status,
+            ShellEvent::MusicSaved { uri, saved } => self.on_music_saved(&uri, saved),
+            ShellEvent::MusicDevices { items } => self.music_devices = items,
+            ShellEvent::MusicSearches(searches) => self.music_searches = searches,
+            ShellEvent::Lyrics { request_id, result } => {
+                if self.expected.lyrics == Some(request_id) {
+                    self.expected.lyrics = None;
+                    self.lyrics = Some(result.map(Arc::new));
+                }
             }
             ShellEvent::Picture { url, data } => self.pictures.push((url, data)),
             ShellEvent::Video(status) => self.video = status,
@@ -725,6 +751,32 @@ impl ShellState {
     /// Drops a page, so that it is loading again.
     pub fn forget_music_page(&mut self, uri: &str) {
         self.music_pages.retain(|(known, _)| known != uri);
+    }
+
+    /// Something went into the library or out of it: every page and row with it says so.
+    fn on_music_saved(&mut self, uri: &str, saved: Option<bool>) {
+        let mark = |item: &mut MusicItem| {
+            if item.uri == uri {
+                item.saved = saved;
+            }
+        };
+        self.music_results.iter_mut().for_each(mark);
+        for page in self
+            .music_pages
+            .iter_mut()
+            .filter_map(|p| p.1.as_mut().ok())
+        {
+            let items = || page.sections.iter().flat_map(|s| &s.items);
+            if page.uri != uri && !items().any(|item| item.uri == uri) {
+                continue;
+            }
+            let page = Arc::make_mut(page);
+            if page.uri == uri {
+                page.saved = saved;
+            }
+            let items = page.sections.iter_mut().flat_map(|s| &mut s.items);
+            items.for_each(mark);
+        }
     }
 
     fn on_music_page(&mut self, request_id: u64, result: Result<Box<MusicPage>, ServiceError>) {
@@ -1352,25 +1404,12 @@ mod tests {
     fn position_extrapolates_only_while_playing() {
         let mut s = ShellState::new();
         let np = NowPlaying {
-            source: carlink_core::MediaSource::Spotify,
             title: "Song".into(),
-            artist: None,
-            album: None,
-            uri: None,
-            artist_uri: None,
-            album_uri: None,
-            shuffle: None,
-            repeat: None,
-            context_title: None,
-            context_uri: None,
-            image_url: None,
             duration_ms: Some(200_000),
             position_ms: Some(10_000),
             playing: true,
-            device: None,
-            volume_pct: None,
-            liked: None,
             updated_unix_ms: 1_000_000,
+            ..NowPlaying::default()
         };
         s.apply(
             event(ShellEvent::NowPlaying {
@@ -1380,6 +1419,12 @@ mod tests {
         );
         assert_eq!(s.now_position_ms(1_005_000), Some(15_000));
         assert_eq!(s.now_position_ms(9_999_999_999), Some(200_000));
+        // An episode at another speed runs through its own time faster.
+        let faster = NowPlaying {
+            speed_pct: Some(150),
+            ..np.clone()
+        };
+        assert_eq!(wish::position(&faster, 1_004_000), Some(16_000));
         let mut paused = np;
         paused.playing = false;
         s.apply(event(ShellEvent::NowPlaying { now: Some(paused) }), 0);
@@ -1425,6 +1470,59 @@ mod tests {
         );
         assert_eq!(s.settings.as_ref().map(|x| x.imperial_units), Some(false));
         s.apply(event(ShellEvent::Pong), 0);
+    }
+
+    #[test]
+    fn what_was_saved_shows_on_every_page_and_row() {
+        let mut s = ShellState::new();
+        let song = |uri: &str| MusicItem {
+            uri: uri.into(),
+            ..MusicItem::default()
+        };
+        s.music_results = vec![song("spotify:track:a"), song("spotify:track:b")];
+        let page = |uri: &str, songs: &[&str]| {
+            let page = MusicPage {
+                uri: uri.into(),
+                sections: vec![carlink_core::MusicSection {
+                    items: songs.iter().map(|uri| song(uri)).collect(),
+                    ..Default::default()
+                }],
+                ..MusicPage::default()
+            };
+            (uri.to_owned(), Ok(Arc::new(page)))
+        };
+        s.music_pages = vec![
+            page("spotify:album:x", &["spotify:track:a"]),
+            page("spotify:album:y", &["spotify:track:b"]),
+        ];
+        let other = s.music_pages[1].1.clone().unwrap();
+        let saved = |uri: &str| {
+            let (uri, saved) = (uri.to_owned(), Some(true));
+            event(ShellEvent::MusicSaved { uri, saved })
+        };
+        s.apply(saved("spotify:track:a"), 0);
+        s.apply(saved("spotify:album:x"), 0);
+        assert_eq!(s.music_results[0].saved, Some(true));
+        assert_eq!(s.music_results[1].saved, None);
+        let page = s.music_pages[0].1.clone().unwrap();
+        assert_eq!(page.saved, Some(true));
+        assert_eq!(page.sections[0].items[0].saved, Some(true));
+        // A page without it is not copied.
+        assert!(Arc::ptr_eq(&other, s.music_pages[1].1.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn words_of_another_song_are_not_kept() {
+        let mut s = ShellState::new();
+        s.expected.lyrics = Some(2);
+        let words = |request_id| {
+            let result = Ok(Lyrics::default());
+            event(ShellEvent::Lyrics { request_id, result })
+        };
+        s.apply(words(1), 0);
+        assert!(s.lyrics.is_none());
+        s.apply(words(2), 0);
+        assert!(s.lyrics.is_some());
     }
 
     #[test]
@@ -1499,11 +1597,7 @@ mod tests {
                     kind: carlink_core::MusicKind::Track,
                     uri: "spotify:track:x".into(),
                     title: "Stale".into(),
-                    subtitle: None,
-                    duration_ms: None,
-                    image_url: None,
-                    artist_uri: None,
-                    album_uri: None,
+                    ..MusicItem::default()
                 }],
             }),
             0,

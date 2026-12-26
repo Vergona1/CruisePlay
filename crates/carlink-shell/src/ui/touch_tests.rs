@@ -673,6 +673,7 @@ fn a_song_plays_with_the_rest_of_its_album_and_back_leads_to_the_album() {
             context: "spotify:album:demo".into(),
             uri: "spotify:track:demo2".into(),
         },
+        options: Default::default(),
     });
     assert!(b.app.sent.contains(&play));
     // The player came up; Back goes to the album, the player and the launcher.

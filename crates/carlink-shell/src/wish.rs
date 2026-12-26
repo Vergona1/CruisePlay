@@ -35,7 +35,8 @@ pub(crate) fn position(now: &NowPlaying, unix_ms: u64) -> Option<u64> {
     if !now.playing || now.updated_unix_ms == 0 {
         return Some(base);
     }
-    let all = base.saturating_add(unix_ms.saturating_sub(now.updated_unix_ms));
+    let since = unix_ms.saturating_sub(now.updated_unix_ms);
+    let all = base.saturating_add(now.played_on(since));
     Some(now.duration_ms.map_or(all, |end| all.min(end)))
 }
 

@@ -287,7 +287,16 @@ fn lane(command: &ShellCommand) -> Lane {
             | MusicCommand::Picture { .. }
             // It is for the song that plays now, and Spotify may take seconds: it must not
             // wait, nor hold up the next song. The player puts several taps in order.
-            | MusicCommand::SetLiked { .. },
+            | MusicCommand::SetLiked { .. }
+            // The same: they ask the service and change nothing of what plays.
+            | MusicCommand::SetSaved { .. }
+            | MusicCommand::AddToPlaylist { .. }
+            | MusicCommand::RemoveFromPlaylist { .. }
+            | MusicCommand::Lyrics { .. }
+            | MusicCommand::Devices
+            | MusicCommand::SetSleep { .. }
+            | MusicCommand::SetSpeed { .. }
+            | MusicCommand::ForgetSearch { .. },
         )
         | C::Video(VideoCommand::Search { .. })
         | C::Spotify(SpotifyCommand::SignIn { .. })
@@ -368,7 +377,18 @@ fn trouble(name: &str) -> &'static str {
         "music.search" => "Could not search for music",
         "music.play" | "music.resume" | "music.radio" => "Could not play the music",
         "music.queue" => "Could not add to the queue",
-        "music.set_liked" => "Could not change your library",
+        "music.set_liked" | "music.set_saved" => "Could not change your library",
+        "music.skip_to" | "music.remove_queued" | "music.move_queued" | "music.clear_queue" => {
+            "Could not change what plays next"
+        }
+        "music.add_to_playlist" => "Could not add to the playlist",
+        "music.remove_from_playlist" => "Could not change the playlist",
+        "music.devices" => "Could not look for your devices",
+        "music.play_on" => "Could not play there",
+        "music.take_over" => "Could not take the music over",
+        "music.set_sleep" => "Could not set the sleep timer",
+        "music.set_speed" => "Could not change the speed",
+        "music.forget_search" => "Could not forget the search",
         "video.search" => "Could not search for videos",
         "video.play" | "video.resume" => "Could not play the video",
         "call.dial" => "Could not place the call",
@@ -421,6 +441,10 @@ fn name(command: &ShellCommand) -> &'static str {
             MusicCommand::Search { .. } => "music.search",
             MusicCommand::Play { .. } => "music.play",
             MusicCommand::Queue { .. } => "music.queue",
+            MusicCommand::SkipTo { .. } => "music.skip_to",
+            MusicCommand::RemoveQueued { .. } => "music.remove_queued",
+            MusicCommand::MoveQueued { .. } => "music.move_queued",
+            MusicCommand::ClearQueue => "music.clear_queue",
             MusicCommand::Pause => "music.pause",
             MusicCommand::Resume => "music.resume",
             MusicCommand::Next => "music.next",
@@ -428,9 +452,19 @@ fn name(command: &ShellCommand) -> &'static str {
             MusicCommand::Seek { .. } => "music.seek",
             MusicCommand::SetVolume { .. } => "music.set_volume",
             MusicCommand::SetLiked { .. } => "music.set_liked",
+            MusicCommand::SetSaved { .. } => "music.set_saved",
+            MusicCommand::AddToPlaylist { .. } => "music.add_to_playlist",
+            MusicCommand::RemoveFromPlaylist { .. } => "music.remove_from_playlist",
             MusicCommand::SetShuffle { .. } => "music.set_shuffle",
             MusicCommand::SetRepeat { .. } => "music.set_repeat",
             MusicCommand::Browse { .. } => "music.browse",
+            MusicCommand::Lyrics { .. } => "music.lyrics",
+            MusicCommand::Devices => "music.devices",
+            MusicCommand::PlayOn { .. } => "music.play_on",
+            MusicCommand::TakeOver => "music.take_over",
+            MusicCommand::SetSleep { .. } => "music.set_sleep",
+            MusicCommand::SetSpeed { .. } => "music.set_speed",
+            MusicCommand::ForgetSearch { .. } => "music.forget_search",
             MusicCommand::Radio { .. } => "music.radio",
             MusicCommand::Picture { .. } => "music.picture",
         },
@@ -841,6 +875,10 @@ async fn perform(
                 let on = to.settings.current().apps.youtube.shorts_autoplay;
                 to.video.set_shorts_autoplay(on);
             }
+            if crate::settings::SPOTIFY_SOUND.contains(&key.as_str()) {
+                to.music
+                    .set_sound(to.settings.current().apps.spotify.sound());
+            }
             to.refresh.notify_one();
             return result;
         }
@@ -954,18 +992,28 @@ async fn music(
     match command {
         MusicCommand::Search { request_id, query } => {
             let items = music.search(&query, &[], RESULTS).await?;
+            let found = !items.is_empty();
             let _ = reply
                 .send(ShellEvent::MusicResults { request_id, items })
                 .await;
+            if found {
+                music.note_search(&query).await;
+            }
             Ok(())
         }
-        MusicCommand::Play { target } => music.play(target).await.map(drop),
+        MusicCommand::Play { target, options } => music.play_with(target, options).await.map(drop),
         MusicCommand::Queue { target } => {
             let item = music.queue(target).await?;
             to.events
                 .toast(ToastLevel::Info, format!("Added to queue: {}", item.title));
             Ok(())
         }
+        MusicCommand::SkipTo { uri, uid } => music.skip_to(&uri, uid.as_deref()).await,
+        MusicCommand::RemoveQueued { uid } => music.remove_queued(&uid).await,
+        MusicCommand::MoveQueued { uid, before } => {
+            music.move_queued(&uid, before.as_deref()).await
+        }
+        MusicCommand::ClearQueue => music.clear_queue().await,
         MusicCommand::Pause => music.pause().await,
         MusicCommand::Resume => music.resume().await,
         MusicCommand::Next => music.next().await,
@@ -973,15 +1021,44 @@ async fn music(
         MusicCommand::Seek { to } => music.seek(to).await,
         MusicCommand::SetVolume { percent } => music.set_volume(percent).await,
         MusicCommand::SetLiked { liked } => music.set_liked(liked).await,
+        MusicCommand::SetSaved { uri, on } => music.set_saved(&uri, on).await,
+        MusicCommand::AddToPlaylist { playlist, uri } => {
+            let name = music.add_to_playlist(&playlist, &uri).await?;
+            to.events
+                .toast(ToastLevel::Info, format!("Added to {name}"));
+            Ok(())
+        }
+        MusicCommand::RemoveFromPlaylist { playlist, uri, uid } => {
+            let uid = uid.as_deref();
+            let name = music.remove_from_playlist(&playlist, &uri, uid).await?;
+            to.events
+                .toast(ToastLevel::Info, format!("Removed from {name}"));
+            Ok(())
+        }
         MusicCommand::SetShuffle { on } => music.set_shuffle(on).await,
         MusicCommand::SetRepeat { mode } => music.set_repeat(mode).await,
-        MusicCommand::Browse { request_id, uri } => {
-            let result = music.browse(&uri).await.map(Box::new);
+        MusicCommand::Browse { request_id, page } => {
+            let result = music.page(&page).await.map(Box::new);
             let _ = reply
                 .send(ShellEvent::MusicPage { request_id, result })
                 .await;
             Ok(())
         }
+        MusicCommand::Lyrics { request_id, uri } => {
+            let result = music.lyrics(&uri).await;
+            let _ = reply.send(ShellEvent::Lyrics { request_id, result }).await;
+            Ok(())
+        }
+        MusicCommand::Devices => {
+            let items = music.devices().await?;
+            let _ = reply.send(ShellEvent::MusicDevices { items }).await;
+            Ok(())
+        }
+        MusicCommand::PlayOn { device } => music.play_on(&device).await,
+        MusicCommand::TakeOver => music.take_over().await,
+        MusicCommand::SetSleep { timer } => music.set_sleep(timer).await,
+        MusicCommand::SetSpeed { percent } => music.set_speed(percent).await,
+        MusicCommand::ForgetSearch { query } => music.forget_search(query.as_deref()).await,
         MusicCommand::Radio { uri } => music.radio(&uri).await,
         MusicCommand::Picture { url } => {
             use base64::Engine as _;

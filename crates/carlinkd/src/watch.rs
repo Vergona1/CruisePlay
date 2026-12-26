@@ -553,6 +553,7 @@ async fn summary(src: &Sources, net: &WifiState) -> SettingsSnapshot {
         pick_up: cfg.general.pick_up,
         play_at_start: cfg.general.play_at_start,
         shorts_autoplay: cfg.apps.youtube.shorts_autoplay,
+        spotify_sound: Some(cfg.apps.spotify.sound()),
         suggest_places: cfg.nav.suggest_places,
         look_up_streets: cfg.nav.look_up_streets,
         look: cfg.shell.look(),

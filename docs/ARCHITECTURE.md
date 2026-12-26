@@ -775,7 +775,8 @@ module; the summary below is what other crates may rely on.
 | `android` | `AndroidPhase { Off, Starting, Restarting, Up, Stuck }`, `AndroidStatus { phase, opening, drawing }`: how far Android is, and which of its apps is on its way |
 | `patience` | `Patience`, `Say`: a failure that is tried again is info at first and a warning only when it lasts |
 | `apps` | `AppId`, `AppInfo`, `MusicKind`, `MusicItem`, `MusicTarget`, `NowPlaying`, `MediaSource`, `VideoItem`, `VideoTarget`, `VideoStatus`, `SeekTo`, `CallState` (+ `waiting: Option<WaitingCall>`), `CallStatus`, `ContactsRead`, `Contact`, `PhoneNumber`, `PhoneLists`, `CallRecord`, `CallKind`, `SpotifyAccount`, `SignInState`, `SpotifyStatus`, `AssistantPhase`, `AssistantUiState`, `AssistantSpend` |
-| `services` | traits `Navigator`, `MusicPlayer`, `VideoPlayer`, `Telephony`, `AppLauncher`, `VehicleDataSource`, `SpeechAudio`, `SpeechControl`, `LocalAudio`; `SpeechStream`, `SpeechRequest`, `SpeechKind`, `SpeechDirection`, `SpeechCloseReason`, `AudioNode`. Methods with a `NotSupported` default body: `Telephony::{reject_waiting, swap_calls, hang_up_all, read_lists}`, `AppLauncher::open_sign_in_page`, `LocalAudio::find_nodes_by_property`, `Navigator::{add_stop, remove_stops, route_options, choose_route, set_route_preferences, turn_map_with_car, report, progress}`, `AppLauncher::restart_all`, `MusicPlayer::restart` |
+| `music` | `MusicStatus { can: MusicAbilities, sleep, sound, next_rev, library_rev }`, `SleepTimer`, `SleepLeft`, `SoundSettings`, `SPEEDS`, `PlayOptions { shuffle, sort }`, `MusicSort`, `PageRequest { uri, from, sort, find, fresh }`, `MusicOrigin { List, Queue, Similar }`, `Lyrics`, `LyricLine`, `MusicDevice`, `DeviceKind`, `MusicSearches`. See "What the music screen may offer" in 5.5 |
+| `services` | traits `Navigator`, `MusicPlayer`, `VideoPlayer`, `Telephony`, `AppLauncher`, `VehicleDataSource`, `SpeechAudio`, `SpeechControl`, `LocalAudio`; `SpeechStream`, `SpeechRequest`, `SpeechKind`, `SpeechDirection`, `SpeechCloseReason`, `AudioNode`. Methods with a `NotSupported` default body: `Telephony::{reject_waiting, swap_calls, hang_up_all, read_lists}`, `AppLauncher::open_sign_in_page`, `LocalAudio::find_nodes_by_property`, `Navigator::{add_stop, remove_stops, route_options, choose_route, set_route_preferences, turn_map_with_car, report, progress}`, `AppLauncher::restart_all`, `MusicPlayer::restart` and everything of `MusicPlayer` that is not needed to play |
 | `ipc` | `ShellCommand`, `ShellEvent`, `MusicCommand`, `VideoCommand`, `CallCommand`, `SpotifyCommand`, `PairingCommand`, `DestinationInput`, `PairingState`, `PairedDevice`, `SettingsSnapshot`; `encode_line`, `decode_line`, `LineBuffer`, `IPC_VERSION`, `MAX_LINE_BYTES` |
 | `event` | `CoreEvent`, `EventBus` (broadcast), `LinkPhase`, `LinkStatus`, `ToastLevel` |
 | `intro` | `IntroStep`, `GreetName`, the times that daemon and shell share; `SHOWN_NAME` in the root |
@@ -1167,6 +1168,32 @@ the page as `AppId::Browser`, publish `InProgress`, and on the redirect publish 
 home. A sign-in that is not finished within 5 minutes goes back to `SignedOut` with a `detail`. The
 login URL is never logged or sent to the shell. The page opens in its own browser window; the YouTube
 host allow-list is not widened for it.
+
+**What the music screen may offer.** Two lists decide, and the screen guesses nothing. `MusicStatus::can`
+says what the player can do in this sign-in, `false` until it is sure; a control that is not in there is not
+drawn. The item says what holds for itself: `saved`, `editable`, `sorts`, `gone`, `speed_pct`. Nobody has
+tried most of these requests with a real account (ASSUMED), so the player learns: when the service refuses one for
+good, it takes the ability out of `can`, publishes `CoreEvent::MusicStatus`, and returns one error in plain
+words. A request that failed because of the network, a time limit or too many requests takes nothing away.
+A new sign-in starts with everything again.
+
+| What | Command | The truth comes back as |
+|---|---|---|
+| Play a list in random order or as it is sorted | `Play` with `shuffle`, `sort` | `NowPlaying` |
+| Up next | `Browse` of `spotify:queue`; `SkipTo`, `RemoveQueued`, `MoveQueued`, `ClearQueue` | a higher `next_rev`: ask for the page again |
+| Save, follow, like | `SetSaved`; `SetLiked` for the song that plays | `MusicSaved`, and `NowPlaying::liked` |
+| Playlists | `Browse` of `spotify:add-to`, `AddToPlaylist`, `RemoveFromPlaylist` | a toast with the name, a higher `library_rev` |
+| More of a list, another order, words in it | `Browse` with `from`, `sort`, `find` | `MusicPage` with the same `from` and `sort`, and `total` |
+| Words of a song | `Lyrics` | `Lyrics`; kept in memory only, never logged |
+| Devices | `Devices`, `PlayOn`, `TakeOver` | `MusicDevices`, `NowPlaying::device` |
+| Sleep timer | `SetSleep` | `MusicStatus::sleep`, once a minute |
+| Speed of episodes | `SetSpeed` | `NowPlaying::speed_pct` |
+| Sound | the settings `apps.spotify.bitrate_kbps`, `same_loudness`, `similar_songs` | `SettingsSnapshot::spotify_sound` is what was chosen, `MusicStatus::sound` what plays. They differ until the next start of the player |
+| Last searches | `Search`, `ForgetSearch` | `MusicSearches`, at most 10 |
+
+A page from the memory of the player has `stale`; the screen shows it and asks once more with `fresh`. A page
+with `incomplete` never takes the place of a fuller one. None of these requests may hold up the music: they
+run beside the queue of the player commands, each with a time limit.
 
 **Start of Android.** With `start_at_boot` Android starts when the link says `Streaming`, else 12 s after
 `carlinkd`; the size of the car's screen also starts it. A session waits up to 30 s for the socket of the
@@ -1651,7 +1678,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 | `[carplay]`, `.identity`, `.video`, `.audio`, `.voice` | airplay | identity constants of spec 03 §13, `security_order`, `pairing_pin = "3939"`, pairing store, `start_trigger`, `setup_path`, `record_before_streams`, `initial_screen_sync`, `audio_sync_packets`, `view_areas`, `always_content_length`, `identity.name = "CruisePlay"`, forced size / fps / bitrate / keyframe interval / `extended_video_config = false`, RTP packet size, rate preferences, jitter, gesture and speech timers, `single_speech_mode` |
 | `[media]` | media | Wayland socket, capture and encoder back ends, encoder core/threads, `ffmpeg_path`, `x264_preset`, captured `output_name` and its rate `output_hz` (0: as the car), uinput device, `pw-*` paths, sink and source names, block size, silence gate |
 | `[shell]` | shell, daemon | `title = "CruisePlay"`, `ipc_addr` (loopback only), spawn command, bench size, theme, `map_quality = "automatic"` (or `sharp`, `balanced`, `smooth`), scale, minimum touch target, banner time, `intro = true`, `greet_name = ""` |
-| `[apps.waydroid]`, `[apps.youtube]`, `[apps.spotify]` | apps | commands, timeouts, `dock_px = 148`, intent method, mock location method (`auto`, `companion`, `shell`) and companion package, `smooth_location = true`, `location_hz = 2` (1 to 5), `car_position_delay_ms = 800` (0 to 3000), `quiet_apps = true` (no banners, no floating maps), `redraw_after_resize = false`, Chromium profile / DevTools port / allowed hosts / quality cap, `shorts_autoplay = false` (the next Short comes by itself; the switch in the page and in Settings changes it), Spotify client id, `refresh_token_file`, device name, Connect device switch |
+| `[apps.waydroid]`, `[apps.youtube]`, `[apps.spotify]` | apps | commands, timeouts, `dock_px = 148`, intent method, mock location method (`auto`, `companion`, `shell`) and companion package, `smooth_location = true`, `location_hz = 2` (1 to 5), `car_position_delay_ms = 800` (0 to 3000), `quiet_apps = true` (no banners, no floating maps), `redraw_after_resize = false`, `bitrate_kbps = 320` (96, 160 or 320), `same_loudness = false`, `similar_songs` (unset: as the account says), Chromium profile / DevTools port / allowed hosts / quality cap, `shorts_autoplay = false` (the next Short comes by itself; the switch in the page and in Settings changes it), Spotify client id, `refresh_token_file`, device name, Connect device switch |
 | `[apps.starlink]` | apps, daemon | `account_url`, `profile_dir`, `dish_addr = "192.168.100.1:9200"`, `page_scale_pct`, `dark`, `close_after_min = 10` |
 | `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules; `.control`: operating the apps by voice (`enabled`), corrected Waze labels (`waze_labels`), `diagnostic` |
 | `[http]` | apps | interface / bind address, port 8787, hostname, pairing code TTL and lockout, token store, rate limits, body limits |

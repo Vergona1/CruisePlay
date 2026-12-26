@@ -15,12 +15,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use carlink_core::config::{CurrentConfig, Units};
-use carlink_core::{Config, HomeLayout, ServiceError, ServiceResult};
+use carlink_core::{Config, HomeLayout, ServiceError, ServiceResult, SoundSettings};
 use serde_json::Value;
 use tokio::sync::watch;
 
 /// The next Short comes by itself. The driver changes it on the page of YouTube as well.
 pub const SHORTS_AUTOPLAY: &str = "apps.youtube.shorts_autoplay";
+
+/// How the built-in player is to sound. It counts from the next start of the player.
+pub const SPOTIFY_SOUND: [&str; 3] = [
+    "apps.spotify.bitrate_kbps",
+    "apps.spotify.same_loudness",
+    "apps.spotify.similar_songs",
+];
 
 /// The name the start intro greets. It is saved here, sent to the car screen, and goes
 /// nowhere else: no log, no error text, no answer of the setup page.
@@ -55,6 +62,15 @@ fn apply(cfg: &mut Config, key: &str, value: &Value) -> ServiceResult<()> {
         "nav.look_up_streets" => cfg.nav.look_up_streets = typed(key, value)?,
         "general.units" => cfg.general.units = typed::<Units>(key, value)?,
         SHORTS_AUTOPLAY => cfg.apps.youtube.shorts_autoplay = typed(key, value)?,
+        "apps.spotify.bitrate_kbps" => {
+            let kbps: u32 = typed(key, value)?;
+            if !SoundSettings::QUALITIES.contains(&kbps) {
+                return Err(ServiceError::invalid(format!("wrong value for {key}")));
+            }
+            cfg.apps.spotify.bitrate_kbps = kbps;
+        }
+        "apps.spotify.same_loudness" => cfg.apps.spotify.same_loudness = typed(key, value)?,
+        "apps.spotify.similar_songs" => cfg.apps.spotify.similar_songs = typed(key, value)?,
         "nav.default_app" => cfg.nav.default_app = typed(key, value)?,
         "phone.bluetooth" => cfg.phone.bluetooth = typed(key, value)?,
         "phone.bluetooth_with_car" => cfg.phone.bluetooth_with_car = typed(key, value)?,
@@ -219,6 +235,29 @@ mod tests {
         assert_eq!(next.shell.home, home);
         assert_eq!(next.nav.default_app, NavApp::GoogleMaps);
         assert!(!next.safety.allow_video_in_motion);
+    }
+
+    #[tokio::test]
+    async fn the_sound_of_spotify_takes_only_what_the_player_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::new(Arc::new(config(dir.path())), Saved::new());
+        let [quality, loudness, similar] = SPOTIFY_SOUND;
+        settings.set(quality, json!(160)).await.unwrap();
+        settings.set(loudness, json!(true)).await.unwrap();
+        settings.set(similar, json!(false)).await.unwrap();
+        assert!(settings.set(quality, json!(128)).await.is_err());
+        let wanted = SoundSettings {
+            quality_kbps: 160,
+            same_loudness: true,
+            similar_songs: Some(false),
+        };
+        assert_eq!(settings.current().apps.spotify.sound(), wanted);
+        // The account decides again.
+        settings.set(similar, json!(null)).await.unwrap();
+        let mut next = config(dir.path());
+        overlay(&mut next);
+        assert_eq!(next.apps.spotify.sound().similar_songs, None);
+        assert_eq!(next.apps.spotify.bitrate_kbps, 160);
     }
 
     #[tokio::test]

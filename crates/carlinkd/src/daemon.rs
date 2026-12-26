@@ -522,6 +522,8 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         carplay: carplay.clone(),
     });
     hub.show(carlink_core::ShellEvent::Spotify(apps.spotify.status()));
+    hub.show(carlink_core::ShellEvent::MusicStatus(music.music_status()));
+    hub.show(carlink_core::ShellEvent::MusicSearches(music.searches()));
     tasks.needed(
         "screen state",
         watch::events(sources.clone(), hub_events, shutdown.clone()),

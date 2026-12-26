@@ -1514,18 +1514,9 @@ fn describe(item: &AudioItem) -> NowPlaying {
         album,
         uri: Some(item.uri.clone()),
         artist_uri,
-        album_uri: None,
-        shuffle: None,
-        repeat: None,
-        context_title: None,
-        context_uri: None,
         image_url: cover.and_then(|c| picture_address(&c)).map(String::from),
         duration_ms: Some(u64::from(item.duration_ms)),
-        position_ms: None,
-        playing: false,
-        device: None,
-        volume_pct: None,
-        liked: None,
         updated_unix_ms: carlink_core::time::unix_ms(),
+        ..NowPlaying::default()
     }
 }

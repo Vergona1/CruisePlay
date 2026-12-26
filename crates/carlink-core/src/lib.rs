@@ -11,6 +11,7 @@
 //! * [`media`]: video and PCM audio types exchanged between capture, encoder and session.
 //! * [`input`]: touch, button, knob and voice-button events coming from the car.
 //! * [`nav`], [`apps`]: destinations, places, music, video, calls and app identifiers.
+//! * [`music`]: what the music player can do beyond playing.
 //! * [`starlink`]: the state of the Starlink dish as the shell shows it.
 //! * [`services`]: the object-safe traits that decouple the crates.
 //! * [`intro`]: the start intro, and the name it greets.
@@ -41,6 +42,7 @@ pub mod input;
 pub mod intro;
 pub mod ipc;
 pub mod media;
+pub mod music;
 pub mod nav;
 pub mod patience;
 pub mod pictures;
@@ -75,6 +77,10 @@ pub use ipc::{ShellCommand, ShellEvent};
 pub use media::{
     AudioFormat, AudioStreamKind, DisplayInfo, EncodedVideo, PcmChunk, PixelFormat, VideoFrame,
     VideoRequest,
+};
+pub use music::{
+    DeviceKind, LyricLine, Lyrics, MusicAbilities, MusicDevice, MusicOrigin, MusicSearches,
+    MusicSort, MusicStatus, PageRequest, PlayOptions, SleepLeft, SleepTimer, SoundSettings,
 };
 pub use nav::{
     Destination, DestinationSource, FuelQuery, GeoPoint, NavAction, NavApp, NavDelivery,

@@ -15,7 +15,7 @@ use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Ui, Vec2, pos2, v
 use carlink_core::ipc::MusicCommand;
 use carlink_core::{
     MediaSource, MusicItem, MusicKind, MusicPage, MusicSection, MusicTarget, NowPlaying,
-    RepeatMode, SeekTo, ShellCommand, ToastLevel,
+    PageRequest, PlayOptions, RepeatMode, SeekTo, ShellCommand, ToastLevel,
 };
 
 use crate::app::{ShellApp, UiAction};
@@ -369,7 +369,8 @@ fn send(command: MusicCommand) -> UiAction {
 }
 
 fn play(target: MusicTarget) -> UiAction {
-    send(MusicCommand::Play { target })
+    let options = PlayOptions::default();
+    send(MusicCommand::Play { target, options })
 }
 
 fn uri_target(uri: &str) -> MusicTarget {
@@ -456,7 +457,7 @@ impl ShellApp {
         let request_id = self.request_id();
         self.send(ShellCommand::Music(MusicCommand::Browse {
             request_id,
-            uri: uri.to_owned(),
+            page: PageRequest::of(uri),
         }));
     }
 
@@ -900,6 +901,7 @@ impl ShellApp {
             sections: vec![MusicSection {
                 title: String::new(),
                 items,
+                ..MusicSection::default()
             }],
             ..MusicPage::default()
         })))
@@ -1901,6 +1903,7 @@ fn results_page(items: Vec<MusicItem>) -> MusicPage {
             sections.push(MusicSection {
                 title: title.into(),
                 items: found,
+                ..MusicSection::default()
             });
         }
     }

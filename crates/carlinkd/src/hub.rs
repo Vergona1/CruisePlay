@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use carlink_core::intro::END_MS;
 use carlink_core::ipc::{PairingState, SettingsSnapshot};
+use carlink_core::music::{MusicSearches, MusicStatus};
 use carlink_core::nav::Guidance;
 use carlink_core::wifi::WifiState;
 use carlink_core::{
@@ -73,6 +74,8 @@ pub struct Snapshot {
     pub phone_lists: PhoneLists,
     pub assistant: AssistantUiState,
     pub spotify: SpotifyStatus,
+    pub music: MusicStatus,
+    pub searches: MusicSearches,
     pub pairing: PairingState,
     pub wifi: WifiState,
     pub settings: Option<SettingsSnapshot>,
@@ -158,6 +161,8 @@ impl Snapshot {
         out.push(ShellEvent::PhoneLists(self.phone_lists.clone()));
         out.push(ShellEvent::Assistant(self.assistant.clone()));
         out.push(ShellEvent::Spotify(self.spotify.clone()));
+        out.push(ShellEvent::MusicStatus(self.music.clone()));
+        out.push(ShellEvent::MusicSearches(self.searches.clone()));
         out.push(ShellEvent::Pairing(self.pairing.clone()));
         out.push(ShellEvent::Wifi(self.wifi.clone()));
         if let Some(settings) = &self.settings {
@@ -360,6 +365,8 @@ impl Hub {
             ShellEvent::PhoneLists(v) => put(&mut now.phone_lists, v.clone()),
             ShellEvent::Assistant(v) => put(&mut now.assistant, v.clone()),
             ShellEvent::Spotify(v) => put(&mut now.spotify, v.clone()),
+            ShellEvent::MusicStatus(v) => put(&mut now.music, v.clone()),
+            ShellEvent::MusicSearches(v) => put(&mut now.searches, v.clone()),
             ShellEvent::Pairing(v) => put(&mut now.pairing, v.clone()),
             ShellEvent::Wifi(v) => put(&mut now.wifi, v.clone()),
             ShellEvent::Settings(v) => put(&mut now.settings, Some(v.clone())),
@@ -420,6 +427,12 @@ impl Hub {
             }
             CoreEvent::Video(v) => ShellEvent::Video(v),
             CoreEvent::Spotify(v) => ShellEvent::Spotify(v),
+            CoreEvent::MusicStatus(v) => ShellEvent::MusicStatus(v),
+            CoreEvent::MusicSaved { uri, saved } => ShellEvent::MusicSaved { uri, saved },
+            CoreEvent::MusicDevices(v) => ShellEvent::MusicDevices {
+                items: (*v).clone(),
+            },
+            CoreEvent::MusicSearches(v) => ShellEvent::MusicSearches((*v).clone()),
             CoreEvent::Foreground(app) => {
                 let mut inner = self.lock();
                 // It is there, or the driver wants something else.

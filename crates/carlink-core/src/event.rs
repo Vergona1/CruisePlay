@@ -16,6 +16,7 @@ use crate::apps::{
 };
 use crate::input::{ButtonEvent, KnobEvent, VoiceTrigger};
 use crate::media::DisplayInfo;
+use crate::music::{MusicDevice, MusicSearches, MusicStatus};
 use crate::nav::{Destination, NavStatus};
 
 /// Where the link to the car stands, from power-on to streaming.
@@ -112,6 +113,19 @@ pub enum CoreEvent {
     ContinueRoute(Arc<Destination>),
     /// Now-playing changed; `None` when nothing is loaded.
     NowPlaying(Option<Arc<NowPlaying>>),
+    /// What the music player can do, or how it is set, changed.
+    MusicStatus(MusicStatus),
+    /// Something went into the library or out of it, here or on another device.
+    MusicSaved {
+        /// The song, album, artist, playlist or show.
+        uri: String,
+        /// `None` when it is not known any more.
+        saved: Option<bool>,
+    },
+    /// The devices of the music account changed.
+    MusicDevices(Arc<Vec<MusicDevice>>),
+    /// The list of the last searches for music changed.
+    MusicSearches(Arc<MusicSearches>),
     /// Video player status changed.
     Video(VideoStatus),
     /// A Spotify sign-in changed state.

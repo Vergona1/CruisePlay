@@ -332,6 +332,7 @@ fn track_item(t: &TrackRecord) -> Option<MusicItem> {
         image_url: t.album.as_ref().and_then(|a| a.image.clone()),
         artist_uri: first_artist(&t.artists),
         album_uri: t.album.as_ref().and_then(|a| known(&a.uri)),
+        ..MusicItem::default()
     })
 }
 
@@ -341,10 +342,9 @@ fn album_item(a: &AlbumRecord, subtitle: Option<String>) -> Option<MusicItem> {
         uri: a.uri.clone(),
         title: a.title.clone(),
         subtitle,
-        duration_ms: None,
         image_url: a.image.clone(),
         artist_uri: first_artist(&a.artists),
-        album_uri: None,
+        ..MusicItem::default()
     })
 }
 
@@ -353,11 +353,8 @@ fn artist_item(uri: &str, name: &str, image: Option<String>) -> Option<MusicItem
         kind: MusicKind::Artist,
         uri: uri.into(),
         title: name.into(),
-        subtitle: None,
-        duration_ms: None,
         image_url: image,
-        artist_uri: None,
-        album_uri: None,
+        ..MusicItem::default()
     })
 }
 
@@ -403,6 +400,7 @@ fn section(title: &str, items: Vec<MusicItem>) -> Option<MusicSection> {
     (!items.is_empty()).then(|| MusicSection {
         title: title.into(),
         items,
+        ..MusicSection::default()
     })
 }
 
@@ -425,10 +423,8 @@ fn liked_item(songs: Option<usize>) -> MusicItem {
         uri: MusicPage::LIKED.into(),
         title: LIKED_TITLE.into(),
         subtitle: songs.map(song_count),
-        duration_ms: None,
         image_url: Some(LIKED_COVER.into()),
-        artist_uri: None,
-        album_uri: None,
+        ..MusicItem::default()
     }
 }
 
@@ -440,9 +436,7 @@ fn list_item(l: ListRecord) -> MusicItem {
         image_url: l.image.or_else(|| Some(l.uri.clone())),
         uri: l.uri,
         title: l.name,
-        duration_ms: None,
-        artist_uri: None,
-        album_uri: None,
+        ..MusicItem::default()
     }
 }
 
@@ -761,6 +755,7 @@ async fn album_page(from: &dyn Catalog, clock: &Clock, uri: &str) -> ServiceResu
         radio: true,
         artist_uri,
         sections: song_section(songs, uris.len()).into_iter().collect(),
+        ..MusicPage::default()
     })
 }
 
@@ -1087,10 +1082,9 @@ impl Pages {
             uri: uri.into(),
             title: p.title.clone(),
             subtitle: p.subtitle.clone(),
-            duration_ms: None,
             image_url: p.image_url.clone(),
             artist_uri: p.artist_uri.clone(),
-            album_uri: None,
+            ..MusicItem::default()
         });
         let mut items = pages
             .iter()
@@ -1116,10 +1110,9 @@ impl Pages {
             uri: uri.clone(),
             title: title.clone(),
             subtitle: now.artist.clone(),
-            duration_ms: None,
             image_url: now.image_url.clone(),
             artist_uri: now.artist_uri.clone(),
-            album_uri: None,
+            ..MusicItem::default()
         };
         to_front(&mut memory.heard, item);
     }
@@ -1222,9 +1215,9 @@ pub fn web_list(v: &Value, uri: &str) -> Option<MusicPage> {
         subtitle: (!parts.is_empty()).then(|| parts.join(" • ")),
         image_url: image,
         play_uri: Some(uri.into()),
-        radio: false,
         artist_uri: artists.next().and_then(|a| text_at(a, &["uri"])),
         sections: song_section(songs, total).into_iter().collect(),
+        ..MusicPage::default()
     })
 }
 

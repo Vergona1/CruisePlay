@@ -286,6 +286,7 @@ pub fn parse_item(item: &Value, kind: MusicKind) -> Option<MusicItem> {
         image_url,
         artist_uri: first_artist(item),
         album_uri: text_at(item, &["album", "uri"]),
+        ..MusicItem::default()
     })
 }
 
@@ -387,8 +388,6 @@ pub fn parse_now_playing(v: &Value, now_unix_ms: u64) -> Option<NowPlaying> {
             Some("off") => Some(RepeatMode::Off),
             _ => None,
         },
-        context_title: None,
-        context_uri: None,
         image_url,
         duration_ms: item.get("duration_ms").and_then(Value::as_u64),
         position_ms: v.get("progress_ms").and_then(Value::as_u64),
@@ -404,6 +403,7 @@ pub fn parse_now_playing(v: &Value, now_unix_ms: u64) -> Option<NowPlaying> {
             .map(|p| p.min(100) as u8),
         liked: None,
         updated_unix_ms: now_unix_ms,
+        ..NowPlaying::default()
     })
 }
 
@@ -1561,6 +1561,7 @@ impl MusicPlayer for SpotifyPlayer {
                 image_url: now.image_url,
                 artist_uri: now.artist_uri,
                 album_uri: now.album_uri,
+                ..MusicItem::default()
             });
         }
         let context = match &target {
@@ -1599,11 +1600,7 @@ impl MusicPlayer for SpotifyPlayer {
             kind,
             uri: uri.clone(),
             title: uri.clone(),
-            subtitle: None,
-            duration_ms: None,
-            image_url: None,
-            artist_uri: None,
-            album_uri: None,
+            ..MusicItem::default()
         });
         self.pages.started(context.as_deref().unwrap_or(&uri));
         self.events.publish(CoreEvent::Foreground(AppId::Spotify));
@@ -1698,6 +1695,7 @@ impl MusicPlayer for SpotifyPlayer {
             uri: played.uri,
             context_uri: played.context_uri,
             position_ms: played.position_ms.unwrap_or(0),
+            ..PickUp::default()
         }))
     }
 
@@ -1805,11 +1803,7 @@ impl MusicPlayer for SpotifyPlayer {
                 kind,
                 uri: uri.clone(),
                 title: uri.clone(),
-                subtitle: None,
-                duration_ms: None,
-                image_url: None,
-                artist_uri: None,
-                album_uri: None,
+                ..MusicItem::default()
             });
         }
         self.need_web_api().await?;
@@ -1829,11 +1823,7 @@ impl MusicPlayer for SpotifyPlayer {
             kind,
             uri: uri.clone(),
             title: uri,
-            subtitle: None,
-            duration_ms: None,
-            image_url: None,
-            artist_uri: None,
-            album_uri: None,
+            ..MusicItem::default()
         }))
     }
 
@@ -2009,6 +1999,7 @@ mod tests {
             uri: Some(uri("track", "s1")),
             context_uri: Some(uri("playlist", "p1")),
             position_ms: 61_000,
+            ..PickUp::default()
         };
         player.pick_up(music.clone()).await.unwrap();
         let from = LocalCommand::PlayFrom {

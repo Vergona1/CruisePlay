@@ -557,6 +557,11 @@ pub struct SpotifyConfig {
     /// Playback bitrate for the Connect device, kbit/s (96, 160 or 320, the
     /// best that librespot 0.8 plays).
     pub bitrate_kbps: u32,
+    /// Plays all songs about equally loud. Off: loud songs stay loud, as they were made.
+    pub same_loudness: bool,
+    /// Similar songs follow when a list is over. Without it the switch of the account
+    /// counts.
+    pub similar_songs: Option<bool>,
     /// Poll interval for now-playing while music plays, ms.
     pub poll_interval_ms: u64,
     /// Market for searches (ISO 3166-1 alpha-2).
@@ -575,8 +580,21 @@ impl Default for SpotifyConfig {
             device_name: "Bronco".into(),
             connect_device: true,
             bitrate_kbps: 320,
+            same_loudness: false,
+            similar_songs: None,
             poll_interval_ms: 2_000,
             market: "US".into(),
+        }
+    }
+}
+
+impl SpotifyConfig {
+    /// How the built-in player is to sound.
+    pub fn sound(&self) -> crate::music::SoundSettings {
+        crate::music::SoundSettings {
+            quality_kbps: self.bitrate_kbps,
+            same_loudness: self.same_loudness,
+            similar_songs: self.similar_songs,
         }
     }
 }

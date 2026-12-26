@@ -16,6 +16,10 @@ use carlink_apps::spotify_local::{LocalCommand, LocalPlayer};
 use carlink_apps::waydroid::AndroidHost;
 use carlink_core::apps::{MediaSource, PickUp, RepeatMode};
 use carlink_core::config::CurrentConfig;
+use carlink_core::music::{
+    Lyrics, MusicDevice, MusicSearches, MusicStatus, PageRequest, PlayOptions, SleepTimer,
+    SoundSettings,
+};
 use carlink_core::time::unix_ms;
 use carlink_core::{
     AudioFormat, CoreEvent, EventBus, LinkPhase, LocalAudio, MusicItem, MusicKind, MusicPage,
@@ -191,21 +195,11 @@ fn shown(phone: &PhoneMusicState, sounds: bool) -> NowPlaying {
         title: named.title,
         artist: named.artist,
         album: named.album,
-        uri: None,
-        artist_uri: None,
-        album_uri: None,
-        shuffle: None,
-        repeat: None,
-        context_title: None,
-        context_uri: None,
-        image_url: None,
         duration_ms: named.duration_ms,
         position_ms: named.position_ms,
         playing: phone.playing || sounds,
-        device: None,
-        volume_pct: None,
-        liked: None,
         updated_unix_ms: named.updated_unix_ms,
+        ..NowPlaying::default()
     }
 }
 
@@ -724,6 +718,17 @@ impl MusicPlayer for EitherMusic {
         self.0.music.play(target).await
     }
 
+    async fn play_with(
+        &self,
+        target: MusicTarget,
+        options: PlayOptions,
+    ) -> ServiceResult<MusicItem> {
+        let _starting = self.0.starting();
+        self.0.goes_on().take();
+        self.0.give_way();
+        self.0.music.play_with(target, options).await
+    }
+
     async fn pause(&self) -> ServiceResult<()> {
         let waited = self.0.goes_on().take().is_some();
         if self.0.plays() {
@@ -829,6 +834,90 @@ impl MusicPlayer for EitherMusic {
 
     async fn set_repeat(&self, mode: RepeatMode) -> ServiceResult<()> {
         self.0.music.set_repeat(mode).await
+    }
+
+    async fn skip_to(&self, uri: &str, uid: Option<&str>) -> ServiceResult<()> {
+        self.0.music.skip_to(uri, uid).await
+    }
+
+    async fn remove_queued(&self, uid: &str) -> ServiceResult<()> {
+        self.0.music.remove_queued(uid).await
+    }
+
+    async fn move_queued(&self, uid: &str, before: Option<&str>) -> ServiceResult<()> {
+        self.0.music.move_queued(uid, before).await
+    }
+
+    async fn clear_queue(&self) -> ServiceResult<()> {
+        self.0.music.clear_queue().await
+    }
+
+    async fn set_saved(&self, uri: &str, on: bool) -> ServiceResult<()> {
+        self.0.music.set_saved(uri, on).await
+    }
+
+    async fn add_to_playlist(&self, playlist: &str, uri: &str) -> ServiceResult<String> {
+        self.0.music.add_to_playlist(playlist, uri).await
+    }
+
+    async fn remove_from_playlist(
+        &self,
+        playlist: &str,
+        uri: &str,
+        uid: Option<&str>,
+    ) -> ServiceResult<String> {
+        self.0.music.remove_from_playlist(playlist, uri, uid).await
+    }
+
+    async fn page(&self, request: &PageRequest) -> ServiceResult<MusicPage> {
+        self.0.music.page(request).await
+    }
+
+    async fn lyrics(&self, uri: &str) -> ServiceResult<Lyrics> {
+        self.0.music.lyrics(uri).await
+    }
+
+    async fn devices(&self) -> ServiceResult<Vec<MusicDevice>> {
+        self.0.music.devices().await
+    }
+
+    async fn play_on(&self, device: &str) -> ServiceResult<()> {
+        self.0.music.play_on(device).await
+    }
+
+    async fn take_over(&self) -> ServiceResult<()> {
+        let _starting = self.0.starting();
+        self.0.goes_on().take();
+        self.0.give_way();
+        self.0.music.take_over().await
+    }
+
+    async fn set_sleep(&self, timer: Option<SleepTimer>) -> ServiceResult<()> {
+        self.0.music.set_sleep(timer).await
+    }
+
+    async fn set_speed(&self, percent: u16) -> ServiceResult<()> {
+        self.0.music.set_speed(percent).await
+    }
+
+    fn set_sound(&self, sound: SoundSettings) {
+        self.0.music.set_sound(sound);
+    }
+
+    fn music_status(&self) -> MusicStatus {
+        self.0.music.music_status()
+    }
+
+    fn searches(&self) -> MusicSearches {
+        self.0.music.searches()
+    }
+
+    async fn note_search(&self, query: &str) {
+        self.0.music.note_search(query).await;
+    }
+
+    async fn forget_search(&self, query: Option<&str>) -> ServiceResult<()> {
+        self.0.music.forget_search(query).await
     }
 
     async fn browse(&self, uri: &str) -> ServiceResult<MusicPage> {

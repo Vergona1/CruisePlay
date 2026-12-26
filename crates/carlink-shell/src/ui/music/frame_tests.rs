@@ -773,10 +773,7 @@ fn a_shelf_repeats_nothing_and_cuts_no_name() {
         subtitle: subtitle.map(str::to_owned),
         kind,
         uri: "x".into(),
-        image_url: None,
-        duration_ms: None,
-        artist_uri: None,
-        album_uri: None,
+        ..Default::default()
     };
     let playlist = MusicKind::Playlist;
     for (below, shelf, kind, shown) in [
@@ -800,6 +797,7 @@ fn a_shelf_repeats_nothing_and_cuts_no_name() {
             sections: vec![carlink_core::MusicSection {
                 title: "Playlists".into(),
                 items: vec![item("Copper Sky Evenings", Some("Playlist"), playlist); 12],
+                ..Default::default()
             }],
             ..MusicPage::default()
         };
@@ -938,7 +936,7 @@ fn a_page_that_is_empty_or_failed_has_one_sentence_and_one_button() {
         let failed = carlink_core::ServiceError::unavailable("no internet");
         put(&mut stage.app, Err(failed));
         assert!(stage.says("No internet."));
-        let asked = |c: &ShellCommand| matches!(c, ShellCommand::Music(MusicCommand::Browse { uri, .. }) if uri == gone);
+        let asked = |c: &ShellCommand| matches!(c, ShellCommand::Music(MusicCommand::Browse { page, .. }) if page.uri == gone);
         let before = stage.sent(asked);
         let at = stage.target("Try again").center();
         stage.tap(at);

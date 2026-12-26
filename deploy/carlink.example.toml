@@ -298,6 +298,7 @@ accounts_base = "https://accounts.spotify.com"
 device_name = "Bronco"
 connect_device = true
 bitrate_kbps = 320
+same_loudness = false
 poll_interval_ms = 2000
 market = "US"
 

@@ -287,22 +287,12 @@ fn now(song: usize, at_ms: u64, playing: bool) -> NowPlaying {
         source: MediaSource::Spotify,
         title: SONGS[song].into(),
         artist: Some("Somebody".into()),
-        album: None,
         uri: Some(uri(song)),
-        artist_uri: None,
-        album_uri: None,
         shuffle: Some(false),
-        repeat: None,
-        context_title: None,
-        context_uri: None,
-        image_url: None,
         duration_ms: Some(LENGTH),
         position_ms: Some(at_ms),
         playing,
-        device: None,
-        volume_pct: None,
-        liked: None,
-        updated_unix_ms: 0,
+        ..NowPlaying::default()
     }
 }
 

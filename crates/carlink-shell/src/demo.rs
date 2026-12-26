@@ -17,6 +17,10 @@ use carlink_core::ipc::{
 };
 use carlink_core::ipc::{PairedDevice, PairingState, SettingsSnapshot};
 use carlink_core::media::DisplayInfo;
+use carlink_core::music::{
+    DeviceKind, LyricLine, Lyrics, MusicAbilities, MusicDevice, MusicOrigin, MusicSearches,
+    MusicSort, MusicStatus, PageRequest, SleepLeft, SleepTimer, SoundSettings,
+};
 use carlink_core::nav::{Guidance, GuidanceState, NavAction, Turn, TurnKind};
 use carlink_core::routine::{PlaceCard, PlaceKind, RoutineCommand, Suggested, UsualPlace};
 use carlink_core::vehicle::{
@@ -301,6 +305,8 @@ pub struct FakeDaemon {
     /// Seconds the first call has been connected; `None` once the second one rang.
     waiting_in: Option<u8>,
     spotify: SpotifyStatus,
+    music_status: MusicStatus,
+    device: usize,
     places: Vec<UsualPlace>,
     wifi: WifiState,
     /// The network that is being joined, with its password, and the seconds left.
@@ -504,6 +510,7 @@ impl FakeDaemon {
                 pick_up: true,
                 play_at_start: true,
                 shorts_autoplay: false,
+                spotify_sound: Some(sound()),
                 suggest_places: true,
                 look_up_streets: false,
                 look: Default::default(),
@@ -538,6 +545,8 @@ impl FakeDaemon {
             },
             call_ticks_left: 0,
             waiting_in: Some(WAITING_CALL_AFTER_S),
+            music_status: music_status(),
+            device: 0,
             spotify: SpotifyStatus {
                 web_api: SignInState::SignedOut,
                 connect_device: SignInState::SignedOut,
@@ -585,6 +594,8 @@ impl FakeDaemon {
         daemon.push_dish();
         daemon.push(ShellEvent::Wifi(daemon.wifi.clone()));
         daemon.push(ShellEvent::Spotify(daemon.spotify.clone()));
+        daemon.push(ShellEvent::MusicStatus(daemon.music_status.clone()));
+        daemon.push(ShellEvent::MusicSearches(music_searches()));
         daemon.push(ShellEvent::Pairing(daemon.pairing.clone()));
         daemon.push(ShellEvent::Recents {
             items: daemon.recents.clone(),
@@ -669,6 +680,9 @@ impl FakeDaemon {
             device: None,
             volume_pct: Some(self.volume),
             liked: Some(self.liked),
+            origin: Some(MusicOrigin::List),
+            after_uri: None,
+            speed_pct: None,
             updated_unix_ms: self.unix_ms,
         }
     }
@@ -940,9 +954,9 @@ impl FakeDaemon {
                 items.extend(demo_shelf(MusicKind::Album, 6));
                 self.push(ShellEvent::MusicResults { request_id, items });
             }
-            MusicCommand::Play { target } => {
+            MusicCommand::Play { options, .. } => {
                 // The demo plays the next canned track whatever was asked for.
-                let _ = target;
+                self.shuffle = options.shuffle.unwrap_or(self.shuffle);
                 self.track = self.track.wrapping_add(1);
                 self.playing = true;
                 self.position_ms = 0;
@@ -986,9 +1000,67 @@ impl FakeDaemon {
                 self.volume = percent.min(100);
                 self.push_now_playing();
             }
-            MusicCommand::Browse { request_id, uri } => {
-                let result = Ok(Box::new(demo_page(&uri)));
+            MusicCommand::Browse { request_id, page } => {
+                let result = Ok(Box::new(demo_part(&page)));
                 self.push(ShellEvent::MusicPage { request_id, result });
+            }
+            MusicCommand::SkipTo { .. } | MusicCommand::TakeOver => {
+                self.track = self.track.wrapping_add(1);
+                self.playing = true;
+                self.position_ms = 0;
+                self.push_now_playing();
+                self.next_changed();
+            }
+            MusicCommand::RemoveQueued { .. }
+            | MusicCommand::MoveQueued { .. }
+            | MusicCommand::ClearQueue => self.next_changed(),
+            MusicCommand::SetSaved { uri, on } => self.push(ShellEvent::MusicSaved {
+                uri,
+                saved: Some(on),
+            }),
+            MusicCommand::AddToPlaylist { .. } => self.push(ShellEvent::Toast {
+                level: ToastLevel::Info,
+                text: "Added to Demo playlist".into(),
+            }),
+            MusicCommand::RemoveFromPlaylist { .. } => {
+                self.push(ShellEvent::Toast {
+                    level: ToastLevel::Info,
+                    text: "Removed from Demo playlist".into(),
+                });
+                self.music_status.library_rev += 1;
+                self.push(ShellEvent::MusicStatus(self.music_status.clone()));
+            }
+            MusicCommand::Lyrics { request_id, uri } => {
+                let result = Ok(lyrics(&uri));
+                self.push(ShellEvent::Lyrics { request_id, result });
+            }
+            MusicCommand::Devices => self.push(ShellEvent::MusicDevices {
+                items: music_devices(self.device),
+            }),
+            MusicCommand::PlayOn { device } => {
+                let place = music_devices(0).iter().position(|d| d.id == device);
+                self.device = place.unwrap_or(0);
+                self.push(ShellEvent::MusicDevices {
+                    items: music_devices(self.device),
+                });
+            }
+            MusicCommand::SetSleep { timer } => {
+                self.music_status.sleep = timer.map(|timer| match timer {
+                    SleepTimer::After { minutes } => SleepLeft::After {
+                        seconds: u32::from(minutes) * 60,
+                    },
+                    SleepTimer::EndOfItem => SleepLeft::EndOfItem,
+                });
+                self.push(ShellEvent::MusicStatus(self.music_status.clone()));
+            }
+            // The demo plays songs only.
+            MusicCommand::SetSpeed { .. } => {}
+            MusicCommand::ForgetSearch { query } => {
+                let mut searches = music_searches();
+                searches
+                    .items
+                    .retain(|words| query.as_ref().is_some_and(|gone| gone != words));
+                self.push(ShellEvent::MusicSearches(searches));
             }
             MusicCommand::Picture { url } => {
                 let data = Some(demo_cover(&url));
@@ -1013,6 +1085,11 @@ impl FakeDaemon {
                 self.push_now_playing();
             }
         }
+    }
+
+    fn next_changed(&mut self) {
+        self.music_status.next_rev += 1;
+        self.push(ShellEvent::MusicStatus(self.music_status.clone()));
     }
 
     fn video(&mut self, cmd: VideoCommand) {
@@ -1374,6 +1451,18 @@ impl FakeDaemon {
             "apps.youtube.shorts_autoplay" => put(&mut self.settings.shorts_autoplay, value),
             "nav.suggest_places" => put(&mut self.settings.suggest_places, value),
             "nav.look_up_streets" => put(&mut self.settings.look_up_streets, value),
+            "apps.spotify.bitrate_kbps"
+            | "apps.spotify.same_loudness"
+            | "apps.spotify.similar_songs" => {
+                let mut set = self.settings.spotify_sound.unwrap_or(sound());
+                let done = match key {
+                    "apps.spotify.bitrate_kbps" => put(&mut set.quality_kbps, value),
+                    "apps.spotify.same_loudness" => put(&mut set.same_loudness, value),
+                    _ => put(&mut set.similar_songs, value),
+                };
+                self.settings.spotify_sound = Some(set);
+                done
+            }
             "phone.play_audio" => put(&mut self.settings.phone_audio, value),
             "phone.to_spotify" => put(&mut self.settings.phone_to_spotify, value),
             "shell.theme" => put(&mut self.settings.look.theme, value),
@@ -1700,6 +1789,112 @@ const ALBUMS: &[&str] = &[
     "Slow Rivers",
 ];
 
+/// A player that can do everything, for the demo and for pictures.
+pub fn music_status() -> MusicStatus {
+    MusicStatus {
+        can: MusicAbilities {
+            up_next: true,
+            edit_queue: true,
+            save: vec![
+                MusicKind::Track,
+                MusicKind::Album,
+                MusicKind::Playlist,
+                MusicKind::Artist,
+                MusicKind::Show,
+            ],
+            add_to_playlist: true,
+            remove_from_playlist: true,
+            radio: true,
+            lyrics: true,
+            devices: true,
+            speed: true,
+            sleep: true,
+        },
+        sleep: None,
+        sound: Some(sound()),
+        next_rev: 0,
+        library_rev: 0,
+    }
+}
+
+const fn sound() -> SoundSettings {
+    SoundSettings {
+        quality_kbps: 320,
+        same_loudness: false,
+        similar_songs: Some(true),
+    }
+}
+
+/// The devices of a made-up account; the music is on that one of them.
+pub fn music_devices(active: usize) -> Vec<MusicDevice> {
+    use DeviceKind::{Car, Computer, Phone, Speaker};
+    [
+        ("Demo car", Car),
+        ("Demo iPhone", Phone),
+        ("Kitchen", Speaker),
+        ("Office", Computer),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, kind))| MusicDevice {
+        id: format!("demo{i}"),
+        name: name.into(),
+        kind,
+        active: i == active,
+        here: i == 0,
+    })
+    .collect()
+}
+
+/// Made-up last searches.
+pub fn music_searches() -> MusicSearches {
+    let words = ["slow rivers", "porch light", "road trip", "demo artist"];
+    MusicSearches {
+        items: words.map(str::to_owned).to_vec(),
+    }
+}
+
+/// Made-up words of a song that does not exist, a line every four seconds.
+pub fn lyrics(uri: &str) -> Lyrics {
+    const WORDS: &[&str] = &[
+        "This is the first line of a demo",
+        "The second one is a little longer than the first",
+        "Here is a short one",
+        "",
+        "Line five stands after a pause",
+        "Nobody ever sang line number six",
+        "The seventh runs on until it needs a second row on the screen",
+        "Then comes the last line",
+    ];
+    let lines = (0..48).map(|i| LyricLine {
+        at_ms: Some(8_000 + i as u64 * 4_000),
+        text: WORDS[i % WORDS.len()].into(),
+    });
+    Lyrics {
+        uri: uri.into(),
+        lines: lines.collect(),
+        timed: true,
+        provider: Some("the demo".into()),
+    }
+}
+
+/// The part of a page that was asked for. The demo knows no other order.
+fn demo_part(request: &PageRequest) -> MusicPage {
+    let mut page = demo_page(&request.uri);
+    let words = request.find.to_lowercase();
+    for section in &mut page.sections {
+        section
+            .items
+            .retain(|item| item.title.to_lowercase().contains(&words));
+        if request.from > 0 {
+            section.items.clear();
+        }
+    }
+    page.sections.retain(|section| !section.items.is_empty());
+    (page.from, page.sort) = (request.from, request.sort);
+    page
+}
+
 fn demo_songs(count: usize) -> Vec<MusicItem> {
     const MORE: &[&str] = &[
         "Gravel",
@@ -1723,8 +1918,13 @@ fn demo_songs(count: usize) -> Vec<MusicItem> {
             subtitle: Some(TRACKS[i % TRACKS.len()].1.into()),
             duration_ms: Some(171_000 + i as u64 * 13_000),
             image_url: Some(format!("demo:{i}")),
-            artist_uri: None,
-            album_uri: None,
+            artist_uri: Some("spotify:artist:demo".into()),
+            album_uri: Some("spotify:album:demo".into()),
+            uid: Some(format!("demo{i}")),
+            saved: Some(i % 3 == 0),
+            explicit: i % 5 == 2,
+            number: Some(i as u32 + 1),
+            ..MusicItem::default()
         })
         .collect()
 }
@@ -1733,6 +1933,7 @@ fn demo_shelf(kind: MusicKind, count: usize) -> Vec<MusicItem> {
     let word = match kind {
         MusicKind::Artist => "artist",
         MusicKind::Playlist => "playlist",
+        MusicKind::Show => "show",
         _ => "album",
     };
     (0..count)
@@ -1741,10 +1942,34 @@ fn demo_shelf(kind: MusicKind, count: usize) -> Vec<MusicItem> {
             uri: format!("spotify:{word}:demo{i}"),
             title: ALBUMS[(i + word.len()) % ALBUMS.len()].into(),
             subtitle: (kind == MusicKind::Album).then(|| "Demo Artist".into()),
-            duration_ms: None,
             image_url: Some(format!("demo:{}", i * 5 + word.len())),
-            artist_uri: None,
-            album_uri: None,
+            ..MusicItem::default()
+        })
+        .collect()
+}
+
+const LIST_SORTS: [MusicSort; 4] = [
+    MusicSort::Own,
+    MusicSort::Title,
+    MusicSort::Artist,
+    MusicSort::Added,
+];
+
+/// Episodes of a made-up podcast: one was begun, one was heard.
+fn demo_episodes(count: usize) -> Vec<MusicItem> {
+    (0..count)
+        .map(|i| MusicItem {
+            kind: MusicKind::Episode,
+            uri: format!("spotify:episode:demo{i}"),
+            title: format!("Episode {}: a made-up talk", count - i),
+            subtitle: Some("Demo podcast".into()),
+            duration_ms: Some(2_520_000 + i as u64 * 60_000),
+            image_url: Some("demo:7".into()),
+            album_uri: Some("spotify:show:demo".into()),
+            released: Some(format!("2026-11-{:02}", 28 - i % 28)),
+            heard_ms: (i == 1).then_some(1_800_000),
+            finished: i == 2,
+            ..MusicItem::default()
         })
         .collect()
 }
@@ -1753,6 +1978,7 @@ fn demo_page(uri: &str) -> MusicPage {
     let section = |title: &str, items| MusicSection {
         title: title.into(),
         items,
+        ..MusicSection::default()
     };
     let page = |title: &str, subtitle: &str, sections| MusicPage {
         uri: uri.into(),
@@ -1775,11 +2001,54 @@ fn demo_page(uri: &str) -> MusicPage {
                 section("Playlists", own),
                 section("Artists", demo_shelf(MusicKind::Artist, 6)),
                 section("Albums", demo_shelf(MusicKind::Album, 8)),
+                section("Podcasts", demo_shelf(MusicKind::Show, 3)),
             ],
+            sorts: vec![MusicSort::Own, MusicSort::Title],
             ..page("", "", Vec::new())
         }
     } else if uri == MusicPage::LIKED {
-        page("Liked Songs", "14 songs", vec![section("", demo_songs(14))])
+        MusicPage {
+            total: Some(24),
+            sorts: LIST_SORTS.to_vec(),
+            ..page("Liked Songs", "24 songs", vec![section("", demo_songs(24))])
+        }
+    } else if uri == MusicPage::QUEUE {
+        let from = |origin, title: &str, items| MusicSection {
+            origin: Some(origin),
+            ..section(title, items)
+        };
+        let mut list = demo_songs(12);
+        let own = list.split_off(9);
+        MusicPage {
+            image_url: None,
+            play_uri: None,
+            sections: vec![
+                from(MusicOrigin::Queue, "Your queue", own),
+                from(MusicOrigin::List, "Next from Liked Songs", list),
+            ],
+            ..page("Up next", "Liked Songs", Vec::new())
+        }
+    } else if uri == MusicPage::RECENTS || uri == MusicPage::ADD_TO {
+        let (title, kind) = if uri == MusicPage::RECENTS {
+            ("Recents", MusicKind::Album)
+        } else {
+            ("Add to playlist", MusicKind::Playlist)
+        };
+        MusicPage {
+            image_url: None,
+            play_uri: None,
+            ..page(title, "", vec![section("", demo_shelf(kind, 14))])
+        }
+    } else if uri.starts_with("spotify:show:") {
+        MusicPage {
+            saved: Some(true),
+            total: Some(12),
+            ..page(
+                "Demo podcast",
+                "12 episodes",
+                vec![section("Episodes", demo_episodes(12))],
+            )
+        }
     } else if uri == MusicPage::HOME {
         let mut mixes = demo_shelf(MusicKind::Playlist, 6);
         for (i, mix) in mixes.iter_mut().enumerate() {
@@ -1817,6 +2086,8 @@ fn demo_page(uri: &str) -> MusicPage {
     } else if uri.starts_with("spotify:album:") {
         MusicPage {
             artist_uri: Some("spotify:artist:demo".into()),
+            saved: Some(false),
+            total: Some(9),
             ..page(
                 "Demo Album",
                 "Demo Artist, 2026",
@@ -1824,11 +2095,17 @@ fn demo_page(uri: &str) -> MusicPage {
             )
         }
     } else {
-        page(
-            "Demo playlist",
-            "14 songs",
-            vec![section("", demo_songs(14))],
-        )
+        MusicPage {
+            editable: true,
+            saved: Some(true),
+            total: Some(24),
+            sorts: LIST_SORTS.to_vec(),
+            ..page(
+                "Demo playlist",
+                "24 songs",
+                vec![section("", demo_songs(24))],
+            )
+        }
     }
 }
 

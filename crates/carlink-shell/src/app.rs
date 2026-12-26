@@ -915,9 +915,9 @@ impl ShellApp {
             ShellCommand::Music(MusicCommand::Search { request_id, .. }) => {
                 self.state.expected.music = Some(*request_id);
             }
-            ShellCommand::Music(MusicCommand::Browse { request_id, uri }) => {
+            ShellCommand::Music(MusicCommand::Browse { request_id, page }) => {
                 let now_ms = self.now_ms();
-                self.state.expect_music_page(*request_id, uri, now_ms);
+                self.state.expect_music_page(*request_id, &page.uri, now_ms);
             }
             ShellCommand::Video(VideoCommand::Search { request_id, .. }) => {
                 self.state.expected.videos = Some(*request_id);

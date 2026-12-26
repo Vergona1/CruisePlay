@@ -30,6 +30,10 @@ use crate::config::ShellLook;
 use crate::error::{CoreError, ServiceError};
 use crate::event::{LinkStatus, ToastLevel};
 use crate::media::DisplayInfo;
+use crate::music::{
+    Lyrics, MusicDevice, MusicSearches, MusicStatus, PageRequest, PlayOptions, SleepTimer,
+    SoundSettings,
+};
 use crate::nav::{
     Destination, Guidance, NavAction, NavApp, NavOutcome, NavStatus, Place, PlaceSuggestion,
 };
@@ -59,12 +63,38 @@ pub enum MusicCommand {
     Play {
         /// What.
         target: MusicTarget,
+        /// How; `shuffle` and `sort` stand beside `target`.
+        #[serde(flatten)]
+        options: PlayOptions,
     },
     /// Queue something.
     Queue {
         /// What.
         target: MusicTarget,
     },
+    /// Go to a song that is up next. Those before it are left out.
+    SkipTo {
+        /// The song.
+        uri: String,
+        /// Its [`MusicItem::uid`], for a song that is there twice.
+        #[serde(default)]
+        uid: Option<String>,
+    },
+    /// Take a song out of the queue.
+    RemoveQueued {
+        /// Its [`MusicItem::uid`].
+        uid: String,
+    },
+    /// Move a song inside the queue.
+    MoveQueued {
+        /// Its [`MusicItem::uid`].
+        uid: String,
+        /// That of the song it is to stand before; `None` for the end of the queue.
+        #[serde(default)]
+        before: Option<String>,
+    },
+    /// Take every song out of the queue. The list goes on.
+    ClearQueue,
     /// Pause.
     Pause,
     /// Resume.
@@ -88,6 +118,31 @@ pub enum MusicCommand {
         /// New state.
         liked: bool,
     },
+    /// Put anything into the library, or take it out: like a song, save an album, follow
+    /// an artist, a playlist or a show. Answered by [`ShellEvent::MusicSaved`].
+    SetSaved {
+        /// Its URI.
+        uri: String,
+        /// New state.
+        on: bool,
+    },
+    /// Add a song or an episode, or all songs of an album, to a playlist.
+    AddToPlaylist {
+        /// One of [`crate::apps::MusicPage::ADD_TO`].
+        playlist: String,
+        /// What.
+        uri: String,
+    },
+    /// Take one entry out of a playlist.
+    RemoveFromPlaylist {
+        /// The playlist.
+        playlist: String,
+        /// The song.
+        uri: String,
+        /// Its [`MusicItem::uid`], for a song that is there twice.
+        #[serde(default)]
+        uid: Option<String>,
+    },
     /// Random order on or off.
     SetShuffle {
         /// New state.
@@ -102,8 +157,42 @@ pub enum MusicCommand {
     Browse {
         /// Echoed in the answer.
         request_id: u64,
-        /// See [`crate::apps::MusicPage`].
+        /// Which one and which part; its fields stand beside `request_id`.
+        #[serde(flatten)]
+        page: PageRequest,
+    },
+    /// Ask for the words of a song; answered by [`ShellEvent::Lyrics`].
+    Lyrics {
+        /// Echoed in the answer.
+        request_id: u64,
+        /// The song.
         uri: String,
+    },
+    /// Ask for the devices of the account; answered by [`ShellEvent::MusicDevices`].
+    Devices,
+    /// Let another device go on with the music, from the same place.
+    PlayOn {
+        /// Its [`MusicDevice::id`].
+        device: String,
+    },
+    /// Go on here with what another device of the account plays.
+    TakeOver,
+    /// Stop the music after a while. `None` turns the timer off.
+    SetSleep {
+        /// When.
+        #[serde(default)]
+        timer: Option<SleepTimer>,
+    },
+    /// Play episodes faster or slower.
+    SetSpeed {
+        /// One of [`crate::music::SPEEDS`].
+        percent: u16,
+    },
+    /// Forget one of the last searches, or all of them.
+    ForgetSearch {
+        /// The words; `None` for all.
+        #[serde(default)]
+        query: Option<String>,
     },
     /// Start the radio of an artist, album, track or playlist.
     Radio {
@@ -524,6 +613,9 @@ pub struct SettingsSnapshot {
     pub play_at_start: bool,
     /// `apps.youtube.shorts_autoplay`.
     pub shorts_autoplay: bool,
+    /// `apps.spotify`: how the player is to sound. It counts from its next start;
+    /// [`MusicStatus::sound`] says how it sounds now.
+    pub spotify_sound: Option<SoundSettings>,
     /// `nav.suggest_places`.
     pub suggest_places: bool,
     /// `nav.look_up_streets`.
@@ -670,6 +762,30 @@ pub enum ShellEvent {
         /// The page, or why there is none.
         result: Result<Box<crate::apps::MusicPage>, ServiceError>,
     },
+    /// What the music player can do and how it is set. Part of the replay after `Hello`.
+    MusicStatus(MusicStatus),
+    /// Something is in the library now, or not. It holds for every page and row with it.
+    MusicSaved {
+        /// Its URI.
+        uri: String,
+        /// `None` when it is not known any more.
+        #[serde(default)]
+        saved: Option<bool>,
+    },
+    /// Answer to [`MusicCommand::Lyrics`].
+    Lyrics {
+        /// Echo.
+        request_id: u64,
+        /// The words, or why there are none.
+        result: Result<Lyrics, ServiceError>,
+    },
+    /// Answer to [`MusicCommand::Devices`], and again on every change after it.
+    MusicDevices {
+        /// The one here first, then by name.
+        items: Vec<MusicDevice>,
+    },
+    /// The last searches for music. Part of the replay after `Hello`.
+    MusicSearches(MusicSearches),
     /// Answer to [`MusicCommand::Picture`].
     Picture {
         /// Echo.
@@ -842,8 +958,9 @@ impl LineBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::{SignInState, WaitingCall};
+    use crate::apps::{MusicKind, SignInState, WaitingCall};
     use crate::intro::IntroStep;
+    use crate::music::MusicSort;
     use crate::nav::{DestinationSource, GeoPoint, NavDelivery, Turn, TurnKind};
 
     #[test]
@@ -969,6 +1086,128 @@ mod tests {
     }
 
     #[test]
+    fn music_commands_of_an_older_shell_are_understood() {
+        let read = |line: &str| decode_line::<ShellCommand>(line).unwrap().unwrap();
+        let play = r#"{"cmd":"music","op":"play","target":{"type":"uri","uri":"spotify:album:a"}}"#;
+        let command = ShellCommand::Music(MusicCommand::Play {
+            target: MusicTarget::Uri {
+                uri: "spotify:album:a".into(),
+            },
+            options: PlayOptions::default(),
+        });
+        assert_eq!(read(play), command);
+        assert_eq!(encode_line(&command).unwrap().trim_end(), play);
+        let browse = r#"{"cmd":"music","op":"browse","request_id":7,"uri":"spotify:home"}"#;
+        let command = ShellCommand::Music(MusicCommand::Browse {
+            request_id: 7,
+            page: PageRequest::of(crate::apps::MusicPage::HOME),
+        });
+        assert_eq!(read(browse), command);
+        assert_eq!(encode_line(&command).unwrap().trim_end(), browse);
+    }
+
+    #[test]
+    fn music_commands_round_trip() {
+        let song = || "spotify:track:a".to_owned();
+        let commands = [
+            MusicCommand::Play {
+                target: MusicTarget::InContext {
+                    context: "spotify:playlist:p".into(),
+                    uri: song(),
+                },
+                options: PlayOptions {
+                    shuffle: Some(true),
+                    sort: MusicSort::Title,
+                },
+            },
+            MusicCommand::SkipTo {
+                uri: song(),
+                uid: Some("q1".into()),
+            },
+            MusicCommand::RemoveQueued { uid: "q1".into() },
+            MusicCommand::MoveQueued {
+                uid: "q1".into(),
+                before: None,
+            },
+            MusicCommand::ClearQueue,
+            MusicCommand::SetSaved {
+                uri: "spotify:album:a".into(),
+                on: true,
+            },
+            MusicCommand::AddToPlaylist {
+                playlist: "spotify:playlist:p".into(),
+                uri: song(),
+            },
+            MusicCommand::RemoveFromPlaylist {
+                playlist: "spotify:playlist:p".into(),
+                uri: song(),
+                uid: None,
+            },
+            MusicCommand::Browse {
+                request_id: 9,
+                page: PageRequest {
+                    uri: "spotify:playlist:p".into(),
+                    from: 200,
+                    sort: MusicSort::Added,
+                    find: "river".into(),
+                    fresh: true,
+                },
+            },
+            MusicCommand::Lyrics {
+                request_id: 10,
+                uri: song(),
+            },
+            MusicCommand::Devices,
+            MusicCommand::PlayOn { device: "d".into() },
+            MusicCommand::TakeOver,
+            MusicCommand::SetSleep {
+                timer: Some(SleepTimer::After { minutes: 30 }),
+            },
+            MusicCommand::SetSleep { timer: None },
+            MusicCommand::SetSpeed { percent: 150 },
+            MusicCommand::ForgetSearch { query: None },
+        ];
+        for command in commands.map(ShellCommand::Music) {
+            let line = encode_line(&command).unwrap();
+            let read = decode_line::<ShellCommand>(&line).unwrap();
+            assert_eq!(read, Some(command));
+        }
+    }
+
+    #[test]
+    fn a_full_page_of_songs_fits_into_one_line() {
+        let long = |n: usize| "x".repeat(n);
+        let item = MusicItem {
+            uri: format!("spotify:track:{}", long(22)),
+            title: long(120),
+            subtitle: Some(long(120)),
+            duration_ms: Some(1_000_000),
+            image_url: Some(long(70)),
+            artist_uri: Some(long(37)),
+            album_uri: Some(long(36)),
+            uid: Some(long(40)),
+            saved: Some(true),
+            explicit: true,
+            gone: true,
+            number: Some(12),
+            released: Some(long(10)),
+            ..MusicItem::default()
+        };
+        let page = crate::apps::MusicPage {
+            sections: vec![crate::apps::MusicSection {
+                items: vec![item; crate::apps::MusicPage::PART],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let line = encode_line(&ShellEvent::MusicPage {
+            request_id: 1,
+            result: Ok(Box::new(page)),
+        });
+        assert!(line.is_ok_and(|line| line.len() < MAX_LINE_BYTES * 3 / 4));
+    }
+
+    #[test]
     fn events_round_trip() {
         let dest = Destination::from_query("coffee", DestinationSource::Shortcut);
         let events = vec![
@@ -1078,6 +1317,53 @@ mod tests {
                 fitting: Some(AppId::GoogleMaps),
             }),
             ShellEvent::NowPlaying { now: None },
+            ShellEvent::MusicStatus(MusicStatus {
+                can: crate::music::MusicAbilities {
+                    up_next: true,
+                    save: vec![MusicKind::Track, MusicKind::Album],
+                    ..Default::default()
+                },
+                sleep: Some(crate::music::SleepLeft::After { seconds: 900 }),
+                sound: Some(SoundSettings {
+                    quality_kbps: 320,
+                    same_loudness: false,
+                    similar_songs: None,
+                }),
+                next_rev: 3,
+                library_rev: 4,
+            }),
+            ShellEvent::MusicSaved {
+                uri: "spotify:album:a".into(),
+                saved: Some(true),
+            },
+            ShellEvent::Lyrics {
+                request_id: 10,
+                result: Ok(Lyrics {
+                    uri: "spotify:track:a".into(),
+                    lines: vec![crate::music::LyricLine {
+                        at_ms: Some(1_000),
+                        text: "A made-up line".into(),
+                    }],
+                    timed: true,
+                    provider: Some("Somebody".into()),
+                }),
+            },
+            ShellEvent::Lyrics {
+                request_id: 11,
+                result: Err(ServiceError::not_found("There are no words for this song")),
+            },
+            ShellEvent::MusicDevices {
+                items: vec![MusicDevice {
+                    id: "d".into(),
+                    name: "Kitchen".into(),
+                    kind: crate::music::DeviceKind::Speaker,
+                    active: true,
+                    here: false,
+                }],
+            },
+            ShellEvent::MusicSearches(MusicSearches {
+                items: vec!["rivers".into()],
+            }),
             ShellEvent::Call(CallState::default()),
             ShellEvent::PhoneLists(PhoneLists {
                 calls: vec![crate::apps::CallRecord {
