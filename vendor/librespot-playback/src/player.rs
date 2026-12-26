@@ -971,6 +971,20 @@ struct PlayerTrackLoader {
     local_file_lookup: Arc<LocalFileLookup>,
 }
 
+/// The item under the name it was asked by. Another release may have been taken for it,
+/// with its files; the queue, the library and the events only know the one asked for.
+fn as_asked(played: AudioItem, asked: SpotifyUri) -> AudioItem {
+    if played.track_id == asked {
+        return played;
+    }
+    info!("The release asked for has no files; another release of the song plays");
+    AudioItem {
+        uri: asked.to_uri().unwrap_or(played.uri),
+        track_id: asked,
+        ..played
+    }
+}
+
 impl PlayerTrackLoader {
     async fn find_available_alternative(&self, audio_item: AudioItem) -> Option<AudioItem> {
         if let Err(e) = audio_item.availability {
@@ -1053,9 +1067,9 @@ impl PlayerTrackLoader {
             }
         };
 
-        let audio_item = match AudioItem::get_file(&self.session, track_uri).await {
+        let audio_item = match AudioItem::get_file(&self.session, track_uri.clone()).await {
             Ok(audio) => match self.find_available_alternative(audio).await {
-                Some(audio) => audio,
+                Some(audio) => as_asked(audio, track_uri),
                 None => {
                     warn!(
                         "spotify:track:<{}> is not available",
@@ -2901,5 +2915,41 @@ where
 
     fn byte_len(&self) -> Option<u64> {
         Some(self.length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_keeps_the_uri_it_was_asked_by() {
+        let uri = |end: char| SpotifyUri::from_uri(&format!("spotify:track:{end:0>22}")).unwrap();
+        let item = |of: SpotifyUri| AudioItem {
+            uri: of.to_uri().unwrap(),
+            track_id: of,
+            files: Default::default(),
+            name: "Song".into(),
+            covers: Vec::new(),
+            language: Vec::new(),
+            duration_ms: 1000,
+            is_explicit: false,
+            availability: Ok(()),
+            alternatives: None,
+            unique_fields: UniqueFields::Local {
+                artists: None,
+                album: None,
+                album_artists: None,
+                number: None,
+                disc_number: None,
+                path: Default::default(),
+            },
+        };
+        for played in ['1', '2'] {
+            let told = as_asked(item(uri(played)), uri('1'));
+            assert_eq!(told.uri, uri('1').to_uri().unwrap());
+            assert_eq!(told.track_id, uri('1'));
+            assert_eq!((told.name.as_str(), told.duration_ms), ("Song", 1000));
+        }
     }
 }
