@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use carlink_apps::starlink::dish;
+use carlink_apps::starlink::dish::Dish;
 use carlink_apps::waydroid::AndroidHost;
 use carlink_core::apps::AssistantPhase;
 use carlink_core::ipc::{PairingState, SettingsSnapshot};
@@ -13,7 +13,7 @@ use carlink_core::wifi::WifiState;
 use carlink_core::{
     AppId, AppLauncher, Config, CoreEvent, DishContact, DisplayInfo, EventBus, MotionState,
     Navigator, PhoneLists, ServiceResult, ShellEvent, Shutdown, SignInState, SpotifyStatus, Stamp,
-    StarlinkStatus, Telephony, ToastLevel, VehicleBus, VideoPlayer,
+    StarlinkHistory, StarlinkMap, StarlinkStatus, Telephony, ToastLevel, VehicleBus, VideoPlayer,
 };
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
@@ -35,6 +35,15 @@ const PAGE_BEHIND: Duration = Duration::from_secs(3);
 
 /// While its page is shown, the dish is asked again after this pause.
 const DISH_EVERY: Duration = Duration::from_secs(2);
+
+/// Its graphs are read again when this time has passed: with every second status.
+const DISH_HISTORY_EVERY: Duration = Duration::from_secs(3);
+
+/// Its map of the sky changes slowly.
+const DISH_MAP_EVERY: Duration = Duration::from_secs(30);
+
+/// A dish that does not tell its graphs or its map is asked for them this seldom.
+const DISH_SILENT: Duration = Duration::from_secs(60);
 
 /// How often it is looked whether that page is shown.
 const DISH_PAGE: Duration = Duration::from_millis(250);
@@ -236,26 +245,100 @@ pub async fn video(src: Arc<Sources>, mut shutdown: Shutdown) {
     }
 }
 
+/// When something that a dish tells beside its status is asked for again.
+struct Extra {
+    every: Duration,
+    due: tokio::time::Instant,
+    misses: u32,
+}
+
+impl Extra {
+    fn new(every: Duration) -> Self {
+        Self {
+            every,
+            due: tokio::time::Instant::now(),
+            misses: 0,
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        tokio::time::Instant::now() >= self.due
+    }
+
+    /// Notes whether an answer came. What is shown stays after a few misses; `true` when
+    /// it is too old by now.
+    fn answered(&mut self, here: bool) -> bool {
+        self.misses = if here { 0 } else { self.misses + 1 };
+        let silent = self.misses > DISH_MISSES;
+        let pause = match self.misses {
+            0 => self.every,
+            _ if silent => DISH_SILENT,
+            // With the next status.
+            _ => Duration::ZERO,
+        };
+        self.due = tokio::time::Instant::now() + pause;
+        silent
+    }
+}
+
+/// Shows that nothing is known of the dish.
+fn forget_dish(hub: &Hub) {
+    hub.show(ShellEvent::StarlinkHistory(StarlinkHistory::default()));
+    hub.show(ShellEvent::StarlinkMap(StarlinkMap::default()));
+}
+
 /// Asks the Starlink dish at `addr` while its page is shown, and never else. The numbers
-/// are forgotten with the page, so that it never opens with old ones.
+/// are forgotten with the page, so that it never opens with old ones. The status comes
+/// first; what goes wrong with the graphs or the map costs only them.
 pub async fn starlink(hub: Arc<Hub>, addr: String, mut shutdown: Shutdown) {
     let shown = |hub: &Hub| hub.has_screen() && hub.read(|s| s.front() == AppId::Starlink);
+    let mut dish = Dish::new(addr);
     let mut misses = 0;
+    let extras = || (Extra::new(DISH_HISTORY_EVERY), Extra::new(DISH_MAP_EVERY));
+    let (mut history, mut map) = extras();
     loop {
         let pause = if shown(&hub) {
             let status = tokio::select! {
                 () = shutdown.wait() => return,
-                status = dish::read(&addr) => status,
+                status = dish.status() => status,
             };
             let lost = status.contact != DishContact::Reached;
             misses = if lost { misses + 1 } else { 0 };
             let known = hub.read(|s| s.starlink.contact) == DishContact::Reached;
             if shown(&hub) && !(lost && known && misses <= DISH_MISSES) {
                 hub.show(ShellEvent::Starlink(status));
+                if lost {
+                    forget_dish(&hub);
+                    (history, map) = extras();
+                }
+            }
+            if !lost && shown(&hub) && history.is_due() {
+                let new = tokio::select! {
+                    () = shutdown.wait() => return,
+                    new = dish.history() => new,
+                };
+                let old = history.answered(new.is_some());
+                if shown(&hub) && (new.is_some() || old) {
+                    hub.show(ShellEvent::StarlinkHistory(new.unwrap_or_default()));
+                }
+            }
+            if !lost && shown(&hub) && map.is_due() {
+                let new = tokio::select! {
+                    () = shutdown.wait() => return,
+                    new = dish.map() => new,
+                };
+                let old = map.answered(new.is_some());
+                if shown(&hub) && (new.is_some() || old) {
+                    hub.show(ShellEvent::StarlinkMap(new.unwrap_or_default()));
+                }
             }
             DISH_EVERY
         } else {
+            dish.hang_up();
+            misses = 0;
+            (history, map) = extras();
             hub.show(ShellEvent::Starlink(StarlinkStatus::default()));
+            forget_dish(&hub);
             DISH_PAGE
         };
         // Leaving the page is noticed at once, for the one who comes back soon.
@@ -550,6 +633,57 @@ mod tests {
         assert_eq!(asked(), 1);
         stop.trigger();
         task.await.unwrap();
+    }
+
+    /// Only reads. `CARLINK_DISH=192.168.100.1:9200 cargo test -p carlinkd --bins -- a_real_dish --ignored`
+    #[tokio::test]
+    #[ignore = "needs a real dish"]
+    async fn a_real_dish_fills_the_page() {
+        let addr = std::env::var("CARLINK_DISH").unwrap();
+        let hub = Hub::new(20);
+        let (stop, shutdown) = carlink_core::ShutdownHandle::new();
+        let (_, mut screen) = hub.attach();
+        hub.show(ShellEvent::Foreground {
+            app: AppId::Starlink,
+        });
+        let task = tokio::spawn(starlink(hub.clone(), addr, shutdown));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(hub.read(|s| s.starlink.contact), DishContact::Reached);
+        assert!(hub.read(|s| !s.starlink_history.is_empty() && s.starlink_map.is_known()));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let (mut status, mut history, mut map) = (0, 0, 0);
+        while let Ok(event) = screen.try_recv() {
+            match &*event {
+                ShellEvent::Starlink(_) => status += 1,
+                ShellEvent::StarlinkHistory(_) => history += 1,
+                ShellEvent::StarlinkMap(_) => map += 1,
+                _ => {}
+            }
+        }
+        assert!((5..=7).contains(&status), "{status}");
+        assert!((2..=4).contains(&history), "{history}");
+        assert_eq!(map, 1);
+        hub.show(ShellEvent::Foreground { app: AppId::Home });
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(hub.read(|s| s.starlink.contact), DishContact::Asking);
+        assert!(hub.read(|s| s.starlink_history.is_empty() && !s.starlink_map.is_known()));
+        stop.trigger();
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn a_dish_that_does_not_tell_all_is_asked_seldom_for_it() {
+        let mut map = Extra::new(DISH_MAP_EVERY);
+        assert!(map.is_due());
+        assert!(!map.answered(true));
+        assert!(!map.is_due());
+        for _ in 0..DISH_MISSES {
+            assert!(!map.answered(false), "what is shown may stay");
+            assert!(map.is_due(), "with the next status");
+        }
+        assert!(map.answered(false), "now it is too old");
+        assert!(!map.is_due());
+        assert!(!map.answered(true));
     }
 
     #[tokio::test]

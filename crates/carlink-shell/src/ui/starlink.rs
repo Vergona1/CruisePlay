@@ -95,10 +95,18 @@ fn warning_words(alert: DishAlert) -> &'static str {
         DishAlert::NotUpright => "The dish is not upright",
         DishAlert::WrongPlace => "Not allowed at this place",
         DishAlert::SlowCable => "The cable is slow",
-        DishAlert::Roaming => "Away from home",
+        DishAlert::NoCable => "The cable has no contact",
         DishAlert::UpdateWaiting => "Update after a restart",
         DishAlert::Heating => "Melting snow",
         DishAlert::PowerSupplyHot => "The power supply is hot",
+        DishAlert::SavingPower => "Saving power",
+        DishAlert::WeakSignal => "Weaker signal than usual",
+        DishAlert::MapReset => "The sky map starts anew",
+        DishAlert::WaterInDish => "Water in the dish",
+        DishAlert::WaterInRouter => "Water in the router",
+        DishAlert::SpeedLimited => "Your plan limits the speed",
+        DishAlert::TooFast => "Too fast for your plan",
+        DishAlert::AccountStopped => "Look at your account",
         DishAlert::Other => "The dish has a warning",
     }
 }
@@ -107,7 +115,11 @@ fn warning_words(alert: DishAlert) -> &'static str {
 fn is_mere_news(alert: DishAlert) -> bool {
     matches!(
         alert,
-        DishAlert::Roaming | DishAlert::UpdateWaiting | DishAlert::Heating
+        DishAlert::UpdateWaiting
+            | DishAlert::Heating
+            | DishAlert::SavingPower
+            | DishAlert::MapReset
+            | DishAlert::SpeedLimited
     )
 }
 

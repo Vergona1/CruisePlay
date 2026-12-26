@@ -15,7 +15,8 @@ use carlink_core::{
     AndroidStatus, AppId, AppInfo, AssistantUiState, CallKind, CallState, CallStatus, Contact,
     Destination, DictationPhase, DictationState, DisplayInfo, LinkStatus, MusicItem, MusicPage,
     NavOutcome, NavStatus, NowPlaying, PhoneLists, Place, PlaceSuggestion, ServiceError,
-    ShellEvent, SpotifyStatus, StarlinkStatus, TextField, ToastLevel, VideoItem, VideoStatus,
+    ShellEvent, SpotifyStatus, StarlinkHistory, StarlinkMap, StarlinkStatus, TextField, ToastLevel,
+    VideoItem, VideoStatus,
 };
 
 use crate::wish::{self, Wishes};
@@ -288,6 +289,10 @@ pub struct ShellState {
     pub sign_in_field: Option<TextField>,
     /// How the Starlink dish is. Only told while its page is open.
     pub starlink: StarlinkStatus,
+    /// Its last 15 minutes, for the graphs. Empty while nothing is known.
+    pub starlink_history: StarlinkHistory,
+    /// Its map of the sky. Empty while nothing is known.
+    pub starlink_map: StarlinkMap,
     /// Latest YouTube search results.
     pub video_results: Vec<VideoItem>,
     /// The newest search was answered without a video.
@@ -372,6 +377,8 @@ impl Default for ShellState {
             video: VideoStatus::default(),
             sign_in_field: None,
             starlink: StarlinkStatus::default(),
+            starlink_history: StarlinkHistory::default(),
+            starlink_map: StarlinkMap::default(),
             video_results: Vec::new(),
             no_videos: false,
             call: CallState::default(),
@@ -539,6 +546,8 @@ impl ShellState {
             ShellEvent::Video(status) => self.video = status,
             ShellEvent::SignInField { field } => self.sign_in_field = field,
             ShellEvent::Starlink(status) => self.starlink = status,
+            ShellEvent::StarlinkHistory(history) => self.starlink_history = history,
+            ShellEvent::StarlinkMap(map) => self.starlink_map = map,
             ShellEvent::VideoResults { request_id, items } => {
                 if self.expected.videos == Some(request_id) {
                     self.expected.videos = None;

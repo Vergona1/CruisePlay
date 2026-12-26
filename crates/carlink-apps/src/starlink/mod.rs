@@ -7,5 +7,7 @@
 
 pub mod account;
 pub mod dish;
+mod history;
+mod sky;
 
 pub use account::AccountWindow;

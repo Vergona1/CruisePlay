@@ -80,7 +80,10 @@ pub use services::{
     VehicleDataSource, VideoPlayer,
 };
 pub use shutdown::{Shutdown, ShutdownHandle};
-pub use starlink::{DishAlert, DishContact, DishState, StarlinkStatus};
+pub use starlink::{
+    DishAim, DishAlert, DishContact, DishGraph, DishPoint, DishSignal, DishState, DishUpdate,
+    SkyFrame, StarlinkHistory, StarlinkMap, StarlinkStatus,
+};
 pub use time::Stamp;
 pub use transport::{BytePipe, CarPlayStartHint, HostReattach, NetLink};
 pub use vehicle::{

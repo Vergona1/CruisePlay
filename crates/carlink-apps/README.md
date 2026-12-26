@@ -24,7 +24,7 @@ phone-facing destination API with its web page.
 | `spotify_device.rs` | Plain logic of the Connect device (state paths, bitrate, reconnect schedule, `pw-cat` arguments, PCM bytes); in every build |
 | `accounts.rs` | `SpotifyAccounts`: both sign-ins for Settings; publishes `CoreEvent::Spotify` |
 | `signin.rs` | The browser window of a sign-in page: own Chromium process and profile, kept on the sign-in sites |
-| `starlink/dish.rs` | Reads the state of the Starlink dish over gRPC; read only, field numbers unproven |
+| `starlink/dish.rs`, `history.rs`, `sky.rs` | Reads the Starlink dish over gRPC: state, last 15 minutes, map of the sky. Read only |
 | `starlink/account.rs` | The Starlink account website in its own Chromium: fence, Back, fields, offline page, closed when unused |
 | `spotify_local.rs` | `LocalPlayer`: what the player in this process can do without the Web API, and its play state |
 | `discovery.rs` | The car in the device list of the Spotify app (mDNS through avahi). Only with `librespot` |

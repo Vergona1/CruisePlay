@@ -18,9 +18,10 @@ use carlink_core::ipc::{
 };
 use carlink_core::vehicle::MotionState;
 use carlink_core::{
-    AndroidPhase, AppId, AssistantPhase, CallState, CallStatus, ContactsRead, DishAlert,
-    DishContact, DishState, DisplayInfo, NavAction, NavApp, NavDelivery, NavOutcome, Place,
-    ServiceError, ShellCommand, StarlinkStatus, TextField, ToastLevel, WaitingCall,
+    AndroidPhase, AppId, AssistantPhase, CallState, CallStatus, ContactsRead, DishAim, DishAlert,
+    DishContact, DishSignal, DishState, DishUpdate, DisplayInfo, NavAction, NavApp, NavDelivery,
+    NavOutcome, Place, ServiceError, ShellCommand, StarlinkStatus, TextField, ToastLevel,
+    WaitingCall,
 };
 
 use crate::args::{ExternalMode, Options, SIZE_RANGE};
@@ -1827,6 +1828,23 @@ impl ShellApp {
                         state: DishState::Obstructed,
                         obstructed: Some(true),
                         obstructed_pct: Some(12.0),
+                        obstructed_time_pct: Some(23.0),
+                        drop_pct: Some(62.0),
+                        signal: DishSignal::AlwaysWeak,
+                        signal_pct: Some(18.0),
+                        gps_ok: Some(false),
+                        gps_satellites: Some(2),
+                        cable_mbps: Some(100),
+                        aim: DishAim {
+                            azimuth: Some(204.0),
+                            elevation: Some(31.0),
+                            tilt: Some(59.0),
+                            wanted_azimuth: Some(12.0),
+                            wanted_elevation: Some(68.0),
+                            uncertainty: Some(14.0),
+                            motors: Some(false),
+                        },
+                        update: DishUpdate::NeedsRestart,
                         down_bps: Some(380_000.0),
                         latency_ms: Some(1_240.0),
                         uptime_s: Some(100 * 3600),

@@ -27,13 +27,15 @@ use carlink_core::wifi::{
 };
 use carlink_core::{
     AppId, AppInfo, AssistantPhase, AssistantSpend, AssistantUiState, CallKind, CallRecord,
-    CallState, Contact, ContactsRead, Destination, DestinationSource, DishContact, DishState,
-    GeoPoint, LinkPhase, LinkStatus, MusicItem, MusicPage, MusicSection, NavApp, NavDelivery,
-    NavOutcome, NavStatus, NowPlaying, PhoneLists, PhoneNumber, Place, PlaceSuggestion,
-    ServiceError, ShellCommand, ShellEvent, SignInState, SpotifyAccount, SpotifyStatus, Stamp,
-    StarlinkStatus, ToastLevel, VideoItem, VideoStatus, VideoTarget, WaitingCall,
+    CallState, Contact, ContactsRead, Destination, DestinationSource, GeoPoint, LinkPhase,
+    LinkStatus, MusicItem, MusicPage, MusicSection, NavApp, NavDelivery, NavOutcome, NavStatus,
+    NowPlaying, PhoneLists, PhoneNumber, Place, PlaceSuggestion, ServiceError, ShellCommand,
+    ShellEvent, SignInState, SpotifyAccount, SpotifyStatus, Stamp, ToastLevel, VideoItem,
+    VideoStatus, VideoTarget, WaitingCall,
 };
 use carlink_core::{DictationPhase, DictationState};
+
+mod dish;
 
 /// Ticks (seconds) after which the demo rings with an incoming call.
 const INCOMING_CALL_TICK: u64 = 15;
@@ -579,7 +581,8 @@ impl FakeDaemon {
         daemon.push(ShellEvent::Apps { apps: demo_apps() });
         daemon.push(ShellEvent::Foreground { app: AppId::Home });
         daemon.push(ShellEvent::Settings(daemon.settings.clone()));
-        daemon.push(ShellEvent::Starlink(demo_dish()));
+        daemon.push(ShellEvent::StarlinkMap(dish::map()));
+        daemon.push_dish();
         daemon.push(ShellEvent::Wifi(daemon.wifi.clone()));
         daemon.push(ShellEvent::Spotify(daemon.spotify.clone()));
         daemon.push(ShellEvent::Pairing(daemon.pairing.clone()));
@@ -601,6 +604,17 @@ impl FakeDaemon {
             motion: MotionState::Parked,
         });
         daemon
+    }
+
+    /// The dish answers as often as a real one is asked.
+    fn push_dish(&mut self) {
+        let t = self.tick_no;
+        if t.is_multiple_of(2) {
+            self.push(ShellEvent::Starlink(dish::status(t)));
+        }
+        if t.is_multiple_of(4) {
+            self.push(ShellEvent::StarlinkHistory(dish::history(t)));
+        }
     }
 
     fn push_turn(&mut self) {
@@ -1523,6 +1537,7 @@ impl FakeDaemon {
                 self.finish_sign_in(account);
             }
         }
+        self.push_dish();
         self.after_tick(t, unix_ms);
     }
 
@@ -1588,21 +1603,6 @@ impl FakeDaemon {
                 self.push(ShellEvent::Assistant(AssistantUiState::default()));
             }
         }
-    }
-}
-
-/// A dish that works well.
-fn demo_dish() -> StarlinkStatus {
-    StarlinkStatus {
-        contact: DishContact::Reached,
-        state: DishState::Online,
-        obstructed: Some(false),
-        obstructed_pct: Some(0.0),
-        down_bps: Some(124_000_000.0),
-        up_bps: Some(14_200_000.0),
-        latency_ms: Some(31.0),
-        uptime_s: Some(3 * 3600 + 12 * 60),
-        alerts: Vec::new(),
     }
 }
 

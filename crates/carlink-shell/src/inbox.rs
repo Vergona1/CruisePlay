@@ -59,6 +59,9 @@ enum Snapshot {
     Pairing,
     Settings,
     Wifi,
+    Starlink,
+    StarlinkHistory,
+    StarlinkMap,
 }
 
 fn snapshot_of(input: &ShellInput) -> Option<Snapshot> {
@@ -85,6 +88,9 @@ fn snapshot_of(input: &ShellInput) -> Option<Snapshot> {
         ShellEvent::Pairing(_) => Snapshot::Pairing,
         ShellEvent::Settings(_) => Snapshot::Settings,
         ShellEvent::Wifi(_) => Snapshot::Wifi,
+        ShellEvent::Starlink(_) => Snapshot::Starlink,
+        ShellEvent::StarlinkHistory(_) => Snapshot::StarlinkHistory,
+        ShellEvent::StarlinkMap(_) => Snapshot::StarlinkMap,
         _ => return None,
     })
 }
@@ -258,6 +264,17 @@ mod tests {
         }
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox.take(), vec![vehicle()]);
+        // The graphs of the dish are long.
+        for seconds in 1..100 {
+            let history = carlink_core::StarlinkHistory {
+                seconds,
+                ..Default::default()
+            };
+            let event = ShellEvent::StarlinkHistory(history);
+            inbox.push(ShellInput::Event(Box::new(event)));
+        }
+        assert_eq!(inbox.len(), 1);
+        inbox.take();
         assert!(inbox.is_empty());
         for _ in 0..3 {
             inbox.push(ShellInput::Event(Box::new(ShellEvent::Spotify(

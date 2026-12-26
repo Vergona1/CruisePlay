@@ -1234,7 +1234,7 @@ each start of Android, never before the car has said it, and never while a route
 (`NavigationService::may_have_route`): an app that has run counts as one until it is in front with its plain map.
 
 **Starlink** is a screen of the shell (`AppId::Starlink`) and a browser window (`AppId::StarlinkAccount`) with
-its own profile. The daemon asks the dish only while that screen is in front and tells `ShellEvent::Starlink`.
+its own profile. The daemon asks the dish only while that screen is in front and tells `ShellEvent::Starlink`, `StarlinkHistory` and `StarlinkMap`.
 Back over the window is `ShellCommand::AccountBack`; without a page to go back to the daemon brings
 `AppId::Starlink` to the front. Text fields and typing go the way of the sign-in page
 (`AppId::is_web_page`). See `docs/STARLINK.md`.
