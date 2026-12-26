@@ -120,8 +120,12 @@ impl From<ContextResolverError> for Error {
     }
 }
 
+#[derive(Clone)]
 pub struct ContextResolver {
     session: Session,
+    /// what the requests of a test give, by their uri
+    #[cfg(test)]
+    pub answers: HashMap<String, Context>,
     queue: VecDeque<ResolveContext>,
     unavailable_contexts: HashMap<ResolveContext, Instant>,
 }
@@ -133,6 +137,8 @@ impl ContextResolver {
     pub fn new(session: Session) -> Self {
         Self {
             session,
+            #[cfg(test)]
+            answers: HashMap::new(),
             queue: VecDeque::new(),
             unavailable_contexts: HashMap::new(),
         }
@@ -181,10 +187,21 @@ impl ContextResolver {
         self.queue.pop_front(); // remove used
     }
 
+    /// Nothing similar is to follow the list any more.
+    pub fn remove_similar(&mut self) {
+        self.queue.retain(|c| c.update != ContextType::Autoplay);
+    }
+
     pub fn clear(&mut self) {
         self.queue = VecDeque::new();
         // one failed request must not keep a list from being played later
         self.unavailable_contexts.clear()
+    }
+
+    /// Whether pages of the list are still to come after the next context.
+    pub fn more_of_list(&self) -> bool {
+        let of_list = |c: &&ResolveContext| c.update == ContextType::Default;
+        self.queue.iter().filter(of_list).count() > 1
     }
 
     /// Whether the next context belongs to the default context.
@@ -215,6 +232,13 @@ impl ContextResolver {
         recent_track_uri: impl Fn() -> Vec<String>,
     ) -> Result<Context, Error> {
         let (next, resolve_uri, _) = self.find_next().ok_or(ContextResolverError::NoNext)?;
+
+        #[cfg(test)]
+        if let Some(answer) = self.answers.get(resolve_uri) {
+            // a moment, as from a service that is near
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            return Ok(answer.clone());
+        }
 
         match next.update {
             ContextType::Default => {
@@ -319,26 +343,15 @@ impl ContextResolver {
             }
         }
 
-        let active_ctx = state.get_context(state.active_context);
         let res = if let Some(transfer_state) = transfer_state.take() {
             state.finish_transfer(transfer_state)
         } else if state.shuffling_context() && next.update == ContextType::Default {
             state.shuffle_new()
-        } else if matches!(active_ctx, Ok(ctx) if ctx.index.track == 0) {
-            // has context, and context is not touched
-            // when the index is not zero, the next index was already evaluated elsewhere
-            let ctx = active_ctx.expect("checked by precondition");
-            let idx = ConnectState::find_index_in_context(ctx, |t| {
-                state.current_track(|c| t.uri == c.uri)
-            })
-            .ok();
-
-            if idx.is_none() && state.current_track(|t| t.is_some()) {
-                // the track that plays isn't in the list, so don't claim it is the first one
-                state.fill_up_next_tracks()
-            } else {
-                state.reset_playback_to_position(idx)
-            }
+        } else if next.update == ContextType::Default
+            && (next.action == ContextAction::Replace || !state.has_next_tracks(None))
+        {
+            // the track that plays stays, also when the list doesn't have it
+            state.go_on_in_list()
         } else {
             state.fill_up_next_tracks()
         };

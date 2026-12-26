@@ -1,5 +1,5 @@
 use crate::{
-    LoadContextOptions, LoadRequestOptions, PlayContext,
+    LoadContextOptions, LoadRequestOptions, NextTrack, PlayContext, TrackOrigin,
     context_resolver::{ContextAction, ContextResolver, ResolveContext},
     core::{
         Error, Session, SpotifyUri,
@@ -17,7 +17,7 @@ use crate::{
         player::{Player, PlayerEvent, PlayerEventChannel},
     },
     protocol::{
-        connect::{Cluster, ClusterUpdate, LogoutCommand, SetVolumeCommand},
+        connect::{Cluster, ClusterUpdate, DeviceInfo, LogoutCommand, SetVolumeCommand},
         context::Context,
         explicit_content_pubsub::UserAttributesUpdate,
         playlist4_external::PlaylistModificationInfo,
@@ -36,8 +36,8 @@ use librespot_protocol::context_page::ContextPage;
 use protobuf::MessageField;
 use std::{
     future::Future,
-    sync::{Arc, Mutex, MutexGuard},
     sync::atomic::{AtomicUsize, Ordering},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
@@ -82,6 +82,19 @@ pub struct Elsewhere {
     pub playing: bool,
 }
 
+/// A device of the account that can play.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectedDevice {
+    /// For a transfer to it.
+    pub id: String,
+    /// The name its owner gave it.
+    pub name: String,
+    /// What it is, for example `SMARTPHONE`.
+    pub kind: String,
+    /// It has the music, playing or paused.
+    pub active: bool,
+}
+
 /// What the event loop knows, for those outside it.
 #[derive(Clone, Debug, Default)]
 pub struct SpircView {
@@ -92,9 +105,27 @@ pub struct SpircView {
     /// What plays here comes from this list.
     pub context_uri: Option<String>,
     /// The next tracks here, the queue included.
-    pub next: Vec<String>,
+    pub next: Vec<NextTrack>,
     /// The last play request of the player that was made from here.
     pub play_request_id: Option<u64>,
+    /// The current track here.
+    pub current: Option<String>,
+    /// Where the current track came from.
+    pub from: TrackOrigin,
+    /// The list goes on after this track of it. Usually the current one.
+    pub last_of_list: Option<String>,
+    /// The list plays in random order.
+    pub shuffle: bool,
+    /// The list starts again at its end.
+    pub repeat_context: bool,
+    /// The current track starts again at its end.
+    pub repeat_track: bool,
+    /// The music pauses when the current track is over.
+    pub stops_after_track: bool,
+    /// How many load commands failed. What played before goes on then.
+    pub loads_failed: u64,
+    /// The devices of the account, this one included, as Spotify last told them.
+    pub devices: Vec<ConnectedDevice>,
 }
 
 struct SpircTask {
@@ -132,6 +163,15 @@ struct SpircTask {
     /// is set when transferring, and used after resolving the contexts to finish the transfer
     pub transfer_state: Option<TransferState>,
 
+    /// shuffle, repeat context and repeat track as the player was last told them
+    told_options: Option<(bool, bool, bool)>,
+
+    /// whether similar tracks follow the list, instead of what the account says
+    autoplay: Option<bool>,
+
+    /// pauses when the current track is over
+    stop_after_track: bool,
+
     /// when set to true, it will update the volume after [VOLUME_UPDATE_DELAY],
     /// when no other future resolves, otherwise resets the delay
     update_volume: bool,
@@ -164,13 +204,21 @@ enum SpircCommand {
     Activate,
     Transfer(Option<TransferRequest>),
     Load(LoadRequest),
+    SkipTo { uri: String, uid: Option<String> },
+    AddToQueue(String),
+    RemoveQueued(String),
+    MoveQueued { uid: String, before: Option<String> },
+    ClearQueue,
+    Autoplay(Option<bool>),
+    EpisodeSpeed(u16),
+    StopAfterTrack(bool),
 }
 
 const CONTEXT_FETCH_THRESHOLD: usize = 2;
 
-// how long and in how many further pages we look for the track that should be played,
-// the main loop has to wait for that
-const FIND_TRACK_TIMEOUT: Duration = Duration::from_secs(6);
+// how long we wait for a list, and in how many further pages we look for the track that
+// should be played, the main loop has to wait for that
+const LOAD_TIMEOUT: Duration = Duration::from_secs(6);
 const FIND_TRACK_MAX_PAGES: usize = 30;
 
 // delay to update volume after a certain amount of time, instead on each update request
@@ -181,7 +229,7 @@ const UPDATE_STATE_DELAY: Duration = Duration::from_millis(200);
 // and the next track has to start nevertheless
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
 // tracks in [SpircView::next]
-const VIEW_NEXT_TRACKS: usize = 20;
+const VIEW_NEXT_TRACKS: usize = 50;
 
 /// The spotify connect handle
 pub struct Spirc {
@@ -298,6 +346,9 @@ impl Spirc {
             session,
 
             transfer_state: None,
+            told_options: None,
+            autoplay: None,
+            stop_after_track: false,
             update_volume: false,
             update_state: false,
 
@@ -457,9 +508,49 @@ impl Spirc {
         Ok(self.commands.send(SpircCommand::Activate)?)
     }
 
-    /// Acquires the control as active connect device over the transfer flow.
-    ///
-    /// Does nothing if we are not the active device.
+    /// Goes to one of the next tracks and plays it. `uid` tells the entries of a track apart.
+    pub fn skip_to(&self, uri: String, uid: Option<String>) -> Result<(), Error> {
+        Ok(self.commands.send(SpircCommand::SkipTo { uri, uid })?)
+    }
+
+    /// Adds a track to the queue.
+    pub fn add_to_queue(&self, uri: String) -> Result<(), Error> {
+        Ok(self.commands.send(SpircCommand::AddToQueue(uri))?)
+    }
+
+    /// Takes a track out of the queue.
+    pub fn remove_queued(&self, uid: String) -> Result<(), Error> {
+        Ok(self.commands.send(SpircCommand::RemoveQueued(uid))?)
+    }
+
+    /// Moves a track of the queue in front of another one, or to its end.
+    pub fn move_queued(&self, uid: String, before: Option<String>) -> Result<(), Error> {
+        let command = SpircCommand::MoveQueued { uid, before };
+        Ok(self.commands.send(command)?)
+    }
+
+    /// Takes all tracks out of the queue.
+    pub fn clear_queue(&self) -> Result<(), Error> {
+        Ok(self.commands.send(SpircCommand::ClearQueue)?)
+    }
+
+    /// Whether similar tracks follow the list. `None` as the account says.
+    pub fn set_autoplay(&self, autoplay: Option<bool>) -> Result<(), Error> {
+        Ok(self.commands.send(SpircCommand::Autoplay(autoplay))?)
+    }
+
+    /// Tells how fast the player plays episodes, per cent. The player has to be told too.
+    pub fn set_episode_speed(&self, percent: u16) -> Result<(), Error> {
+        Ok(self.commands.send(SpircCommand::EpisodeSpeed(percent))?)
+    }
+
+    /// Pauses at the end of the current track, in front of the next one.
+    pub fn stop_after_track(&self, stop: bool) -> Result<(), Error> {
+        Ok(self.commands.send(SpircCommand::StopAfterTrack(stop))?)
+    }
+
+    /// Acquires the control as active connect device over the transfer flow. When it is the
+    /// active one already, the playback goes on.
     pub fn transfer(&self, transfer_request: Option<TransferRequest>) -> Result<(), Error> {
         Ok(self
             .commands
@@ -469,6 +560,17 @@ impl Spirc {
 
 impl SpircTask {
     async fn run(mut self) {
+        if let Err(why) = self.session.dealer().start().await {
+            error!("starting dealer failed: {why}");
+            return;
+        }
+
+        self.serve().await;
+
+        self.session.dealer().close().await;
+    }
+
+    async fn serve(&mut self) {
         // simplify unwrapping of received item or parsed result
         macro_rules! unwrap {
             ( $next:expr, |$some:ident| $use_some:expr ) => {
@@ -486,11 +588,6 @@ impl SpircTask {
                     Err(why) => error!("could not parse {}: {}", stringify!($ok), why),
                 })
             };
-        }
-
-        if let Err(why) = self.session.dealer().start().await {
-            error!("starting dealer failed: {why}");
-            return;
         }
 
         while !self.session.is_invalid() && !self.shutdown {
@@ -617,6 +714,8 @@ impl SpircTask {
                 },
                 else => break
             }
+
+            self.show_state();
         }
 
         if self.shutdown {
@@ -632,8 +731,6 @@ impl SpircTask {
             // is up to the owner of the player what becomes of it
             warn!("unexpected shutdown");
         }
-
-        self.session.dealer().close().await;
     }
 
     fn handle_next_context(&mut self, next_context: Result<Context, Error>) -> bool {
@@ -641,6 +738,7 @@ impl SpircTask {
             Err(why) => {
                 error!("{why}");
                 self.context_resolver.mark_next_unavailable();
+                self.connect_state.more_pages = self.context_resolver.more_of_list();
                 // without the last page we still have to set up the state with the others
                 let update_state = self.context_resolver.next_is_default()
                     && self.connect_state.get_context(ContextType::Default).is_ok()
@@ -672,6 +770,7 @@ impl SpircTask {
             }
         }
 
+        self.connect_state.more_pages = self.context_resolver.more_of_list();
         let update_state = if self
             .context_resolver
             .try_finish(&mut self.connect_state, &mut self.transfer_state)
@@ -720,9 +819,33 @@ impl SpircTask {
                 self.handle_activate();
                 return self.notify().await;
             }
-            SpircCommand::Transfer(..) | SpircCommand::Activate => {
-                warn!("SpircCommand::{cmd:?} will be ignored while already active")
+            SpircCommand::Autoplay(autoplay) => {
+                self.autoplay = autoplay;
+                if !self.connect_state.is_active() {
+                    return Ok(());
+                }
+                if self.wants_autoplay() {
+                    self.add_autoplay_resolving_when_required();
+                } else {
+                    self.context_resolver.remove_similar();
+                    self.connect_state.drop_similar()?;
+                }
             }
+            SpircCommand::EpisodeSpeed(percent) => {
+                self.handle_episode_speed(percent);
+                if !self.connect_state.is_active() {
+                    return Ok(());
+                }
+            }
+            SpircCommand::StopAfterTrack(stop) => {
+                self.stop_after_track = stop;
+                return Ok(());
+            }
+            SpircCommand::Activate => {
+                warn!("SpircCommand::Activate will be ignored while already active")
+            }
+            // the playback is here already
+            SpircCommand::Transfer(..) => self.handle_play()?,
             _ if !self.connect_state.is_active() => {
                 warn!("SpircCommand::{cmd:?} will be ignored while Not Active")
             }
@@ -732,19 +855,35 @@ impl SpircTask {
                 }
                 return self.handle_disconnect().await;
             }
-            SpircCommand::Play => self.handle_play(),
-            SpircCommand::PlayPause => self.handle_play_pause(),
+            SpircCommand::Play => self.handle_play()?,
+            SpircCommand::PlayPause => self.handle_play_pause()?,
             SpircCommand::Pause => self.handle_pause(),
             SpircCommand::Prev => self.handle_prev()?,
-            SpircCommand::Next => self.handle_next(None)?,
+            SpircCommand::Next => self.handle_next(self.connect_state.is_playing())?,
+            SpircCommand::SkipTo { uri, uid } => self.handle_skip_to(&uri, uid.as_deref(), true)?,
+            SpircCommand::AddToQueue(uri) => {
+                let track = self.connect_state.queued_track(&uri)?;
+                self.connect_state.add_to_queue(track, true)
+            }
+            SpircCommand::RemoveQueued(uid) => self.connect_state.remove_queued(&uid)?,
+            SpircCommand::MoveQueued { uid, before } => {
+                self.connect_state.move_queued(&uid, before.as_deref())?
+            }
+            SpircCommand::ClearQueue => self.connect_state.clear_queue()?,
             SpircCommand::VolumeUp => self.handle_volume_up(),
             SpircCommand::VolumeDown => self.handle_volume_down(),
             SpircCommand::Shuffle(shuffle) => self.handle_shuffle(shuffle)?,
             SpircCommand::Repeat(repeat) => self.handle_repeat_context(repeat)?,
-            SpircCommand::RepeatTrack(repeat) => self.handle_repeat_track(repeat),
+            SpircCommand::RepeatTrack(repeat) => self.connect_state.set_repeat_track(repeat),
             SpircCommand::SetPosition(position) => self.handle_seek(position),
             SpircCommand::SetVolume(volume) => self.set_volume(volume),
-            SpircCommand::Load(command) => self.handle_load(command, None, None).await?,
+            SpircCommand::Load(command) => {
+                let loaded = self.handle_load(command, None, None).await;
+                if loaded.is_err() {
+                    self.lock_view().loads_failed += 1;
+                }
+                loaded?
+            }
         };
 
         self.notify().await
@@ -783,12 +922,12 @@ impl SpircTask {
 
         match event {
             PlayerEvent::EndOfTrack { .. } => {
-                let next_track = self
-                    .connect_state
-                    .repeat_track()
-                    .then(|| self.connect_state.current_track(|t| t.uri.clone()));
-
-                self.handle_next(next_track)?
+                let play = !std::mem::take(&mut self.stop_after_track);
+                if self.connect_state.repeat_track() {
+                    self.load_track(play, 0)?
+                } else {
+                    self.handle_next(play)?
+                }
             }
             PlayerEvent::Loading { .. } => match self.play_status {
                 SpircPlayStatus::LoadingPlay { position_ms } => {
@@ -814,7 +953,7 @@ impl SpircTask {
             PlayerEvent::Playing { position_ms, .. }
             | PlayerEvent::PositionCorrection { position_ms, .. } => {
                 trace!("==> Playing");
-                let new_nominal_start_time = self.now_ms() - position_ms as i64;
+                let new_nominal_start_time = self.nominal_start_time(position_ms);
                 match self.play_status {
                     SpircPlayStatus::Playing {
                         ref mut nominal_start_time,
@@ -878,7 +1017,7 @@ impl SpircTask {
             PlayerEvent::Unavailable { track_id, .. } => {
                 self.handle_unavailable(&track_id)?;
                 if self.connect_state.current_track(|t| &t.uri) == &track_id.to_uri()? {
-                    self.handle_next(None)?
+                    self.handle_next(self.connect_state.is_playing())?
                 }
             }
             _ => return Ok(()),
@@ -1046,21 +1185,66 @@ impl SpircTask {
                     playing: state.is_playing && !state.is_paused,
                 })
             });
-        self.lock_view().elsewhere = elsewhere;
+
+        let can_play = |d: &&DeviceInfo| d.can_play && !d.is_offline && !d.capabilities.hidden;
+        let devices = cluster.device.iter().map(|(id, info)| (id, info));
+        let mut devices: Vec<_> = devices
+            .filter(|(_, info)| can_play(info))
+            .map(|(key, info)| ConnectedDevice {
+                id: key.clone(),
+                name: info.name.clone(),
+                kind: format!("{:?}", info.device_type),
+                active: key == id,
+            })
+            .collect();
+        devices.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+
+        let mut view = self.lock_view();
+        view.elsewhere = elsewhere;
+        view.devices = devices;
     }
 
     fn lock_view(&self) -> MutexGuard<'_, SpircView> {
         self.view.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Keeps what plays here, and what comes after it.
-    fn show_state(&self) {
-        let next = self.connect_state.next_uris(VIEW_NEXT_TRACKS);
-        let context_uri = Some(self.connect_state.context_uri().clone());
+    /// Keeps what plays here, and what comes after it. The player is told the options as
+    /// they really are, whatever changed them.
+    fn show_state(&mut self) {
+        let state = &self.connect_state;
+        let options = (
+            state.shuffling_context(),
+            state.repeat_context(),
+            state.repeat_track(),
+        );
+        let (shuffle, repeat_context, repeat_track) = options;
+
+        let not_empty = |uri: &String| !uri.is_empty();
+        let next = state.next_shown(VIEW_NEXT_TRACKS);
+        let context_uri = Some(state.context_uri().clone()).filter(not_empty);
+        let current = Some(state.current_track(|t| t.uri.clone())).filter(not_empty);
+        let from = state.current_track(|t| t.as_ref().map(TrackOrigin::of).unwrap_or_default());
+        let last_of_list = state.last_of_list().map(|t| t.uri.clone());
+
         let mut view = self.lock_view();
-        view.active = self.connect_state.is_active();
-        view.context_uri = context_uri.filter(|uri| !uri.is_empty());
+        view.active = state.is_active();
+        view.context_uri = context_uri;
         view.next = next;
+        view.current = current;
+        view.from = from;
+        view.last_of_list = last_of_list;
+        view.shuffle = shuffle;
+        view.repeat_context = repeat_context;
+        view.repeat_track = repeat_track;
+        view.stops_after_track = self.stop_after_track;
+        drop(view);
+
+        if self.connect_state.is_active() && self.told_options != Some(options) {
+            self.told_options = Some(options);
+            self.player.emit_shuffle_changed_event(shuffle);
+            self.player
+                .emit_repeat_changed_event(repeat_context, repeat_track);
+        }
     }
 
     async fn handle_connect_state_request(
@@ -1119,10 +1303,6 @@ impl SpircTask {
                 return self.notify().await;
             }
             Play(mut play) => {
-                if !self.connect_state.is_active() {
-                    self.handle_activate()
-                }
-
                 let context = match play.context.uri {
                     Some(s) => PlayContext::Uri(s),
                     None if !play.context.pages.is_empty() => PlayContext::Tracks(
@@ -1156,6 +1336,7 @@ impl SpircTask {
                             seek_to: play.options.seek_to.unwrap_or_default(),
                             playing_track: None,
                             context_options,
+                            ..Default::default()
                         },
                     },
                     play.context.pages.pop(),
@@ -1175,7 +1356,9 @@ impl SpircTask {
             SetRepeatingContext(repeat_context) => {
                 self.handle_repeat_context(repeat_context.value)?
             }
-            SetRepeatingTrack(repeat_track) => self.handle_repeat_track(repeat_track.value),
+            SetRepeatingTrack(repeat_track) => {
+                self.connect_state.set_repeat_track(repeat_track.value)
+            }
             AddToQueue(add_to_queue) => self.connect_state.add_to_queue(add_to_queue.track, true),
             SetQueue(set_queue) => self.connect_state.handle_set_queue(set_queue),
             SetOptions(set_options) => {
@@ -1184,7 +1367,7 @@ impl SpircTask {
                 }
 
                 if let Some(repeat_track) = set_options.repeating_track {
-                    self.handle_repeat_track(repeat_track)
+                    self.connect_state.set_repeat_track(repeat_track)
                 }
 
                 let shuffle = set_options.shuffling_context;
@@ -1192,12 +1375,18 @@ impl SpircTask {
                     self.handle_shuffle(shuffle)?;
                 }
             }
-            SkipNext(skip_next) => self.handle_next(skip_next.track.map(|t| t.uri))?,
-            SkipPrev(_) => self.handle_prev()?,
-            Resume(_) if matches!(self.play_status, SpircPlayStatus::Stopped) => {
-                self.load_track(true, 0)?
+            SkipNext(skip_next) => {
+                let play = self.connect_state.is_playing();
+                match skip_next.track.filter(|t| !t.uri.is_empty()) {
+                    None => self.handle_next(play)?,
+                    Some(t) => {
+                        let uid = Some(t.uid.as_str()).filter(|uid| !uid.is_empty());
+                        self.handle_skip_to(&t.uri, uid, play)?
+                    }
+                }
             }
-            Resume(_) => self.handle_play(),
+            SkipPrev(_) => self.handle_prev()?,
+            Resume(_) => self.handle_play()?,
         }
 
         self.update_state = true;
@@ -1345,10 +1534,11 @@ impl SpircTask {
 
     fn handle_stop(&mut self) {
         self.player.stop();
+        self.play_status = SpircPlayStatus::Stopped;
+        self.update_state = true;
         self.connect_state.update_position(0, self.now_ms());
-        self.connect_state.clear_next_tracks();
 
-        if let Err(why) = self.connect_state.reset_playback_to_position(None) {
+        if let Err(why) = self.connect_state.rewind() {
             warn!("failed filling up next_track during stopping: {why}")
         }
     }
@@ -1368,20 +1558,17 @@ impl SpircTask {
             .emit_volume_changed_event(self.connect_state.device_info().volume as u16);
 
         self.player
-            .emit_auto_play_changed_event(self.session.autoplay());
+            .emit_auto_play_changed_event(self.wants_autoplay());
 
         self.player
             .emit_filter_explicit_content_changed_event(self.session.filter_explicit_content());
 
-        self.player
-            .emit_shuffle_changed_event(self.connect_state.shuffling_context());
-
-        self.player.emit_repeat_changed_event(
-            self.connect_state.repeat_context(),
-            self.connect_state.repeat_track(),
-        );
+        // tells the options as soon as they are set
+        self.told_options = None;
     }
 
+    /// Loads something else. When that fails, everything stays as it was: what plays goes on,
+    /// and so do its list, its options and the queue.
     async fn handle_load(
         &mut self,
         cmd: LoadRequest,
@@ -1389,7 +1576,29 @@ impl SpircTask {
         wanted: Option<WantedTrack>,
     ) -> Result<(), Error> {
         // a transfer that is still being set up must not change what we load now
-        self.transfer_state = None;
+        let before = (
+            self.connect_state.clone(),
+            self.context_resolver.clone(),
+            self.transfer_state.take(),
+        );
+        let loaded = self.replace_context(cmd, page, wanted).await;
+        if loaded.is_err() {
+            (
+                self.connect_state,
+                self.context_resolver,
+                self.transfer_state,
+            ) = before;
+        }
+        loaded
+    }
+
+    async fn replace_context(
+        &mut self,
+        cmd: LoadRequest,
+        page: Option<ContextPage>,
+        wanted: Option<WantedTrack>,
+    ) -> Result<(), Error> {
+        let deadline = Instant::now() + LOAD_TIMEOUT;
 
         self.connect_state
             .reset_context(if let PlayContext::Uri(ref uri) = cmd.context {
@@ -1403,10 +1612,11 @@ impl SpircTask {
         let autoplay = matches!(cmd.context_options, Some(LoadContextOptions::Autoplay));
         let reused = match cmd.context {
             PlayContext::Uri(uri) => {
-                self.load_context_from_uri(uri, page.as_ref(), autoplay)
+                self.load_context_from_uri(uri, page.as_ref(), autoplay, deadline)
                     .await?
             }
             PlayContext::Tracks(tracks) => {
+                self.context_resolver.clear();
                 self.load_context_from_tracks(tracks)?;
                 false
             }
@@ -1422,7 +1632,7 @@ impl SpircTask {
 
         let index = match wanted.or_else(|| cmd_options.playing_track.map(Into::into)) {
             None => None,
-            Some(wanted) => Some(self.locate_track(&wanted, reused).await?),
+            Some(wanted) => Some(self.locate_track(&wanted, reused, deadline).await?),
         };
 
         // load here, so that we clear the queue only after we definitely retrieved a new context
@@ -1448,17 +1658,27 @@ impl SpircTask {
                 self.connect_state.set_current_track_random()?;
             }
 
-            if self.context_resolver.next_is_default() {
-                self.connect_state.update_queue_revision()
-            } else {
-                self.connect_state.shuffle_new()?;
-                self.add_autoplay_resolving_when_required();
-            }
+            // when more pages come, the last one shuffles again
+            self.connect_state.shuffle_new()?;
         } else {
             self.connect_state
                 .set_current_track(index.unwrap_or_default())?;
             self.connect_state.reset_playback_to_position(index)?;
-            self.add_autoplay_resolving_when_required();
+        }
+
+        if !cmd_options.similar.is_empty() {
+            self.connect_state.play_similar(cmd_options.similar)?;
+        } else if let Some(ref uri) = cmd_options.queued_track {
+            self.connect_state.play_queued(uri)?;
+        }
+        for uri in &cmd_options.queue {
+            let track = self.connect_state.queued_track(uri)?;
+            self.connect_state.add_to_queue(track, true);
+        }
+        self.add_autoplay_resolving_when_required();
+
+        if !self.connect_state.is_active() {
+            self.handle_activate();
         }
 
         if self.connect_state.current_track(MessageField::is_some) {
@@ -1476,11 +1696,8 @@ impl SpircTask {
         context_uri: String,
         page: Option<&ContextPage>,
         autoplay: bool,
+        deadline: Instant,
     ) -> Result<bool, Error> {
-        if !self.connect_state.is_active() {
-            self.handle_activate();
-        }
-
         let update_context = if autoplay {
             ContextType::Autoplay
         } else {
@@ -1515,8 +1732,12 @@ impl SpircTask {
                 update_context,
                 ContextAction::Replace,
             ));
-            let context = self.context_resolver.get_next_context(Vec::new).await;
-            self.handle_next_context(context);
+            let next = self.context_resolver.get_next_context(Vec::new);
+            let context = timeout_at(deadline, next)
+                .await
+                .map_err(|_| Error::deadline_exceeded("the list didn't come in time"))??;
+            self.handle_next_context(Ok(context));
+            self.connect_state.get_context(update_context)?;
         }
 
         Ok(reuse)
@@ -1526,9 +1747,12 @@ impl SpircTask {
     ///
     /// The context is loaded page by page, so the track might not be there yet. When it
     /// can't be found in time, but we know what it is, it is added to the context.
-    async fn locate_track(&mut self, wanted: &WantedTrack, reused: bool) -> Result<usize, Error> {
-        let deadline = Instant::now() + FIND_TRACK_TIMEOUT;
-
+    async fn locate_track(
+        &mut self,
+        wanted: &WantedTrack,
+        reused: bool,
+        deadline: Instant,
+    ) -> Result<usize, Error> {
         let mut index = self.find_in_pages(wanted, deadline).await;
         if index.is_none() && reused {
             // the list might have changed since we loaded it
@@ -1596,8 +1820,12 @@ impl SpircTask {
         Ok(())
     }
 
-    fn handle_play(&mut self) {
+    fn handle_play(&mut self) -> Result<(), Error> {
         match self.play_status {
+            // the list was over, or the player stopped for another reason
+            SpircPlayStatus::Stopped if self.connect_state.current_track(|t| t.is_some()) => {
+                self.load_track(true, 0)?
+            }
             SpircPlayStatus::Paused {
                 position_ms,
                 preloading_of_next_track_triggered,
@@ -1606,7 +1834,7 @@ impl SpircTask {
                 self.connect_state
                     .update_position(position_ms, self.now_ms());
                 self.play_status = SpircPlayStatus::Playing {
-                    nominal_start_time: self.now_ms() - position_ms as i64,
+                    nominal_start_time: self.nominal_start_time(position_ms),
                     preloading_of_next_track_triggered,
                 };
             }
@@ -1614,35 +1842,34 @@ impl SpircTask {
                 self.player.play();
                 self.play_status = SpircPlayStatus::LoadingPlay { position_ms };
             }
-            _ => return,
+            _ => return Ok(()),
         }
 
         // Synchronize the volume from the mixer. This is useful on
         // systems that can switch sources from and back to librespot.
         let current_volume = self.mixer.volume();
         self.set_volume(current_volume);
+        Ok(())
     }
 
-    fn handle_play_pause(&mut self) {
+    fn handle_play_pause(&mut self) -> Result<(), Error> {
         match self.play_status {
-            SpircPlayStatus::Paused { .. } | SpircPlayStatus::LoadingPause { .. } => {
-                self.handle_play()
-            }
             SpircPlayStatus::Playing { .. } | SpircPlayStatus::LoadingPlay { .. } => {
-                self.handle_pause()
+                self.handle_pause();
+                Ok(())
             }
-            _ => (),
+            _ => self.handle_play(),
         }
     }
 
     fn handle_pause(&mut self) {
         match self.play_status {
             SpircPlayStatus::Playing {
-                nominal_start_time,
                 preloading_of_next_track_triggered,
+                ..
             } => {
                 self.player.pause();
-                let position_ms = (self.now_ms() - nominal_start_time) as u32;
+                let position_ms = self.position();
                 self.connect_state
                     .update_position(position_ms, self.now_ms());
                 self.play_status = SpircPlayStatus::Paused {
@@ -1668,7 +1895,7 @@ impl SpircTask {
         self.connect_state
             .update_position(position_ms, self.now_ms());
         self.player.seek(position_ms);
-        let now = self.now_ms();
+        let new_nominal_start_time = self.nominal_start_time(position_ms);
         match self.play_status {
             SpircPlayStatus::Stopped => (),
             SpircPlayStatus::LoadingPause {
@@ -1684,25 +1911,40 @@ impl SpircTask {
             SpircPlayStatus::Playing {
                 ref mut nominal_start_time,
                 ..
-            } => *nominal_start_time = now - position_ms as i64,
+            } => *nominal_start_time = new_nominal_start_time,
         };
     }
 
     fn handle_shuffle(&mut self, shuffle: bool) -> Result<(), Error> {
-        self.player.emit_shuffle_changed_event(shuffle);
-        self.connect_state.handle_shuffle(shuffle)
+        self.connect_state.handle_shuffle(shuffle)?;
+        self.add_autoplay_resolving_when_required();
+        Ok(())
     }
 
     fn handle_repeat_context(&mut self, repeat: bool) -> Result<(), Error> {
-        self.player
-            .emit_repeat_changed_event(repeat, self.connect_state.repeat_track());
-        self.connect_state.handle_set_repeat_context(repeat)
+        self.connect_state.handle_set_repeat_context(repeat)?;
+        self.add_autoplay_resolving_when_required();
+        Ok(())
     }
 
-    fn handle_repeat_track(&mut self, repeat: bool) {
-        self.player
-            .emit_repeat_changed_event(self.connect_state.repeat_context(), repeat);
-        self.connect_state.set_repeat_track(repeat);
+    fn handle_episode_speed(&mut self, percent: u16) {
+        // counted by the old speed until now, and by the new one from here
+        let position_ms = self.position();
+        self.connect_state.episode_speed = percent;
+        let new_nominal_start_time = self.nominal_start_time(position_ms);
+        if let SpircPlayStatus::Playing {
+            ref mut nominal_start_time,
+            ..
+        } = self.play_status
+        {
+            *nominal_start_time = new_nominal_start_time;
+            self.connect_state
+                .update_position(position_ms, self.now_ms());
+        }
+    }
+
+    fn wants_autoplay(&self) -> bool {
+        self.autoplay.unwrap_or_else(|| self.session.autoplay())
     }
 
     fn handle_preload_next_track(&mut self) {
@@ -1738,7 +1980,8 @@ impl SpircTask {
         let require_load_new = !self
             .connect_state
             .has_next_tracks(Some(CONTEXT_FETCH_THRESHOLD))
-            && self.session.autoplay()
+            && self.wants_autoplay()
+            && !self.connect_state.more_pages
             && !self.connect_state.context_uri().is_empty();
 
         if !require_load_new {
@@ -1768,39 +2011,26 @@ impl SpircTask {
         self.context_resolver.add(resolve);
     }
 
-    fn handle_next(&mut self, track_uri: Option<String>) -> Result<(), Error> {
-        let continue_playing = self.connect_state.is_playing();
-
-        let current_uri = self.connect_state.current_track(|t| &t.uri);
+    /// Goes to a track that was picked. Picking one ends the repeating of the current one.
+    fn handle_skip_to(&mut self, uri: &str, uid: Option<&str>, play: bool) -> Result<(), Error> {
+        let is_current = self
+            .connect_state
+            .current_track(|t| t.uri == uri && uid.is_none_or(|uid| t.uid == uid));
 
         // stepping towards a track that isn't one of the next ones would never arrive
-        if let Some(ref uri) = track_uri {
-            if current_uri != uri && !self.connect_state.is_next_track(uri) {
-                self.connect_state.jump_to_track(uri)?;
-                self.add_autoplay_resolving_when_required();
-                return self.load_track(continue_playing, 0);
-            }
+        if !is_current && !self.connect_state.skip_to(uri, uid)? {
+            self.connect_state.jump_to_track(uri)?;
         }
 
-        let mut has_next_track =
-            matches!(track_uri, Some(ref track_uri) if current_uri == track_uri);
+        self.connect_state.set_repeat_track(false);
+        self.add_autoplay_resolving_when_required();
+        self.load_track(play, 0)
+    }
 
-        if !has_next_track {
-            has_next_track = loop {
-                let index = self.connect_state.next_track()?;
-
-                let current_uri = self.connect_state.current_track(|t| &t.uri);
-                if matches!(track_uri, Some(ref track_uri) if current_uri != track_uri) {
-                    continue;
-                } else {
-                    break index.is_some();
-                }
-            };
-        };
-
-        if has_next_track {
+    fn handle_next(&mut self, play: bool) -> Result<(), Error> {
+        if self.connect_state.next_track()?.is_some() {
             self.add_autoplay_resolving_when_required();
-            self.load_track(continue_playing, 0)
+            self.load_track(play, 0)
         } else {
             info!("Not playing next track because there are no more tracks left in queue.");
             self.handle_stop();
@@ -1812,21 +2042,13 @@ impl SpircTask {
         // Previous behaves differently based on the position
         // Under 3s it goes to the previous song (starts playing)
         // Over 3s it seeks to zero (retains previous play status)
-        if self.position() < 3000 {
-            let repeat_context = self.connect_state.repeat_context();
-            match self.connect_state.prev_track()? {
-                None if repeat_context => self.connect_state.reset_playback_to_position(None)?,
-                None => {
-                    self.connect_state.reset_playback_to_position(None)?;
-                    self.handle_stop()
-                }
-                Some(_) => self.load_track(self.connect_state.is_playing(), 0)?,
-            }
+        // The first song has none before it, so it starts anew too
+        if self.position() < 3000 && self.connect_state.prev_track()?.is_some() {
+            self.load_track(self.connect_state.is_playing(), 0)
         } else {
             self.handle_seek(0);
+            Ok(())
         }
-
-        Ok(())
     }
 
     fn handle_volume_up(&mut self) {
@@ -1922,7 +2144,13 @@ impl SpircTask {
         // currently don't need to handle this event, might still be useful for later "jam" support
     }
 
-    fn position(&mut self) -> u32 {
+    /// When the current track would have started to be at this position now
+    fn nominal_start_time(&self, position_ms: u32) -> i64 {
+        let speed = i64::from(self.connect_state.speed_pct());
+        self.now_ms() - i64::from(position_ms) * 100 / speed
+    }
+
+    fn position(&self) -> u32 {
         match self.play_status {
             SpircPlayStatus::Stopped => 0,
             SpircPlayStatus::LoadingPlay { position_ms }
@@ -1930,7 +2158,10 @@ impl SpircTask {
             | SpircPlayStatus::Paused { position_ms, .. } => position_ms,
             SpircPlayStatus::Playing {
                 nominal_start_time, ..
-            } => (self.now_ms() - nominal_start_time) as u32,
+            } => {
+                let speed = i64::from(self.connect_state.speed_pct());
+                ((self.now_ms() - nominal_start_time) * speed / 100).max(0) as u32
+            }
         }
     }
 
@@ -2001,3 +2232,6 @@ impl Drop for SpircTask {
         debug!("drop Spirc[{}]", self.spirc_id);
     }
 }
+
+#[cfg(test)]
+mod tests;

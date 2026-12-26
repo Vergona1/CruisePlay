@@ -1,11 +1,12 @@
 use crate::{
     core::{Error, SpotifyUri},
-    protocol::{context_track::ContextTrack, player::ProvidedTrack},
+    protocol::{context::Context, context_track::ContextTrack, player::ProvidedTrack},
     state::{
         ConnectState, SPOTIFY_MAX_NEXT_TRACKS_SIZE, SPOTIFY_MAX_PREV_TRACKS_SIZE, StateError,
         context::ContextType,
         metadata::Metadata,
         provider::{IsProvider, Provider},
+        {NextTrack, TrackOrigin},
     },
 };
 use protobuf::MessageField;
@@ -96,13 +97,6 @@ impl<'ct> ConnectState {
         self.update_current_index(|i| i.track = index as u32);
 
         Ok(())
-    }
-
-    /// Whether stepping through the next tracks gets to the given one
-    pub fn is_next_track(&self, uri: &str) -> bool {
-        self.next_tracks()
-            .iter()
-            .any(|t| t.uri == uri && !t.is_unavailable())
     }
 
     /// Makes a track that isn't one of the next tracks the current one
@@ -196,41 +190,27 @@ impl<'ct> ConnectState {
     /// Move to the prev track
     ///
     /// Updates the current track to the prev track. Adds the old track
-    /// to next tracks (when from the context) and fills up the prev tracks from the
-    /// current context
+    /// to next tracks (when from the context). Without an earlier track nothing changes.
     pub fn prev_track(&mut self) -> Result<Option<&MessageField<ProvidedTrack>>, Error> {
+        let is_delimiter = |t: &ProvidedTrack| t.uid.starts_with(IDENTIFIER_DELIMITER);
+        if self.prev_tracks().iter().all(is_delimiter) {
+            return Ok(None);
+        }
+
         let old_track = self.player_mut().track.take();
 
         if let Some(old_track) = old_track {
             if old_track.is_context() || old_track.is_autoplay() {
-                // todo: O(n)
-                self.next_tracks_mut().insert(0, old_track);
+                self.put_in_front(old_track);
             }
         }
 
-        // handle possible delimiter
-        if matches!(self.prev_tracks().last(), Some(prev) if prev.uid.starts_with(IDENTIFIER_DELIMITER))
-        {
-            let delimiter = self
-                .prev_tracks_mut()
-                .pop()
-                .expect("item that was prechecked");
-
-            let next_tracks = self.next_tracks_mut();
-            if next_tracks.len() >= SPOTIFY_MAX_NEXT_TRACKS_SIZE {
-                let _ = next_tracks.pop();
+        let new_track = loop {
+            match self.prev_tracks_mut().pop() {
+                Some(delimiter) if is_delimiter(&delimiter) => self.put_in_front(delimiter),
+                Some(track) => break track,
+                None => return Ok(None),
             }
-            // todo: O(n)
-            next_tracks.insert(0, delimiter)
-        }
-
-        while self.next_tracks().len() > SPOTIFY_MAX_NEXT_TRACKS_SIZE {
-            let _ = self.next_tracks_mut().pop();
-        }
-
-        let new_track = match self.prev_tracks_mut().pop() {
-            None => return Ok(None),
-            Some(t) => t,
         };
 
         if matches!(self.active_context, ContextType::Autoplay if new_track.is_context()) {
@@ -239,17 +219,32 @@ impl<'ct> ConnectState {
         }
 
         self.fill_up_next_tracks()?;
-        self.set_track(new_track);
 
-        if self.player().index.track == 0 {
-            warn!("prev: trying to skip into negative, index update skipped")
-        } else {
-            self.update_current_index(|i| i.track -= 1)
+        match new_track.get_context_index() {
+            Some(index) => self.update_current_index(|i| i.track = index as u32),
+            None => self.player_mut().index.clear(),
         }
+        self.set_track(new_track);
 
         self.update_restrictions();
 
         Ok(Some(self.current_track(|t| t)))
+    }
+
+    /// Makes `track` the next one. What no longer has a place at the end is kept aside
+    fn put_in_front(&mut self, track: ProvidedTrack) {
+        self.next_tracks_mut().insert(0, track);
+        self.keep_overflow();
+    }
+
+    /// Nothing gets lost when there are too many next tracks: the last ones wait for
+    /// [ConnectState::fill_up_next_tracks]
+    fn keep_overflow(&mut self) {
+        while self.next_tracks().len() > SPOTIFY_MAX_NEXT_TRACKS_SIZE {
+            if let Some(last) = self.next_tracks_mut().pop() {
+                self.overflow.push_front(last);
+            }
+        }
     }
 
     pub fn current_track<F: Fn(&'ct MessageField<ProvidedTrack>) -> R, R>(
@@ -260,6 +255,9 @@ impl<'ct> ConnectState {
     }
 
     pub fn set_track(&mut self, track: ProvidedTrack) {
+        if track.is_context() && track.get_context_index().is_some() {
+            self.last_of_list = Some(track.clone());
+        }
         self.player_mut().track = MessageField::some(track)
     }
 
@@ -299,72 +297,59 @@ impl<'ct> ConnectState {
 
     pub fn clear_next_tracks(&mut self) {
         // respect queued track and don't throw them out of our next played tracks
-        let first_non_queued_track = self
-            .next_tracks()
-            .iter()
-            .enumerate()
-            .find(|(_, track)| !track.is_queue());
-
-        if let Some((non_queued_track, _)) = first_non_queued_track {
-            while self.next_tracks().len() > non_queued_track
-                && self.next_tracks_mut().pop().is_some()
-            {}
+        let queued = self.next_tracks().iter().take_while(|t| t.is_queue());
+        let queued = queued.count();
+        if queued < self.next_tracks().len() {
+            self.overflow.clear();
+        } else {
+            self.overflow.retain(|t| t.is_queue());
         }
+        self.next_tracks_mut().truncate(queued);
     }
 
+    /// Fills up the next tracks. The index of the context counts the tracks that are in
+    /// there already, its page the rounds of a repeated context
     pub fn fill_up_next_tracks(&mut self) -> Result<(), Error> {
-        let ctx = self.get_context(self.fill_up_context)?;
-        let mut new_index = ctx.index.track as usize;
-        let mut iteration = ctx.index.page;
+        self.get_context(self.fill_up_context)?;
 
         while self.next_tracks().len() < SPOTIFY_MAX_NEXT_TRACKS_SIZE {
-            let ctx = self.get_context(self.fill_up_context)?;
-            let track = match ctx.tracks.get(new_index) {
-                None if self.repeat_context() => {
-                    let delimiter = Self::new_delimiter(iteration.into());
-                    iteration += 1;
-                    new_index = 0;
-                    delimiter
-                }
-                None if !matches!(self.fill_up_context, ContextType::Autoplay)
-                    && self.autoplay_context.is_some()
-                    && !self.repeat_context() =>
-                {
-                    self.update_context_index(self.fill_up_context, new_index)?;
+            if let Some(track) = self.overflow.pop_front() {
+                self.next_tracks_mut().push(track);
+                continue;
+            }
 
+            let is_list = self.fill_up_context == ContextType::Default;
+            let ctx = self.get_context(self.fill_up_context)?;
+            let (index, round) = (ctx.index.track as usize, ctx.index.page);
+
+            let track = match ctx.tracks.get(index).cloned() {
+                Some(track) => {
+                    self.update_context_index(self.fill_up_context, index + 1)?;
+                    if track.is_unavailable()
+                        || (is_list && self.is_skip_track(&track, Some(round)))
+                    {
+                        debug!(
+                            "skipped track {} during fillup as it's unavailable or should be skipped",
+                            track.uri
+                        );
+                        continue;
+                    }
+                    track
+                }
+                // the rest of the list comes first
+                None if is_list && self.more_pages => break,
+                None if is_list && self.repeat_context() => {
+                    self.start_round()?;
+                    Self::new_delimiter(round.into())
+                }
+                None if is_list && self.autoplay_context.is_some() => {
                     // transition to autoplay as fill up context
                     self.fill_up_context = ContextType::Autoplay;
-                    new_index = self.get_context(ContextType::Autoplay)?.index.track as usize;
 
                     // add delimiter to only display the current context
-                    Self::new_delimiter(iteration.into())
-                }
-                None if self.autoplay_context.is_some() => {
-                    match self
-                        .get_context(ContextType::Autoplay)?
-                        .tracks
-                        .get(new_index)
-                    {
-                        None => break,
-                        Some(ct) => {
-                            new_index += 1;
-                            ct.clone()
-                        }
-                    }
+                    Self::new_delimiter(round.into())
                 }
                 None => break,
-                Some(ct) if ct.is_unavailable() || self.is_skip_track(ct, Some(iteration)) => {
-                    debug!(
-                        "skipped track {} during fillup as it's unavailable or should be skipped",
-                        ct.uri
-                    );
-                    new_index += 1;
-                    continue;
-                }
-                Some(ct) => {
-                    new_index += 1;
-                    ct.clone()
-                }
             };
 
             self.next_tracks_mut().push(track);
@@ -375,11 +360,223 @@ impl<'ct> ConnectState {
             self.next_tracks().len()
         );
 
-        self.update_context_index(self.fill_up_context, new_index)?;
-
         // the web-player needs a revision update, otherwise the queue isn't updated in the ui
         self.update_queue_revision();
 
+        Ok(())
+    }
+
+    /// The list starts again, in a new order when it is shuffled
+    fn start_round(&mut self) -> Result<(), Error> {
+        let shuffling = self.shuffling_context();
+        let ctx = self.get_context_mut(ContextType::Default)?;
+
+        ctx.index.track = 0;
+        ctx.index.page += 1;
+
+        if shuffling && ctx.tracks.len() > 1 {
+            let last = ctx.tracks.last().map(|t| t.uri.clone());
+            // not the same track twice in a row
+            for _ in 0..8 {
+                let seed = rand::rng().random_range(100_000_000_000..1_000_000_000_000);
+                ctx.tracks.shuffle_with_seed(seed, |_| false);
+                ctx.set_shuffle_seed(seed);
+                if ctx.tracks.first().map(|t| &t.uri) != last.as_ref() {
+                    break;
+                }
+            }
+            ctx.remove_initial_track();
+        }
+
+        Ok(())
+    }
+
+    /// Throws out what comes after this round of the list: its next rounds, or similar tracks
+    pub(super) fn end_with_list(&mut self) -> Result<(), Error> {
+        let is_after =
+            |t: &ProvidedTrack| t.uid.starts_with(IDENTIFIER_DELIMITER) || t.is_autoplay();
+
+        if let Some(end) = self.next_tracks().iter().position(is_after) {
+            self.next_tracks_mut().truncate(end);
+            self.overflow.clear();
+        } else if let Some(end) = self.overflow.iter().position(is_after) {
+            self.overflow.truncate(end);
+        } else {
+            return Ok(());
+        }
+
+        // all of this round was in there
+        let len = self.get_context(ContextType::Default)?.tracks.len();
+        self.update_context_index(ContextType::Default, len)?;
+        if let Ok(autoplay) = self.get_context_mut(ContextType::Autoplay) {
+            autoplay.index.track = 0;
+        }
+        self.fill_up_context = ContextType::Default;
+
+        Ok(())
+    }
+
+    /// Takes similar tracks out of the next ones and forgets them. The one that plays stays.
+    pub fn drop_similar(&mut self) -> Result<(), Error> {
+        if self.current_track(|t| t.is_autoplay()) {
+            self.clear_next_tracks();
+            let len = self.get_context(ContextType::Autoplay)?.tracks.len();
+            self.update_context_index(ContextType::Autoplay, len)?;
+        } else if !self.repeat_context() {
+            self.end_with_list()?;
+            self.autoplay_context = None;
+        }
+        self.update_queue_revision();
+        Ok(())
+    }
+
+    /// Plays `uri` like a track of the queue. The list goes on after the current track
+    pub fn play_queued(&mut self, uri: &str) -> Result<(), Error> {
+        let track = self.queued_track(uri)?;
+        if let Some(before) = self.player_mut().track.take() {
+            self.push_prev(before);
+        }
+        self.player_mut().index.clear();
+        self.set_track(track);
+        self.update_restrictions();
+        Ok(())
+    }
+
+    /// A track by its uri, to be added to the queue
+    pub fn queued_track(&self, uri: &str) -> Result<ProvidedTrack, Error> {
+        let track = ContextTrack {
+            uri: Some(uri.to_string()),
+            ..Default::default()
+        };
+        let provider = Some(Provider::Queue);
+        let uri = self.context_uri();
+        let mut track = self.context_to_provided_track(&track, Some(uri), None, None, provider)?;
+        track.set_from_queue(true);
+        Ok(track)
+    }
+
+    /// The list is over, and the first one of these similar tracks plays
+    pub fn play_similar(&mut self, uris: Vec<String>) -> Result<(), Error> {
+        let context = Context {
+            uri: Some(self.context_uri().clone()),
+            pages: vec![uris.into()],
+            ..Default::default()
+        };
+        self.update_context(context, ContextType::Autoplay)?;
+        let ctx = self.get_context(ContextType::Autoplay)?;
+        let first = ctx.tracks.first().cloned();
+        let first = first.ok_or(StateError::ContextHasNoTracks)?;
+
+        let len = self.get_context(ContextType::Default)?.tracks.len();
+        self.update_context_index(ContextType::Default, len)?;
+        self.update_context_index(ContextType::Autoplay, 1)?;
+        if let Some(before) = self.player_mut().track.take() {
+            self.push_prev(before);
+        }
+        self.clear_next_tracks();
+        self.set_active_context(ContextType::Autoplay);
+        self.fill_up_context = ContextType::Autoplay;
+        self.player_mut().index.clear();
+        self.set_track(first);
+        self.fill_up_next_tracks()?;
+        self.update_restrictions();
+        Ok(())
+    }
+
+    fn position_of_next(&self, uri: Option<&str>, uid: Option<&str>) -> Option<usize> {
+        let fits = |uri: Option<&str>, uid: Option<&str>| {
+            self.next_tracks().iter().position(|t| {
+                !t.is_hidden()
+                    && !t.is_unavailable()
+                    && uri.is_none_or(|uri| t.uri == uri)
+                    && uid.is_none_or(|uid| t.uid == uid)
+            })
+        };
+        // the uid of a queued track changes when another device sends the queue anew
+        fits(uri, uid).or_else(|| uri.and_then(|_| fits(uri, None)))
+    }
+
+    /// Goes to one of the next tracks. Queued tracks stay the next ones when it is one of
+    /// the list. `false` when it isn't one of the next tracks
+    pub fn skip_to(&mut self, uri: &str, uid: Option<&str>) -> Result<bool, Error> {
+        let Some(at) = self.position_of_next(Some(uri), uid) else {
+            return Ok(false);
+        };
+
+        let mut kept = Vec::new();
+        let wanted = self.next_tracks()[at].uid.clone();
+        if self.next_tracks()[at].is_queue() {
+            let track = self.next_tracks_mut().remove(at);
+            self.next_tracks_mut().insert(0, track);
+        } else {
+            let queued = self.next_tracks().iter().take(at);
+            let queued = queued.take_while(|t| t.is_queue()).count();
+            kept.extend(self.next_tracks_mut().drain(..queued));
+        }
+
+        while self.next_track()?.is_some() {
+            if self.current_track(|t| t.uri == uri && t.uid == wanted) {
+                break;
+            }
+        }
+
+        for track in kept.into_iter().rev() {
+            self.next_tracks_mut().insert(0, track);
+        }
+        self.keep_overflow();
+        self.update_queue_revision();
+        Ok(true)
+    }
+
+    fn position_of_queued(&self, uid: &str) -> Result<usize, StateError> {
+        self.next_tracks()
+            .iter()
+            .position(|t| t.is_queue() && t.uid == uid)
+            .ok_or(StateError::NotInQueue)
+    }
+
+    /// Takes a track out of the queue
+    pub fn remove_queued(&mut self, uid: &str) -> Result<(), Error> {
+        let at = self.position_of_queued(uid)?;
+        self.next_tracks_mut().remove(at);
+        self.after_queue_change()
+    }
+
+    /// Moves a track of the queue in front of another one, or to its end
+    pub fn move_queued(&mut self, uid: &str, before: Option<&str>) -> Result<(), Error> {
+        let from = self.position_of_queued(uid)?;
+        if let Some(before) = before {
+            self.position_of_queued(before)?;
+        }
+        if before == Some(uid) {
+            return Ok(());
+        }
+
+        let track = self.next_tracks_mut().remove(from);
+        let to = match before {
+            Some(before) => self.position_of_queued(before)?,
+            None => self
+                .next_tracks()
+                .iter()
+                .position(|t| !t.is_queue())
+                .unwrap_or(self.next_tracks().len()),
+        };
+        self.next_tracks_mut().insert(to, track);
+        self.after_queue_change()
+    }
+
+    /// Takes all tracks out of the queue
+    pub fn clear_queue(&mut self) -> Result<(), Error> {
+        self.next_tracks_mut().retain(|t| !t.is_queue());
+        self.overflow.retain(|t| !t.is_queue());
+        self.after_queue_change()
+    }
+
+    fn after_queue_change(&mut self) -> Result<(), Error> {
+        if self.get_context(self.fill_up_context).is_ok() {
+            self.fill_up_next_tracks()?;
+        }
+        self.update_queue_revision();
         Ok(())
     }
 
@@ -402,13 +599,24 @@ impl<'ct> ConnectState {
     }
 
     /// The next tracks that can be played, at most `max`
-    pub fn next_uris(&self, max: usize) -> Vec<String> {
+    pub fn next_shown(&self, max: usize) -> Vec<NextTrack> {
         self.next_tracks()
             .iter()
-            .filter(|t| t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:"))
+            .filter(|t| {
+                t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:")
+            })
             .take(max)
-            .map(|t| t.uri.clone())
+            .map(|t| NextTrack {
+                uri: t.uri.clone(),
+                uid: t.uid.clone(),
+                from: TrackOrigin::of(t),
+            })
             .collect()
+    }
+
+    /// The last track of the list that was the current one, when it is still in the list
+    pub fn last_of_list(&self) -> Option<&ProvidedTrack> {
+        self.last_of_list.as_ref()
     }
 
     pub fn recent_track_uris(&self) -> Vec<String> {
@@ -424,6 +632,7 @@ impl<'ct> ConnectState {
 
     pub fn mark_unavailable(&mut self, id: &SpotifyUri) -> Result<(), Error> {
         let uri = id.to_uri()?;
+        self.overflow.retain(|t| t.uri != uri);
 
         debug!("marking {uri} as unavailable");
 
@@ -468,9 +677,7 @@ impl<'ct> ConnectState {
             next_tracks.push(track)
         }
 
-        while next_tracks.len() > SPOTIFY_MAX_NEXT_TRACKS_SIZE {
-            next_tracks.pop();
-        }
+        self.keep_overflow();
 
         if rev_update {
             self.update_queue_revision();

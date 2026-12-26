@@ -10,7 +10,7 @@ use crate::{
 use protobuf::MessageField;
 use rand::Rng;
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub(crate) struct ShuffleState {
     pub seed: u64,
     pub initial_track: String,
@@ -50,7 +50,7 @@ impl ConnectState {
         self.set_repeat_context(false);
     }
 
-    fn validate_shuffle_allowed(&self) -> Result<(), Error> {
+    pub(super) fn validate_shuffle_allowed(&self) -> Result<(), Error> {
         if let Some(reason) = self
             .player()
             .restrictions

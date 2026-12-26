@@ -9,7 +9,7 @@ use crate::{
     },
     shuffle_vec::ShuffleVec,
     state::{
-        ConnectState, SPOTIFY_MAX_NEXT_TRACKS_SIZE, StateError,
+        ConnectState, SPOTIFY_MAX_PREV_TRACKS_SIZE, StateError,
         metadata::Metadata,
         provider::{IsProvider, Provider},
     },
@@ -21,7 +21,7 @@ use uuid::Uuid;
 const LOCAL_FILES_IDENTIFIER: &str = "spotify:local-files";
 const SEARCH_IDENTIFIER: &str = "spotify:search";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StateContext {
     pub tracks: ShuffleVec<ProvidedTrack>,
     pub metadata: HashMap<String, String>,
@@ -116,6 +116,8 @@ impl ConnectState {
             ResetContext::Completely => {
                 self.context = None;
                 self.autoplay_context = None;
+                self.last_of_list = None;
+                self.more_pages = false;
 
                 let player = self.player_mut();
                 player.context_uri.clear();
@@ -234,14 +236,9 @@ impl ConnectState {
                 if !self.context_uri().starts_with(SEARCH_IDENTIFIER)
                     && matches!(context.uri, Some(ref uri) if uri == self.context_uri())
                 {
-                    if let Some(new_index) = self.find_last_index_in_new_context(&new_context) {
-                        new_context.index.track = match new_index {
-                            Ok(i) => i,
-                            Err(i) => {
-                                self.player_mut().index = MessageField::none();
-                                i
-                            }
-                        };
+                    if self.context.is_some() {
+                        let place = self.place_in_list(&new_context);
+                        new_context.index.track = place.map_or(0, |i| i as u32 + 1);
 
                         // enforce reloading the context
                         if let Ok(autoplay_ctx) = self.get_context_mut(ContextType::Autoplay) {
@@ -297,50 +294,42 @@ impl ConnectState {
         Ok(Some(next_contexts))
     }
 
-    fn find_first_prev_track_index(&self, ctx: &StateContext) -> Option<usize> {
-        let prev_tracks = self.prev_tracks();
-        for i in (0..prev_tracks.len()).rev() {
-            let prev_track = prev_tracks.get(i)?;
-            if let Ok(idx) = Self::find_index_in_context(ctx, |t| prev_track.uri == t.uri) {
-                return Some(idx);
-            }
-        }
-        None
+    /// Where the last track of the list that was the current one is in `ctx`
+    fn place_in_list(&self, ctx: &StateContext) -> Option<usize> {
+        let last = self.last_of_list()?;
+        last.get_context_index()
+            .filter(|i| ctx.tracks.get(*i).is_some_and(|t| t.uri == last.uri))
+            .or_else(|| ctx.tracks.iter().position(|t| t.uid == last.uid))
+            .or_else(|| ctx.tracks.iter().position(|t| t.uri == last.uri))
     }
 
-    fn find_last_index_in_new_context(
-        &self,
-        new_context: &StateContext,
-    ) -> Option<Result<u32, u32>> {
-        let ctx = self.context.as_ref()?;
+    /// Sets up what comes before and after the current track by its place in the list. A
+    /// track that isn't in the list stays, and the list goes on where it was left
+    pub fn go_on_in_list(&mut self) -> Result<(), Error> {
+        let ctx = self.get_context(ContextType::Default)?;
+        let place = self.place_in_list(ctx);
 
-        let is_queued_item = self.current_track(|t| t.is_queue() || t.is_from_queue());
-
-        let new_index = if ctx.index.track as usize >= SPOTIFY_MAX_NEXT_TRACKS_SIZE {
-            Some(ctx.index.track as usize - SPOTIFY_MAX_NEXT_TRACKS_SIZE)
-        } else if is_queued_item {
-            self.find_first_prev_track_index(new_context)
-        } else {
-            Self::find_index_in_context(new_context, |current| {
-                self.current_track(|t| t.uri == current.uri)
-            })
-            .ok()
+        let in_list = self.current_track(|t| {
+            let last = self.last_of_list();
+            t.is_context() && last.is_some_and(|last| last.uri == t.uri)
+        });
+        if place.is_some() && in_list && self.active_context == ContextType::Default {
+            return self.reset_playback_to_position(place);
         }
-        .map(|i| i as u32 + 1);
 
-        Some(new_index.ok_or_else(|| {
-            info!(
-                "couldn't distinguish index from current or previous tracks in the updated context"
-            );
-            let fallback_index = self
-                .player()
-                .index
-                .as_ref()
-                .map(|i| i.track)
-                .unwrap_or_default();
-            info!("falling back to index {fallback_index}");
-            fallback_index
-        }))
+        let next = place.map_or(0, |i| i + 1);
+        let before = next.saturating_sub(SPOTIFY_MAX_PREV_TRACKS_SIZE)..next;
+        let before = ctx.tracks[before].to_vec();
+
+        self.update_context_index(ContextType::Default, next)?;
+        if self.active_context == ContextType::Default {
+            self.fill_up_context = ContextType::Default;
+            self.set_prev_tracks(before);
+            self.clear_next_tracks();
+        }
+        self.fill_up_next_tracks()?;
+        self.update_restrictions();
+        Ok(())
     }
 
     fn state_context_from_page(

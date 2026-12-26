@@ -975,7 +975,12 @@ impl ConnectDevice {
             let mut coast = lock(&self.coast);
             if coast.is_none() {
                 let active = view.filter(|view| view.active);
-                *coast = back.or(active.map(|view| Coast::new(view.context_uri, view.next)));
+                *coast = back.or(active.map(|view| {
+                    Coast::new(
+                        view.context_uri,
+                        view.next.into_iter().map(|t| t.uri).collect(),
+                    )
+                }));
             }
             let coasts = coast.is_some();
             let dry = coast.as_ref().is_some_and(|coast| coast.dry);
@@ -1064,10 +1069,12 @@ impl ConnectDevice {
         let stock = self.stock();
         let mut next = view.next;
         next.truncate(AHEAD);
-        if next.iter().all(|uri| stock.has(uri)) {
+        if next.iter().all(|t| stock.has(&t.uri)) {
             return;
         }
-        let next = next.iter().filter_map(|uri| SpotifyUri::from_uri(uri).ok());
+        let next = next
+            .iter()
+            .filter_map(|t| SpotifyUri::from_uri(&t.uri).ok());
         if let Some(player) = lock(&self.player).as_ref() {
             player.preload_ahead(next.collect());
         }
@@ -1324,6 +1331,7 @@ impl ConnectDevice {
                 ..Options::default()
             })),
             playing_track: track.map(PlayingTrack::Uri),
+            ..Default::default()
         };
         let uri = match lock(&self.catalog).as_ref() {
             Some(catalog) => catalog.context_uri(context),

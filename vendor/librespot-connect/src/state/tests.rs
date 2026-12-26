@@ -85,9 +85,8 @@ fn an_added_song_plays_and_the_list_goes_on() {
 #[test]
 fn a_skip_to_a_song_behind_the_next_ones_jumps_there() {
     let mut state = playing(0..200, 5);
-    assert!(state.is_next_track(&uri(6)));
     for n in [150, 2] {
-        assert!(!state.is_next_track(&uri(n)));
+        assert!(!state.skip_to(&uri(n), None).unwrap());
         state.jump_to_track(&uri(n)).unwrap();
         assert_eq!(current(&state), uri(n));
         assert_eq!(state.next_tracks()[0].uri, uri(n + 1));

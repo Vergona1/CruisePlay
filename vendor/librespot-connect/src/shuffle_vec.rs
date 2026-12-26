@@ -100,11 +100,9 @@ impl<T> ShuffleVec<T> {
             self.original_first_position = None;
         }
 
-        for i in 1..self.vec.len() {
-            match indices.get(self.vec.len() - i - 1) {
-                None => return,
-                Some(n) => self.vec.swap(*n, i),
-            }
+        // what was added since stands behind the shuffled part and stays there
+        for (i, n) in (1..).zip(indices.iter().rev()) {
+            self.vec.swap(*n, i)
         }
     }
 }
@@ -144,6 +142,20 @@ mod test {
             base_vec, unshuffled_vec,
             "unshuffle restores the original state"
         );
+    }
+
+    #[test]
+    fn test_unshuffle_after_growth() {
+        let (base_vec, seed) = base(0..100);
+
+        let mut grown = base_vec.clone();
+        grown.shuffle_with_seed(seed, |i| *i == 7);
+        for i in 100..150 {
+            grown.push(i);
+        }
+        grown.unshuffle();
+
+        assert_eq!(*grown, (0..150).collect::<Vec<_>>());
     }
 
     #[test]

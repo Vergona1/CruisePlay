@@ -48,6 +48,13 @@ pub struct LoadRequestOptions {
     ///
     /// If `None` is provided and `shuffle` is `true`, a random track is played, otherwise the first
     pub playing_track: Option<PlayingTrack>,
+    /// Plays this track first, like one of the queue. The list goes on after `playing_track`.
+    pub queued_track: Option<String>,
+    /// Tracks to add to the queue.
+    pub queue: Vec<String>,
+    /// The list is over: the first one of these plays, and the others follow like
+    /// the similar tracks that the service chooses.
+    pub similar: Vec<String>,
 }
 
 /// The options which decide how the playback is started

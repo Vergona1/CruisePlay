@@ -32,7 +32,7 @@ use crate::{
 use log::LevelFilter;
 use protobuf::{EnumOrUnknown, MessageField};
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{VecDeque, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -59,6 +59,8 @@ pub(super) enum StateError {
     ContextHasNoTracks,
     #[error("playback of local files is not supported")]
     UnsupportedLocalPlayback,
+    #[error("the track isn't in the queue")]
+    NotInQueue,
     #[error("track uri <{0:?}> contains invalid characters")]
     InvalidTrackUri(Option<String>),
 }
@@ -71,6 +73,7 @@ impl From<StateError> for Error {
             | NoContext(_)
             | CanNotFindTrackInContext(_, _)
             | ContextHasNoTracks
+            | NotInQueue
             | InvalidTrackUri(_) => Error::failed_precondition(err),
             CurrentlyDisallowed { .. } | UnsupportedLocalPlayback => Error::unavailable(err),
         }
@@ -111,7 +114,42 @@ impl Default for ConnectConfig {
     }
 }
 
-#[derive(Default, Debug)]
+/// Where a track came from
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackOrigin {
+    /// The list that plays
+    #[default]
+    List,
+    /// It was added to the queue
+    Queue,
+    /// The list is over, and something like it follows
+    Similar,
+}
+
+impl TrackOrigin {
+    pub(super) fn of(track: &ProvidedTrack) -> Self {
+        if track.is_queue() {
+            Self::Queue
+        } else if track.is_autoplay() {
+            Self::Similar
+        } else {
+            Self::List
+        }
+    }
+}
+
+/// A track that is up next
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NextTrack {
+    /// The track or episode
+    pub uri: String,
+    /// Tells two entries of the same track apart
+    pub uid: String,
+    /// Where it came from
+    pub from: TrackOrigin,
+}
+
+#[derive(Default, Debug, Clone)]
 pub(super) struct ConnectState {
     /// the entire state that is updated to the remote server
     request: PutStateRequest,
@@ -134,6 +172,16 @@ pub(super) struct ConnectState {
 
     /// a context to keep track of the autoplay context
     autoplay_context: Option<StateContext>,
+
+    /// what had no place at the end of the next tracks, it comes before the rest of the context
+    overflow: VecDeque<ProvidedTrack>,
+    /// the current track, or the last one that was in the list. The list goes on after it
+    last_of_list: Option<ProvidedTrack>,
+    /// further pages of the list are still on their way
+    pub more_pages: bool,
+
+    /// how fast episodes play, per cent, 0 counts as 100
+    pub episode_speed: u16,
 
     /// The volume adjustment per step when handling individual volume adjustments.
     pub volume_step_size: u16,
@@ -221,6 +269,8 @@ impl ConnectState {
     fn reset(&mut self) {
         self.set_active(false);
         self.queue_count = 0;
+        self.overflow.clear();
+        self.last_of_list = None;
 
         // preserve the session_id
         let session_id = self.player().session_id.clone();
@@ -329,7 +379,17 @@ impl ConnectState {
         self.player_mut().session_id = session_id;
     }
 
+    /// The speed of the current track, per cent. Only episodes play faster or slower
+    pub fn speed_pct(&self) -> u16 {
+        let is_episode = self.current_track(|t| t.uri.starts_with("spotify:episode:"));
+        match self.episode_speed {
+            speed if is_episode && speed != 0 => speed,
+            _ => 100,
+        }
+    }
+
     pub(crate) fn set_status(&mut self, status: &SpircPlayStatus) {
+        let speed = f64::from(self.speed_pct()) / 100.;
         let player = self.player_mut();
         player.is_paused = matches!(
             status,
@@ -341,7 +401,7 @@ impl ConnectState {
         if player.is_paused {
             player.playback_speed = 0.;
         } else {
-            player.playback_speed = 1.;
+            player.playback_speed = speed;
         }
 
         // desktop and mobile require all 'states' set to true, when we are paused,
@@ -391,7 +451,7 @@ impl ConnectState {
         let mut state = DefaultHasher::new();
         self.next_tracks()
             .iter()
-            .for_each(|t| t.uri.hash(&mut state));
+            .for_each(|t| (&t.uri, &t.uid).hash(&mut state));
         self.player_mut().queue_revision = state.finish().to_string()
     }
 
@@ -402,6 +462,11 @@ impl ConnectState {
         );
 
         let new_index = new_index.unwrap_or(0);
+        if !self.current_track(|t| t.is_context()) {
+            let ctx = self.get_context(self.active_context)?;
+            let last = ctx.tracks.get(new_index).filter(|t| t.is_context());
+            self.last_of_list = last.cloned();
+        }
         self.update_current_index(|i| i.track = new_index as u32);
         self.update_context_index(self.active_context, new_index + 1)?;
         self.fill_up_context = self.active_context;
@@ -445,7 +510,12 @@ impl ConnectState {
     pub fn update_position_in_relation(&mut self, timestamp: i64) {
         let player = self.player_mut();
 
-        let diff = timestamp - player.timestamp;
+        // it is 0 while nothing moves
+        let speed = match player.playback_speed {
+            speed if speed > 0. => speed,
+            _ => 1.,
+        };
+        let diff = ((timestamp - player.timestamp) as f64 * speed) as i64;
         player.position_as_of_timestamp += diff;
 
         if log::max_level() >= LevelFilter::Debug {
@@ -460,6 +530,13 @@ impl ConnectState {
         }
 
         player.timestamp = timestamp;
+    }
+
+    /// Goes back to the first track of the list, because it is over
+    pub fn rewind(&mut self) -> Result<(), Error> {
+        self.set_active_context(ContextType::Default);
+        self.clear_next_tracks();
+        self.reset_playback_to_position(None)
     }
 
     pub async fn became_inactive(&mut self, session: &Session) -> SpClientResult {
