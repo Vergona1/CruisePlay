@@ -5,7 +5,8 @@ The design contract for `carlink-shell`. Exact values are in [tokens.json](token
 another look; this guide wins.
 
 The layout follows CarPlay (a side bar, large app icons, one task per screen) with our own artwork.
-Apple's icons, fonts and wallpapers are not used.
+Apple's icons, fonts and wallpapers are not used. The icons of Waze, Google Maps, Spotify and YouTube are
+our own drawings in the look of those apps; their names and logos belong to their owners.
 
 ## 1. Principles
 
@@ -47,16 +48,16 @@ Apple's icons, fonts and wallpapers are not used.
 
 | Token | Day | Night | Use |
 |---|---|---|---|
-| `background` | `#E9E9EF` | `#0B0B14` | The page, and the strip beside an app (always the night one there) |
-| `surface` | `#FFFFFF` | `#2C2C36` | Rows and cards |
-| `key` | `#FFFFFF` | `#34343F` | Keys and plain buttons, always with an `edge` |
-| `surface_hi` | `#D6D6DE` | `#4A4A58` | What is chosen |
+| `background` | `#E9E9EF` | `#0B0A17` | The page, and the strip beside an app (always the night one there) |
+| `surface` | `#FFFFFF` | `#242144` | Rows and cards |
+| `key` | `#FFFFFF` | `#2B2752` | Keys and plain buttons, always with an `edge` |
+| `surface_hi` | `#D6D6DE` | `#443D86` | What is chosen |
 | `edge` | black 10 % | white 14 % | Edge of keys and glass, lines between rows |
 | `text` / `text_dim` | `#000000` / `#55555A` | `#FFFFFF` / `#BEBEC4` | Main / second line |
-| `accent` | `#2456DA` | `#82A6FF` | What can be tapped, what is chosen |
+| `accent` | `#5B45D6` | `#A39BFF` | What can be tapped, what is chosen |
 | `danger` | `#C21A12` | `#FF6B62` | Red text and signs: missed calls, faults. Not on a key or a chosen tile |
 | `danger_fill` | `#C21A12` | `#D92D23` | Red button with white words: ending |
-| `call` | `#E9E9EF` | `#323238` | The plain ground of a call |
+| `call` | `#E9E9EF` | `#0B0A17` | The ground of a call, under the curves |
 | `ok` | `#187034` | `#34C759` | Green text and signs |
 | `ANSWER` | `#187034` | `#187034` | Green button with white words: answering |
 | `warning` | `#825400` | `#F7B731` | Warnings |
@@ -66,6 +67,8 @@ Apple's icons, fonts and wallpapers are not used.
 - `text` on every plain ground: at least 7:1. All other text: at least 4.5:1. Unit tests enforce this.
 - Red only for ending, missed calls and faults. Green only for answering. Amber only for the assistant
   and warnings. No coloured text on a chosen tile: plain text and a sign.
+- The curves of the home picture are behind every page of ours: 22 % strong behind lists and small text, 50 %
+  behind a call. Cards are solid, so that nothing shows through behind their words.
 - Glass is a flat, see-through fill with a thin light edge. There is no live blur.
 - Status is never colour alone. Day and night cross over once, in 400 ms: the grounds fade, and words and
   signs change in one picture, when the new colour is the clearer one.
@@ -91,28 +94,30 @@ Apple's icons, fonts and wallpapers are not used.
 
 ## 4. App icons
 
-| App | Tile | Glyph |
+| App | Tile, top to bottom | Glyph |
 |---|---|---|
-| Destination | orange `#B8430C` | white flag |
-| Waze | `#33CCFF` | dark arrow that points the way |
-| Google Maps | white | folded map in four colours |
-| Spotify | `#1ED760` | near-black note |
-| YouTube | `#FF0033` | white television |
-| Phone | `#1F9D46` | white handset over a light disc |
-| Assistant | `#6A50E8`, edge of 1 px white 22 % | two white stars |
-| Settings | `#5B6B73` | white gear |
-| Starlink | blue `#1E4FA3` | white dish with a wave, our own, no mark of the company |
+| Destination | red `#F2404E` to `#A80F26` | white pin with a red flag |
+| Waze | light blue `#5AD6FF` to `#25B4EC` | white smiling speech bubble on two wheels |
+| Google Maps | white to `#E6E9F2` | pin in four colours |
+| Spotify | near black `#23262B` to `#0C0D10` | green disc `#1ED760` with three dark waves |
+| YouTube | white to `#E6E9F2` | red screen `#FF0033` with a white sign to play |
+| Phone | green `#27B25C` to `#0B6E34` | white handset |
+| Assistant | purple `#9478F8` to `#4632C8` | two white stars |
+| Settings | blue grey `#7F86B4` to `#434871` | white gear |
+| Starlink | black `#1B1C22` to `#000000` | white satellite above the earth, no mark of the company |
 
+- Assistant, Settings, Spotify and Starlink have an edge of 1 px, white 22 %, because they are close to the
+  colours of the home picture.
 - App colours are the same day and night.
-- Icon source, in order: a PNG the owner put in the icon folder; the icon of the app installed in
-  Waydroid; our own drawn glyph on the app's colour. Never download icons.
+- Icon source: a PNG the owner put in the icon folder, else our own drawing. Other Android apps have the icon
+  that Waydroid saved. Never download icons.
 - 170 px on the home screen, 80 px in the side bar. The form is a superellipse with exponent 5, and what
   lies on it under the finger or around it has the same form.
-- The tile is 8 % lighter at the top and 8 % darker at the bottom, with a light of 1 px along the top (white
+- The tile gets darker from top to bottom, with a light of 1 px along the top (white
   22 %) and a soft shadow. The glyph has 54 % of its width. An app with its own picture gets a plain tile
   in the colour of the picture's edge.
 - Every sign is our own drawing on a grid of 24: stroke 2, round ends, round corners. It is made once per
-  size and kept as a texture. No mark of a brand or a standard: Bluetooth is a phone with waves.
+  size and kept as a texture. No file of a brand is used, and no mark of a standard: Bluetooth is a phone with waves.
 - The contact sheets are in `crates/carlink-shell/assets/icons`. After a change draw them again with
   `cargo test -p carlink-shell --lib contact_sheets -- --ignored` and look at them.
 - An app that is not there says so when it is tapped ("Waze isn't available yet").

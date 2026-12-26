@@ -103,6 +103,8 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 
 **Reading Waze's next turn is off by default** (`nav.control.turns = false`). When switched on, a helper app inside Android reads the notifications of Waze and Google Maps, and Waze's turn panel while Waze is in front, to show the next turn in the side bar, also beside other apps, and on the home screen, while the map is not in front. This probably conflicts with Waze's terms, which forbid automated access to its content. Whoever switches it on decides that for themselves.
 
+**Names and logos.** Waze, Google Maps, YouTube, Spotify and Starlink are names and marks of their owners. The app icons here are our own drawings, made so that you find the app at a glance. This project is not connected with any of these companies.
+
 ## License
 
 Copyright (C) 2026 vergona.

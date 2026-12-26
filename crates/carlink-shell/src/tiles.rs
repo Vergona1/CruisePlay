@@ -79,11 +79,20 @@ pub fn icon_for(app: &AppId) -> IconKind {
 /// How the tile of an app looks. `own` is the colour at the edge of its own picture,
 /// which then goes on a plain tile instead of our glyph.
 pub fn look_for(app: &AppId, icon: IconKind, own: Option<Color32>) -> TileLook {
-    let (ground, ink) = theme::app_colours(app);
+    let ([ground, foot], (_, ink)) = (theme::app_tile(app), theme::app_colours(app));
     TileLook {
         ground: own.unwrap_or(ground),
+        foot: own.unwrap_or(foot),
         glyph: own.is_none().then_some((icon, ink)),
-        edge: *app == AppId::Assistant,
+        // Close to the colours of the home picture.
+        edge: matches!(
+            app,
+            AppId::Assistant
+                | AppId::Settings
+                | AppId::Spotify
+                | AppId::Starlink
+                | AppId::StarlinkAccount
+        ),
     }
 }
 
@@ -160,7 +169,7 @@ mod tests {
     #[test]
     fn an_app_with_its_own_picture_gets_a_plain_tile() {
         let ours = look_for(&AppId::Phone, IconKind::Phone, None);
-        assert_eq!(ours.ground, theme::CALL);
+        assert_eq!([ours.ground, ours.foot], theme::app_tile(&AppId::Phone));
         assert_eq!(ours.glyph, Some((IconKind::Phone, Color32::WHITE)));
         assert!(!ours.edge);
         assert!(look_for(&AppId::Assistant, IconKind::Assistant, None).edge);

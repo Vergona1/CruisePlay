@@ -61,9 +61,6 @@ pub struct Palette {
 
 const AMBER: Color32 = Color32::from_rgb(0xF7, 0xB7, 0x31);
 
-/// The phone's icon. A white sign goes on it.
-pub const CALL: Color32 = Color32::from_rgb(0x1F, 0x9D, 0x46);
-
 /// Buttons that take a call, by day and by night. White words go on it.
 pub const ANSWER: Color32 = Color32::from_rgb(0x18, 0x70, 0x34);
 
@@ -83,21 +80,37 @@ pub const PRESS_CONTRAST: f64 = 1.35;
 /// How long day turns into night, ms.
 pub const FADE_MS: u64 = 400;
 
-/// Tile and glyph colour of an app's icon, the same by day and by night.
-pub fn app_colours(app: &AppId) -> (Color32, Color32) {
+/// The colours of an app's tile at its top and at its bottom, the same by day and by
+/// night.
+pub fn app_tile(app: &AppId) -> [Color32; 2] {
     let rgb = Color32::from_rgb;
     match app {
-        AppId::Search => (rgb(0xE6, 0x59, 0x28), Color32::WHITE),
-        AppId::Waze => (rgb(0x33, 0xCC, 0xFF), rgb(0x0B, 0x2A, 0x36)),
-        AppId::GoogleMaps => (Color32::WHITE, rgb(0x42, 0x85, 0xF4)),
-        AppId::Spotify | AppId::NowPlaying => (rgb(0x1E, 0xD7, 0x60), rgb(0x08, 0x14, 0x0C)),
-        AppId::YouTube => (rgb(0xFF, 0x00, 0x33), Color32::WHITE),
-        AppId::Phone => (CALL, Color32::WHITE),
-        AppId::Starlink | AppId::StarlinkAccount => (rgb(0x2A, 0x2F, 0x6B), Color32::WHITE),
-        AppId::Assistant => (rgb(0x6A, 0x50, 0xE8), Color32::WHITE),
-        AppId::Settings => (rgb(0x54, 0x5A, 0x8C), Color32::WHITE),
-        AppId::Home | AppId::Browser | AppId::Android(_) => (rgb(0x2D, 0x55, 0x65), Color32::WHITE),
+        AppId::Search => [rgb(0xF2, 0x40, 0x4E), rgb(0xA8, 0x0F, 0x26)],
+        AppId::Waze => [rgb(0x5A, 0xD6, 0xFF), rgb(0x25, 0xB4, 0xEC)],
+        AppId::GoogleMaps | AppId::YouTube => [Color32::WHITE, rgb(0xE6, 0xE9, 0xF2)],
+        AppId::Spotify | AppId::NowPlaying => [rgb(0x23, 0x26, 0x2B), rgb(0x0C, 0x0D, 0x10)],
+        AppId::Phone => [rgb(0x27, 0xB2, 0x5C), rgb(0x0B, 0x6E, 0x34)],
+        AppId::Starlink | AppId::StarlinkAccount => [rgb(0x1B, 0x1C, 0x22), Color32::BLACK],
+        AppId::Assistant => [rgb(0x94, 0x78, 0xF8), rgb(0x46, 0x32, 0xC8)],
+        AppId::Settings => [rgb(0x7F, 0x86, 0xB4), rgb(0x43, 0x48, 0x71)],
+        AppId::Home | AppId::Browser | AppId::Android(_) => {
+            [rgb(0x3E, 0x63, 0x71), rgb(0x29, 0x4E, 0x5D)]
+        }
     }
+}
+
+/// The colour of an app's tile in its middle, and of the glyph on it.
+pub fn app_colours(app: &AppId) -> (Color32, Color32) {
+    let rgb = Color32::from_rgb;
+    let [top, foot] = app_tile(app);
+    let ink = match app {
+        AppId::Waze => rgb(0x10, 0x21, 0x2B),
+        AppId::GoogleMaps => rgb(0x1A, 0x73, 0xE8),
+        AppId::Spotify | AppId::NowPlaying => rgb(0x1E, 0xD7, 0x60),
+        AppId::YouTube => rgb(0xFF, 0x00, 0x33),
+        _ => Color32::WHITE,
+    };
+    (top.lerp_to_gamma(foot, 0.5), ink)
 }
 
 /// The least contrast of `ink` on any of `grounds`.
