@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -70,7 +71,23 @@ pub(crate) struct SessionCatalog {
 }
 
 /// The liked songs and saved albums that were read, for one session after the other.
-pub(crate) type Saved = tokio::sync::Mutex<Option<Library>>;
+#[derive(Debug, Default)]
+pub(crate) struct Saved {
+    library: tokio::sync::Mutex<Option<Library>>,
+    /// Counts the changes that Spotify did not confirm. They may have come through.
+    open: AtomicU64,
+}
+
+/// A change on its way to Spotify. Dropped without an answer, it counts as open.
+struct Sending<'a>(Option<&'a AtomicU64>);
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        if let Some(open) = self.0 {
+            open.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
 
 /// What was read of the library.
 #[derive(Debug)]
@@ -79,6 +96,8 @@ pub(crate) struct Library {
     /// When all of it, and when only the changes were asked for.
     read: Instant,
     asked: Instant,
+    /// [`Saved::open`] when Spotify was asked last.
+    open: u64,
     /// Where the next changes begin; empty when Spotify gave no mark.
     mark: String,
     /// When each was added, and its URI. The last one first.
@@ -88,6 +107,12 @@ pub(crate) struct Library {
 impl Library {
     fn uris(&self) -> Vec<String> {
         self.entries.iter().map(|(_, uri)| uri.clone()).collect()
+    }
+
+    /// It can serve without a question that was asked less than `limit` ago. After a change
+    /// without an answer it cannot: only Spotify knows whether that came through.
+    fn serves(&self, since: Instant, limit: Duration, open: u64) -> bool {
+        self.open == open && since.elapsed() < limit
     }
 
     /// Takes in changes in their order.
@@ -658,10 +683,11 @@ impl Catalog for SessionCatalog {
 
     async fn saved(&self) -> ServiceResult<Vec<String>> {
         // Held while asking, so that several at once ask only one time.
-        let mut kept = self.saved.lock().await;
+        let mut kept = self.saved.library.lock().await;
+        let open = self.saved.open.load(Ordering::SeqCst);
         let account = self.account();
         if let Some(known) = kept.as_mut().filter(|known| known.account == account) {
-            if known.asked.elapsed() < LIBRARY_FRESH {
+            if known.serves(known.asked, LIBRARY_FRESH, open) {
                 return Ok(known.uris());
             }
             if !known.mark.is_empty() {
@@ -671,18 +697,20 @@ impl Catalog for SessionCatalog {
                         if !answer.mark.is_empty() {
                             known.mark = answer.mark;
                         }
-                        known.asked = Instant::now();
+                        (known.asked, known.open) = (Instant::now(), open);
                         return Ok(known.uris());
                     }
                     // A full read would fail as well.
-                    Err(_) if known.asked.elapsed() < LIBRARY_AGE => return Ok(known.uris()),
+                    Err(_) if known.serves(known.asked, LIBRARY_AGE, open) => {
+                        return Ok(known.uris());
+                    }
                     _ => {
                         tracing::debug!("Spotify does not tell what changed in the library");
                         known.mark.clear();
                     }
                 }
             }
-            if known.read.elapsed() < LIBRARY_AGAIN {
+            if known.serves(known.read, LIBRARY_AGAIN, open) {
                 return Ok(known.uris());
             }
         }
@@ -691,7 +719,7 @@ impl Catalog for SessionCatalog {
             Ok(all) => all,
             Err(e) => {
                 let known = kept.as_ref().filter(|known| {
-                    known.account == account && known.asked.elapsed() < LIBRARY_AGE
+                    known.account == account && known.serves(known.asked, LIBRARY_AGE, open)
                 });
                 return known.map(Library::uris).ok_or(e);
             }
@@ -700,6 +728,7 @@ impl Catalog for SessionCatalog {
             account,
             read: asked,
             asked,
+            open,
             mark,
             entries,
         });
@@ -714,6 +743,7 @@ impl Catalog for SessionCatalog {
     async fn save(&self, uri: &str, on: bool) -> ServiceResult<()> {
         let session = self.session.clone();
         let asked = uri.to_string();
+        let mut sending = Sending(Some(&self.saved.open));
         self.ask(async move {
             let now = carlink_core::time::unix_ms();
             let unix_s = i32::try_from(now / 1000).unwrap_or(i32::MAX);
@@ -724,13 +754,12 @@ impl Catalog for SessionCatalog {
                 .map(drop)
         })
         .await?;
-        if let Some(library) = self.saved.lock().await.as_mut() {
-            library.change(vec![Entry {
-                at: i64::try_from(carlink_core::time::unix_ms() / 1000).unwrap_or(i64::MAX),
-                uri: uri.to_string(),
-                gone: !on,
-            }]);
+        if let Some(library) = self.saved.library.lock().await.as_mut() {
+            let at = i64::try_from(carlink_core::time::unix_ms() / 1000).unwrap_or(i64::MAX);
+            let (uri, gone) = (uri.to_string(), !on);
+            library.change(vec![Entry { at, uri, gone }]);
         }
+        sending.0 = None;
         Ok(())
     }
 
@@ -939,6 +968,7 @@ mod tests {
             account: "me".into(),
             read: Instant::now(),
             asked: Instant::now(),
+            open: 0,
             mark: "mark".into(),
             entries: vec![
                 (9, "spotify:track:c".into()),
@@ -950,6 +980,15 @@ mod tests {
         assert_eq!(library.uris(), ["spotify:track:c", b, "d"]);
         library.change(vec![line("d", 10, false)]);
         assert_eq!(library.uris(), ["d", "spotify:track:c", b]);
+        // After a change without an answer, what is kept does not count until it is asked for.
+        let open = AtomicU64::new(0);
+        let serves = || library.serves(library.asked, LIBRARY_FRESH, open.load(Ordering::SeqCst));
+        let mut first = Sending(Some(&open));
+        first.0 = None;
+        drop(first);
+        assert!(serves());
+        drop(Sending(Some(&open)));
+        assert!(!serves());
         let asked = library_since("me", SAVED, "mark").unwrap();
         assert_eq!(asked, b"\x0a\x02me\x12\x0acollection\x1a\x04mark");
 
