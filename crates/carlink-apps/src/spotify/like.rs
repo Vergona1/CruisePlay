@@ -7,6 +7,7 @@
 
 use tokio::sync::broadcast;
 
+use super::status::Ability;
 use super::*;
 use crate::spotify_likes::{Verdict, Wish};
 
@@ -229,10 +230,16 @@ impl SpotifyPlayer {
             }
         };
         if in_time(limit, read).await? {
-            self.pages.library_changed();
+            self.library_changed();
         }
         self.show_like();
         Ok(())
+    }
+
+    /// Reads the library for the signs of a page, when nothing of it is known yet.
+    pub(super) async fn learn_likes(&self, catalog: &dyn Catalog, limit: Duration) {
+        self.likes.of(&catalog.account()).await;
+        let _ = self.read_library(catalog, limit).await;
     }
 
     async fn read_record(
@@ -335,12 +342,8 @@ impl SpotifyPlayer {
     /// back when Spotify refuses.
     pub(super) async fn like(&self, liked: bool) -> ServiceResult<()> {
         let local = self.local().await;
-        let catalog = self.catalog();
-        if catalog.is_none() {
+        if self.catalog().is_none() {
             self.need_web_api().await?;
-            if local.is_some() && !self.web_usable().await {
-                return Err(ServiceError::unavailable("Spotify is not connected"));
-            }
         }
         let uri = match local {
             Some(player) => loaded(player)?.now().and_then(|now| now.uri),
@@ -356,13 +359,23 @@ impl SpotifyPlayer {
         let uri = uri
             .filter(|uri| is_song(uri))
             .ok_or_else(|| ServiceError::not_found("the current item cannot be saved"))?;
-        let wish = self.likes.wish(&uri, liked);
+        self.save(&uri, liked).await
+    }
+
+    /// Likes any song, or takes that back.
+    pub(super) async fn like_song(&self, uri: &str, liked: bool) -> ServiceResult<()> {
+        let catalog = self.catalog();
+        match &catalog {
+            Some(catalog) => self.abilities_of(&catalog.account()),
+            None => self.need_web_api().await?,
+        }
+        let wish = self.likes.wish(uri, liked);
         self.show_like();
         let done = {
             // One after the other, and only the last tap of several.
             let _turn = self.like_turn.lock().await;
-            self.change_like(&wish, &uri, liked, catalog.as_deref())
-                .await
+            let done = self.change_like(&wish, uri, liked, catalog.as_deref());
+            self.tried(Ability::Save(MusicKind::Track), done.await)
         };
         drop(wish);
         self.show_like();
@@ -421,7 +434,9 @@ impl SpotifyPlayer {
                 }
             }
             self.likes.told(song, liked);
-            self.pages.library_changed();
+        }
+        if !change.is_empty() {
+            self.library_changed();
         }
         Ok(())
     }
