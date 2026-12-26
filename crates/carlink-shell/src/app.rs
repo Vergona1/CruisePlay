@@ -25,6 +25,7 @@ use carlink_core::{
 
 use crate::args::{ExternalMode, Options, SIZE_RANGE};
 use crate::arrange;
+use crate::background;
 use crate::demo::FakeDaemon;
 use crate::inbox::{self, SharedInbox};
 use crate::ipc_client::{self, Wake};
@@ -2195,6 +2196,11 @@ impl eframe::App for ShellApp {
                 if self.state.video_gate_closed() {
                     crate::ui::media::draw_video_hidden(ui.painter(), &layout, &palette);
                 } else if self.ours_drawn() {
+                    if !matches!(self.stack.current(), Screen::Home | Screen::NowPlaying) {
+                        let quiet = background::quiet(&palette, background::PAGE);
+                        let behind = ui.painter().with_clip_rect(layout.beside_dock());
+                        self.home.behind.paint(&behind, layout.screen(), &quiet);
+                    }
                     self.draw_screen(ui, &layout, &palette, &mut actions, now);
                 }
                 self.draw_opening(ui, &layout, &mut actions, now);

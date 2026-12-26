@@ -16,6 +16,7 @@ use carlink_core::ipc::CallCommand;
 use carlink_core::{AssistantPhase, CallStatus, ShellCommand, ToastLevel};
 
 use crate::app::{ShellApp, UiAction, ringing_call};
+use crate::background;
 use crate::dictation::Target;
 use crate::format;
 use crate::icons::{self, IconKind};
@@ -57,7 +58,9 @@ impl ShellApp {
             // Nothing of the settings may show or take taps around the sheet.
             let area = l.beside_dock();
             let _ = widgets::hit(ui, area, "setup-backdrop");
-            ui.painter().rect_filled(area, 0.0, p.background);
+            let quiet = background::quiet(p, background::PAGE);
+            let behind = ui.painter().with_clip_rect(area);
+            self.home.behind.paint(&behind, screen, &quiet);
             let mark = motion::mark(ui);
             self.draw_setup(ui, l, p, a, now_ms);
             self.motion.enter(ui, mark);

@@ -42,6 +42,10 @@ pub struct HomeView {
     /// Icons on a page, as drawn last.
     per_page: usize,
     pub(super) wallpaper: Wallpaper,
+    /// The quiet picture behind the other screens.
+    pub(crate) behind: Wallpaper,
+    /// The one behind a call.
+    pub(crate) behind_call: Wallpaper,
     /// The side bar while arranging.
     pub(super) bar: BarView,
 }

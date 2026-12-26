@@ -8,6 +8,7 @@ use carlink_core::ipc::CallCommand;
 use carlink_core::{CallState, CallStatus, Contact, ContactsRead, PhoneNumber, ShellCommand};
 
 use crate::app::{ShellApp, UiAction};
+use crate::background;
 use crate::format;
 use crate::icons::IconKind;
 use crate::layout::Layout;
@@ -158,7 +159,12 @@ impl ShellApp {
         let now = self.motion.now();
 
         let ground = area(bar::WIDTH, 0.0, pen.g.width - bar::WIDTH, pen.g.height);
-        pen.fill(ground, 0.0, pen.p.call);
+        let quiet = background::quiet(&pen.p, background::CALL);
+        let behind = pen.painter.with_clip_rect(pen.g.rect(ground));
+        let screen = area(0.0, 0.0, pen.g.width, pen.g.height);
+        self.home
+            .behind_call
+            .paint(&behind, pen.g.rect(screen), &quiet);
         draw_party(pen, side, call);
         let (row, quiet) = if call.status == CallStatus::Incoming {
             // One answer is enough, however long the phone takes.

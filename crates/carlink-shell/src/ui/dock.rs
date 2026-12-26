@@ -12,6 +12,7 @@ use carlink_core::ipc::CallCommand;
 use carlink_core::{AppId, CallStatus, ShellCommand};
 
 use crate::app::{ShellApp, UiAction};
+use crate::background;
 use crate::format;
 use crate::icons::{self, IconKind};
 use crate::layout::Layout;
@@ -101,6 +102,11 @@ impl KeptSignal {
     }
 }
 
+/// The ground of a pill in the bar: a card would not be seen on it.
+fn pill_ground(p: &Palette) -> Color32 {
+    p.surface.lerp_to_gamma(p.surface_hi, 0.5)
+}
+
 impl ShellApp {
     /// Draws the side bar inside the left panel.
     pub(crate) fn draw_dock(
@@ -120,7 +126,16 @@ impl ShellApp {
         } else if screen == Screen::NowPlaying && ours {
             self.draw_backdrop(&painter, l, p);
         } else {
-            painter.rect_filled(area, 0.0, p.dock);
+            let calls = self.state.call.status != CallStatus::Idle && !self.adding_call;
+            if ours && screen == Screen::Phone && calls {
+                let quiet = background::quiet(p, background::CALL);
+                self.home.behind_call.paint(&painter, l.screen(), &quiet);
+            } else if ours {
+                let quiet = background::quiet(p, background::PAGE);
+                self.home.behind.paint(&painter, l.screen(), &quiet);
+            } else {
+                painter.rect_filled(area, 0.0, p.dock);
+            }
         }
         let covered = self.opening_share();
         if ours && covered > 0.0 {
@@ -155,7 +170,7 @@ impl ShellApp {
         let response = widgets::hit(ui, hit, "dock-resize");
         let pill = l.bar_place(bar::RESIZE_CY, bar::RESIZE);
         let radius = pill.height() / 2.0;
-        ui.painter().rect_filled(pill, radius, p.raised);
+        ui.painter().rect_filled(pill, radius, pill_ground(p));
         let small = display
             .largest
             .is_some_and(|(width, _)| display.width_px < width);
@@ -184,7 +199,7 @@ impl ShellApp {
         let active = assistant_active(self.state.assistant.phase);
         // Only its colour moves, also beside a map.
         let share = self.motion.pill(active);
-        painter.rect_filled(pill, radius, p.raised.lerp_to_gamma(p.amber, share));
+        painter.rect_filled(pill, radius, pill_ground(p).lerp_to_gamma(p.amber, share));
         if active {
             let side = pill.height() * 0.9;
             let place = Rect::from_center_size(pill.center(), vec2(side, side));
@@ -202,7 +217,7 @@ impl ShellApp {
             let middle = egui::Align2::CENTER_CENTER;
             widgets::figures(painter, pill.center(), middle, &clock, &font, p.text);
         }
-        let ground = if active { p.amber } else { p.raised };
+        let ground = if active { p.amber } else { pill_ground(p) };
         widgets::press(&response).paint(painter, pill, radius, p.pressed_on(ground));
         if response.clicked() {
             a.push(UiAction::Assistant(!active));

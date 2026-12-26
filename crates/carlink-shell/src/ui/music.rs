@@ -19,6 +19,7 @@ use carlink_core::{
 };
 
 use crate::app::{ShellApp, UiAction};
+use crate::background;
 use crate::covers::{self, Cover};
 use crate::dictation::Target;
 use crate::format;
@@ -549,7 +550,8 @@ impl ShellApp {
     pub(crate) fn draw_backdrop(&mut self, painter: &Painter, l: &Layout, p: &Palette) {
         let area = l.screen();
         if !self.player_shown() {
-            painter.rect_filled(area, 0.0, p.background);
+            let quiet = background::quiet(p, background::PAGE);
+            self.home.behind.paint(painter, area, &quiet);
             return;
         }
         let (before, now, share) = self.song_face();

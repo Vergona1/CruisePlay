@@ -77,6 +77,22 @@ impl Wallpaper {
     }
 }
 
+/// How much of the home picture is seen behind a page with text.
+pub const PAGE: f32 = 0.22;
+/// The same behind a call, where the words are large.
+pub const CALL: f32 = 0.5;
+
+/// The colours of the picture behind a page: its curves, near the ground.
+#[must_use]
+pub fn quiet(p: &Palette, share: f32) -> Palette {
+    let near = |c: egui::Color32| p.background.lerp_to_gamma(c, share);
+    Palette {
+        curves: p.curves.map(near),
+        curve_line: near(p.curve_line),
+        ..*p
+    }
+}
+
 /// A point of the curve, `t` in `0.0..=1.0`.
 fn along(path: &[(f32, f32); 4], t: f32) -> Vec2 {
     let u = 1.0 - t;

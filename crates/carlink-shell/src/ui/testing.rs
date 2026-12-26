@@ -683,6 +683,8 @@ mod screens {
             let cards: Vec<Rect> = stage
                 .draw(vec![])
                 .iter()
+                // Not the curves of the picture behind the page.
+                .filter(|s| matches!(s.shape, Shape::Rect(_)))
                 .map(|s| s.shape.visual_bounding_rect())
                 .filter(|r| (500.0..560.0).contains(&r.width()) && r.height() > 150.0)
                 .collect();
