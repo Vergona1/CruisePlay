@@ -417,7 +417,7 @@ step_boot_tuning() {
     edit_file /boot/firmware/cmdline.txt cmdline_edit "${edits[@]}"
     # cups.service comes after its socket and path: disabling it takes them along,
     # and then they would not be remembered for uninstall.sh.
-    # SSH, Tailscale and Raspberry Pi Connect are deliberately not in this list.
+    # Whatever gives access from outside (SSH and so on) is deliberately not in this list.
     # fordpilink-diag (from wifi/firstrun.sh) writes to the FAT boot partition in the
     # first nine minutes of every start: a power cut in the truck could damage it.
     for u in NetworkManager-wait-online.service apt-daily.timer apt-daily-upgrade.timer \

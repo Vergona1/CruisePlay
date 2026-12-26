@@ -89,7 +89,8 @@ what a real car would object to; it is empty in a good session.
 `tests/simulate.rs` drives a full session this way from outside the crate.
 
 The fake follows our reading of the specification. It cannot show that a real
-head unit agrees.
+head unit agrees; where it differs from SYNC 4 is listed in
+[SYNC4-RESEARCH.md](../../docs/SYNC4-RESEARCH.md#5-what-the-made-up-car-does-differently).
 
 ## Configuration
 
@@ -102,18 +103,15 @@ car: `security_order`, `setup_path`, `record_before_streams`,
 
 ## Gaps
 
-Need the truck:
+What SYNC 4 does is in [the guide](../../docs/SYNC4-GUIDE.md#39-finding-each-other-and-the-carplay-session) and
+[the reference](../../docs/SYNC4-REFERENCE.md#5-carplay-session-requests). In short, seen in one truck: an unpaired session
+(profile A), 1334x882, or a 1920x886 stream with two view areas when `view_areas` is on, one finger, and an answer to
+`requestViewArea` within 38 ms. After two failed sessions in a row the feature is left out. Never seen there: a paired session,
+`forceKeyFrame`, `setNightMode`, and the reaction to our TEARDOWN at the end.
 
-- A Ford SYNC 4 (2022) accepts an unpaired session (profile A) and shows
-  1334x882 at 30 fps; its screen reports one finger. Whether it offers a wider
-  view area with `view_areas` on is unconfirmed. After two failed sessions in a
-  row the feature is left out. The log names the features that were agreed on, the
-  areas, the start of the first video header and every `forceKeyFrame`.
-- Whether SYNC 4 answers `requestViewArea` is unconfirmed. We send it when the user
-  asks for the other size: one at a time, with a limit of 2 s. The layout changes only
-  with the car's `updateViewArea`, also when that comes late. The stream keeps its
-  size; the car gets a new video header and a key frame. A car that refuses or says
-  nothing changes nothing.
+`requestViewArea` goes out one at a time, with a limit of 2 s. The layout changes only with the car's `updateViewArea`, also when
+that comes late. The stream keeps its size; the car gets a new video header and a key frame. A car that refuses or says nothing
+changes nothing.
 
 Not implemented:
 
@@ -124,6 +122,7 @@ Not implemented:
   logged only.
 - `duckAudio` and `unduckAudio` are not sent.
 - Only the main display is used; an instrument cluster display is ignored.
+- `initialPermanentEntity` of `/info` is not read: a session claims the main sound also when the car owns it.
 
 ## REQUESTS
 

@@ -26,8 +26,8 @@ Conventions
 
 | Gesture | Behaviour | Source |
 |---|---|---|
-| Short press | Starts Ford's own voice assistant, equivalent to the "OK, Ford" wake word | Ford: "A short press of the Push-to-Talk button on the steering wheel can be used instead of the wake word." https://www.ford.ca/support/how-tos/sync/sync-4/how-do-i-use-voice-commands-with-sync-4 |
-| Long press (press and hold) | Forwarded to the projection session (Siri) | Ford, same page: "A long press of the Push-to-Talk button will alert Android Auto or Apple CarPlay, if connected." and voice commands then "go through the app instead of the SYNC system." |
+| Short press | Starts Ford's own voice assistant, the same as its wake word | Ford: https://www.ford.ca/support/how-tos/sync/sync-4/how-do-i-use-voice-commands-with-sync-4 |
+| Long press (press and hold) | Forwarded to the projection session (Siri) | Ford, same page: a long press is passed on to a connected CarPlay or Android Auto, which then takes the voice commands in place of SYNC |
 | Long press, owner reports | Owners of SYNC 4 trucks report a short press opens the Ford system and a press-and-hold is needed for Siri on wired CarPlay; one says to release the button before speaking | https://www.ford-trucks.com/forums/1756476-probably-a-carplay-issue-but.html (search-result summary; page not fetched) |
 | Contradicting reports | Bronco Sport owners (SYNC 3 generation, not SYNC 4) report that with the phone plugged in either press opens Siri and SYNC voice is unavailable | https://www.broncosportforum.com/forum/goto/post?id=274000 (search-result summary; fetch returned 403) |
 | Ford service message | A Ford SSM for some 2021-2022 Bronco / F-150 SYNC 4 vehicles is summarised as saying a connected phone with CarPlay/Android Auto active is required for voice interactions and the steering-wheel voice button | https://www.carcomplaints.com/Ford/F-150/2022/tsb/tsb-ssm-50384.shtml (search-result summary only) |
@@ -490,7 +490,7 @@ Use the classic MainAudio `speechRecognition` duplex stream at 24 kHz PCM mono w
 
 ## 12. UNCONFIRMED items (complete list)
 
-1. That a 2022 Bronco SYNC 4 forwards the **long press** to a wired CarPlay device as `requestSiri` (Ford's page says it "will alert" CarPlay; the wire form is inferred from the protocol, not captured on a Ford).
+1. That a 2022 Bronco SYNC 4 forwards the **long press** to a wired CarPlay device as `requestSiri` (Ford's page says that CarPlay gets it; the wire form is inferred from the protocol, not captured on a Ford).
 2. Whether the short press is ever forwarded (builds without the Ford assistant), and the long-press threshold duration.
 3. Which `siriAction` values SYNC 4 sends and in what order/timing (1/2/3, 1/3, or 2/3).
 4. Whether the `requestSiri` reply must carry anything (the "accessory timestamp" mentioned in carlife-to-carplay's notes); spec assumes empty 200.
@@ -505,7 +505,7 @@ Use the classic MainAudio `speechRecognition` duplex stream at 24 kHz PCM mono w
 13. The telephony-stream fallback as an assistant microphone path (never tried by any reference).
 14. orangecar's telephony/microphone path itself is bench-tested only ("unverified on the car"), and it is the template for this design.
 15. The carlife-to-carplay "iPhone sysdiagnose" facts (prewarm then button-up, `speech iOS (Speaking)`, stream timings) are that project's own notes about a different car; not independently verified.
-16. Web sources: the Ford US page, both forum threads, the Ford SSM and the Apple forum thread could not be fetched (403/429); they are cited from search-result summaries. Only the ford.ca SYNC 4 page was fetched and quoted directly.
+16. Web sources: the Ford US page, both forum threads, the Ford SSM and the Apple forum thread could not be fetched (403/429); they are cited from search-result summaries. Only the ford.ca SYNC 4 page was fetched and read; it is given here in our own words.
 17. Session encryption mode on the wired Bronco link (plaintext vs ChaCha) - determines the framing in 5.4; defined by the pairing/session spec.
 
 ---

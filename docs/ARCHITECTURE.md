@@ -8,11 +8,13 @@ and the car speakers all work through that session.
 
 This document is the contract between the crates. The specifications it implements are in
 `docs/spec/01..09`. Everything those specs mark UNCONFIRMED for SYNC 4 is a configuration knob
-(section 8) with first-contact logging, because nothing here has run in the truck yet.
+(section 8) with first-contact logging. It was written before the first drive. CarPlay sessions run in one
+truck since December 2026, and what the car really does is in [SYNC4-GUIDE.md](SYNC4-GUIDE.md): where the
+two disagree about the car, believe the guide.
 
 Contents: 1 processes, 2 crates, 3 data flows, 4 `carlink-core`, 5 per-crate public API,
 6 `carlinkd` wiring, 7 threading / latency / RAM, 8 configuration, 9 build rules,
-10 first-drive test plan, 11 known gaps.
+10 tests in the truck, 11 known gaps.
 
 ---
 
@@ -94,7 +96,7 @@ them all. This is what lets the crates be built in parallel and checked one at a
 power on ─► systemd ─► carlinkd
   usb     CLEANUP ► BUILD (configfs, 4x FunctionFS) ► PRESENTED ► CONFIGURED
           car: SET_IDLE, HID report descriptor, C0/53 ─► 01 00 00 00, 40/40 ─► ACK
-          car: 40/51 wValue=1 ─► ACK, write role-switch marker, wait ack_to_host_delay_ms
+          car: 40/51 wValue=1 ─► write role-switch marker, ACK, wait ack_to_host_delay_ms
           SWITCHING: unbind UDC, role := host ► car enumerates as FF/F0/00 + CDC-NCM
           HOST: claim iAP2 bulk pair (nusb) + NCM interfaces; TAP "carlink0" up
                  └─► UsbEvent::HostUp { iap2: BytePipe, net: NetLink }
@@ -117,7 +119,7 @@ and the shell outlive the daemon, so at its start the daemon sets the output (`r
 shell; Android gets the same size. A car of that size then changes nothing.
 
 `usb.power.defer_heavy_work` keeps capture, encoder, Chromium and Waydroid stopped until `HOST`,
-so the Pi draws as little as possible while the car may dip VBUS (section 10, test 1).
+so the Pi draws as little as possible while the port changes its role.
 
 ### 3.2 Touch and buttons
 
@@ -286,7 +288,7 @@ setup page: QR link ─► key derived on both sides ─► sealed POST /api/v1/
 ### 3.7 Vehicle data
 
 ```
-iAP2 0xFFFB NMEA ($GPGGA, $GPRMC, $PASCD speed+gear, $GPHDT) ─► Iap2Event::Nmea ──────┐
+iAP2 0xFFFB NMEA ($GPGGA, $GPRMC, $PASCD speed+gear; $GPHDT if a car has it, SYNC 4 does not) ─► Iap2Event::Nmea ──────┐
 iAP2 0xA101 range / temperatures ─► Iap2Event::VehicleStatus(Iap2VehicleStatus) ──────┤
 CarPlay /info (name, model, firmware, night mode, ...) ─► CarInfo, NightMode ────────┤
 ELM327 on USB-A (fuel level 2F, speed 0D, RPM 0C, coolant 05, voltage 42, ...) ─────────┼─► vehicle::VehicleHub
@@ -533,7 +535,7 @@ described below.
 | Our programs | by the installer | old or new, each file for itself: a mix of two versions is possible, run it again | its content is synced before it takes its name. Do not install in the truck |
 | `apt` | by itself never (its timers are off) | can leave half-installed packages | do it at home |
 
-**What was seen (proven).** On 25 December Waze drew its buttons and the car, and no roads and no route. Its
+**What was seen (proven).** On one drive Waze drew its buttons and the car, and no roads and no route. Its
 tile file `tiles_nt.db`, an SQLite database, was "malformed", and was written last in the second of a power
 cut. With the file deleted Waze made a new one within seconds and kept its sign-in and its route. Android's
 apps choose themselves how carefully they write; that Waze writes its tiles without waiting for the card is
@@ -973,8 +975,9 @@ verdict).
 
 Boot-loop guard: `UsbLink` writes `usb.power.switch_marker_path` before the role flip and removes
 it once the host phase is up. Finding the marker at boot `brownout_loop_limit` times in a row
-means the car cut power at the flip: publish a `Toast` and a `LinkStatus.detail` that says hold-up
-hardware or a separate 5 V feed is needed (`usb.power.supply`), then try only every two minutes.
+means that these starts ended at the flip: publish a `Toast` and a `LinkStatus.detail`, wait 5 s and try
+again. In the truck the cause was not the power but a controller that had not become host
+([P1](SYNC4-GUIDE.md#p1-the-role-knob-says-host-but-there-is-no-host)).
 
 ### 5.3 `carlink-airplay`
 
@@ -1443,7 +1446,7 @@ has the size of `largest`; `wm size` gives its apps the part beside the side bar
 ### 5.10 `carlinkd`
 
 Binary. `carlinkd [--config PATH] [--check-config] [--print-default-config] [--simulate]
-[--simulate-for SECONDS]`. Section 6.
+[--simulate-for SECONDS] [--simulate-size WxH] [--simulate-drive FILE] [--pair-phone]`. Section 6.
 
 **`--simulate`** (bench mode) runs the whole daemon without a car, on Windows too. Everything of
 section 6 starts as usual except `usb::UsbLink`; in its place a simulated host session feeds the same
@@ -1463,6 +1466,8 @@ code path:
   car.
 * Subsystems that need Linux or hardware degrade as in section 6. The assistant is live only when a key
   is installed; `--simulate` never needs one.
+* `--simulate-size WxH` is the screen of the made-up car (800x480 without it). `--simulate-drive FILE` drives it with NMEA
+  lines, one group for each second; it also needs `--simulate`. Sample: [samples/made-up-drive.txt](samples/made-up-drive.txt).
 * `--simulate-for N` stops after N seconds with exit code 0 when the session reached streaming, iAP2
   reached `Ready` and at least one `Nmea` and one `VehicleStatus` event arrived, else 1. The last log
   line says which of them is missing. This is what an integration test and CI run.
@@ -1569,7 +1574,7 @@ Chromium and Waydroid get the remaining cores (spec 06 §9).
 the producer (`speaker.send().await`). The event bus drops the oldest for a lagging subscriber,
 which then resynchronises from state getters.
 
-**Latency targets** (to be measured in the truck):
+**Latency targets** (goals, not measurements; what was measured is in [SYNC4-GUIDE.md](SYNC4-GUIDE.md)):
 
 | Path | Budget |
 |---|---|
@@ -1616,7 +1621,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 | `[carplay]`, `.identity`, `.video`, `.audio`, `.voice` | airplay | identity constants of spec 03 §13, `security_order`, `pairing_pin = "3939"`, pairing store, `start_trigger`, `setup_path`, `record_before_streams`, `initial_screen_sync`, `audio_sync_packets`, `view_areas`, `always_content_length`, `identity.name = "FordPiLink"`, forced size / fps / bitrate / keyframe interval / `extended_video_config = false`, RTP packet size, rate preferences, jitter, gesture and speech timers, `single_speech_mode` |
 | `[media]` | media | Wayland socket, capture and encoder back ends, encoder core/threads, `ffmpeg_path`, `x264_preset`, captured `output_name` and its rate `output_hz` (0: as the car), uinput device, `pw-*` paths, sink and source names, block size, silence gate |
 | `[shell]` | shell, daemon | `title = "FordPiLink"`, `ipc_addr` (loopback only), spawn command, bench size, theme, `map_quality = "automatic"` (or `sharp`, `balanced`, `smooth`), scale, minimum touch target, banner time |
-| `[apps.waydroid]`, `[apps.youtube]`, `[apps.spotify]` | apps | commands, timeouts, `dock_px = 148`, intent method, mock location method (`auto`, `companion`, `shell`) and companion package, `smooth_location = true`, `location_hz = 2` (1 to 5), `car_position_delay_ms = 800` (0 to 3000), `quiet_apps = true` (no banners, no floating maps), `redraw_after_resize = true`, Chromium profile / DevTools port / allowed hosts / quality cap, `shorts_autoplay = false` (the next Short comes by itself; the switch in the page and in Settings changes it), Spotify client id, `refresh_token_file`, device name, Connect device switch |
+| `[apps.waydroid]`, `[apps.youtube]`, `[apps.spotify]` | apps | commands, timeouts, `dock_px = 148`, intent method, mock location method (`auto`, `companion`, `shell`) and companion package, `smooth_location = true`, `location_hz = 2` (1 to 5), `car_position_delay_ms = 800` (0 to 3000), `quiet_apps = true` (no banners, no floating maps), `redraw_after_resize = false`, Chromium profile / DevTools port / allowed hosts / quality cap, `shorts_autoplay = false` (the next Short comes by itself; the switch in the page and in Settings changes it), Spotify client id, `refresh_token_file`, device name, Connect device switch |
 | `[apps.starlink]` | apps, daemon | `account_url`, `profile_dir`, `dish_addr = "192.168.100.1:9200"`, `page_scale_pct`, `dark`, `close_after_min = 10` |
 | `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules; `.control`: operating the apps by voice (`enabled`), corrected Waze labels (`waze_labels`), `diagnostic` |
 | `[http]` | apps | interface / bind address, port 8787, hostname, pairing code TTL and lockout, token store, rate limits, body limits |
@@ -1684,43 +1689,34 @@ not `https`/`wss` or whose host is not in `assistant.allowed_hosts`; sample rate
 
 ---
 
-## 10. First-drive test plan, ordered by risk
+## 10. Tests in the truck
 
-Each step retires the UNCONFIRMED items named; do not go on until a step passes or its fallback
-knob is chosen. Bring a laptop, an inline USB power meter, and a 12 V to 5 V supply as plan B.
+The plan for the first drive is done, except for the rows below. What the drives showed is in
+[SYNC4-GUIDE.md](SYNC4-GUIDE.md), where it differed from the plan in
+[its section 3.10](SYNC4-GUIDE.md#310-where-the-plan-was-wrong). Open questions about the car have an experiment each in
+[SYNC4-RESEARCH.md](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments), and the order for another car is in
+[its section 6](SYNC4-RESEARCH.md#6-measuring-another-ford).
 
-| # | Where | Test | Pass criterion | If it fails |
-|---|---|---|---|---|
-| 0 | bench | `carlinkd --simulate` (section 5.10): the whole daemon against `iap2::testing::FakeCar` + `airplay::testing::FakeCar`; shell on the bench | picture, touch, audio, voice turn, call bridge in the fakes | fix before the truck |
-| 1 | bench | custom overlay: role switch device -> host -> device by sysfs with VBUS supplied externally (spec 05 §1.6) | the `usb_role` knob exists, a USB stick enumerates in host mode, Pi stays up | `usb.role_switch = "path"` together with `usb.role_switch_path` (the file of the dwc2 knob); otherwise the project needs a different USB controller |
-| 2 | truck | car port current: meter + Pi idle and under load (spec 05 §2) | >= 1.5 A without droop below 4.8 V | `supply = "separate5v"` hardware |
-| 3 | truck | `carlink-probe --no-switch`: enumeration and ep0 log | car reads 4 configs, sends `C0 53`, `40 40`, `40 51 wValue=1` | A/B identity knobs one at a time: `uac1_direction`, `bcd_device`, `serial_format`, `rotate_serial_on_failure` |
-| 4 | truck | `carlink-probe --switch`: VBUS across the flip | no reset, `EXT5V_V` stays above 4.7 V for 2 s | hold-up stage (`car_vbus_holdup`) or separate 5 V; the boot-loop guard prevents endless resets meanwhile |
-| 5 | truck | host phase: car's VID:PID and interface table; userspace NCM link comes up | TAP has a `fe80::` address, car answers neighbour discovery | `ncm_alt_setting_delay_ms`, NTB caps, then `ncm = "kernel"` |
-| 6 | truck | iAP2 bring-up, log of identification | `Ready`; note whether 0x4301 is listed and whether rejection is honoured | `iap2.start_strategy = "modern"` |
-| 7 | truck | CarPlay bootstrap; first-contact dump | SETUP accepted (profile A) or pairing with PIN 3939 succeeds; `/info` logged | `security_order`, `setup_path`, `start_trigger`, `record_before_streams` |
-| 8 | truck | screen stream with the test pattern, then the shell | stable picture at the car's size for 10 min | `extended_video_config`, `initial_screen_sync`, bitrate, forced size |
-| 9 | truck | touch and buttons | taps land within 3 mm at all four corners; HID descriptors logged | per-device quirks in `airplay::hid` |
-| 10 | truck | media audio; then borrow / return by the car (FM, reverse camera) | audio plays, pauses and resumes correctly | `audio_sync_packets`, `frames_per_packet` |
-| 11 | truck | voice: long press; `requestSiri` actions and the `speechRecognition` formats in `/info` | actions 2 and 3 arrive, mic packets arrive within 2 s, reply audible | on-screen mic button; `single_speech_mode`; telephony-type stream as mic fallback |
-| 12 | truck | location and vehicle status over iAP2 | NMEA at 1 Hz, gear in `$PASCD`, range and temperature plausible | `iap2_range_unit`, `iap2_temperature_divisor`, `iap2_temperature_unit`; gpsd dongle; OBD for fuel |
-| 13 | truck | HFP call through the car speakers and microphone | both directions clear, no echo complaint from the far end | `phone.backend = "ofono"`; `bridge_audio = false` (audio stays on the phone) |
-| 14 | truck | engine crank, auto start-stop, ignition off and on | session recovers within 30 s each time, no file corruption | read-only root, hold-up hardware |
-| 15 | truck | Starlink: assistant latency, Waze routing, YouTube 720p, send-from-iPhone over `fordpilink.local` | budgets of section 7; phone reaches the Pi | DHCP reservation + fixed IP in the shortcut |
-| 16 | truck | ELM327 on USB-A (optional) | fuel level, speed, RPM, coolant decoded; no warning lights; bus sleeps after ignition off | `protocol`, `baud`, `pause_when_engine_off`, `engine_off_interval_ms` |
-| 17 | truck, parked | voice control of Waze, in the order of `crates/carlink-apps/README.md` ("First test of the voice control") | drive, routes, settings and a stop work | correct the label in `nav.control.waze_labels` |
+Still to do for our own functions:
+
+| Test | Pass criterion | If it fails |
+|---|---|---|
+| Overlay at home: device, host, device with `carlink-probe --role-test`; a USB stick in host mode | the `usb_role` knob exists, the stick shows up | `usb.role_switch = "path"` with `usb.role_switch_path` |
+| Engine crank, auto start-stop, ignition off and on | session recovers within 30 s each time, no file damage | battery board (section 3.10) |
+| Starlink: assistant latency, Waze routing, YouTube 720p, sending an address from the phone | budgets of section 7 | fixed address for the Pi in the router |
+| ELM327 on USB-A (optional) | fuel level, speed, RPM, coolant decoded; no warning lights; bus sleeps after ignition off | `protocol`, `baud`, `pause_when_engine_off`, `engine_off_interval_ms` |
+| Voice control of Waze, in the order of `crates/carlink-apps/README.md` ("First test of the voice control") | drive, routes, settings and a stop work | correct the label in `nav.control.waze_labels` |
 
 ---
 
 ## 11. Known gaps and decisions for the owner
 
-* **Power is the largest risk.** A Pi 5 fed only from the car's data port may brown out, and the
-  car may cut VBUS for about 220 ms at the role flip. Tests 2 and 4 decide whether the single
-  cable is enough or a hold-up stage / separate 5 V feed is required. The software tolerates all
-  three (`usb.power.supply`).
-* **The Pi 5 role switch is not confirmed in the truck.** It needs the custom overlay in `deploy/`
-  and the forced host mode in `crates/carlink-usb/src/dwc2.rs` (`cap_sys_rawio`), because the
-  kernel's role knob does nothing while the car powers the port (spec 01).
+* **Power.** One cable is enough in the tested truck: no dip at the role flip. Under load the kernel sometimes
+  reports undervoltage, how much current the port gives is not measured, and every drive ends with a hard cut
+  (section 3.10). `usb.power.supply` still knows a hold-up stage and a separate 5 V feed for other cars.
+* **The role switch works in the truck**, with the custom overlay in `deploy/` and the forced host mode in
+  `crates/carlink-usb/src/dwc2.rs` (`cap_sys_rawio`): the kernel's role knob alone does nothing while the car
+  powers the port.
 * **Assistant route**: GPT-Live has not been tried with the owner's account; if the project has no
   access to `gpt-live-1.2`, every press is served by the pipeline (section 3.4). The spend shown is an
   estimate from list prices, and the transcription price in it is an assumption; set a hard limit on the OpenAI project too.
@@ -1732,7 +1728,7 @@ knob is chosen. Bring a laptop, an inline USB power meter, and a 12 V to 5 V sup
   (`[safety]`), and the driver remains responsible for not using the keyboard or video while
   driving.
 * **Voice control of Waze has never met the real Waze.** Its labels come from help pages and other
-  projects. Until the first test (section 10, row 17) expect some of them to be wrong; a wrong one makes
+  projects. Until the first test (section 10) expect some of them to be wrong; a wrong one makes
   a task fail, not press something else.
 * **The names of Waze's settings for the map** ("Map display", "Keep map north up") come from help pages too.
   A wrong one makes `turn_map_with_car` fail and changes nothing; `nav.control.waze_labels` corrects it.

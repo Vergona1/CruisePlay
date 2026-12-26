@@ -1,0 +1,225 @@
+# SYNC 4 over CarPlay: decisions, unknowns, experiments
+
+For people and AI agents who want to go on from here. How it works is in [SYNC4-GUIDE.md](SYNC4-GUIDE.md), messages and fields are in
+[SYNC4-REFERENCE.md](SYNC4-REFERENCE.md). The marks **SEEN**, **CODE** and **ASSUMED** have the [meaning of the guide](SYNC4-GUIDE.md#how-sure-each-statement-is).
+
+## Contents
+
+1. [Decision log](#1-decision-log)
+2. [The audit list today](#2-the-audit-list-today)
+3. [Known unknowns and experiments](#3-known-unknowns-and-experiments)
+4. [A possible early sign of the cut](#4-a-possible-early-sign-of-the-cut)
+5. [What the made-up car does differently](#5-what-the-made-up-car-does-differently)
+6. [Measuring another Ford](#6-measuring-another-ford)
+
+---
+
+## 1. Decision log
+
+What was tried, what happened, what we do now. The details of the problems are in [section 5 of the guide](SYNC4-GUIDE.md#5-problems-and-fixes).
+
+| Question | Tried or considered | What happened | Decision | Evidence |
+|---|---|---|---|---|
+| Become USB host | Write `host` to the kernel's role knob | The knob reads `host`, no car appears, the power goes after 1.1 s | Force the mode in the controller, then check it | SEEN, [bccacb8](https://github.com/Vergona1/FordPiLink/commit/bccacb8) |
+| The Pi restarts at the switch | Blame the supply, plan a battery | The voltage was normal | Dropped for the switch. Still the best cure for damaged files | SEEN |
+| Guard against restart loops | Pause 120 s after three failures | It also punished a crash of ours, and hid the phone from the car | 5 s, and the marker goes once the car is found | SEEN, [2267f35](https://github.com/Vergona1/FordPiLink/commit/2267f35) |
+| When to write that marker | After the ACK | The car may cut the power first | Before the ACK. 9 to 82 ms were always accepted | SEEN |
+| No role switch request | Present the phone again quickly | The request also came by itself after 3, 11, 31 and 40 s | Wait 45 s | SEEN |
+| Network over USB | The kernel's `cdc_ncm`, or our own code | The kernel driver was never tried in the truck | Our own with a TAP. It logs every step and can claim the car again | CODE |
+| The first network block fails | End the attempt | That is a role change, which can cost the power | Repeat 5 times, then claim again without a role change | SEEN, [2267f35](https://github.com/Vergona1/FordPiLink/commit/2267f35) |
+| Start of CarPlay | iAP2 `4301`, the invite, our own attempt | SYNC 4 does not list `4301`. The invite works | Invite first, own attempt after 3 s | SEEN |
+| Security | Without pairing first, or pairing with a PIN | Without pairing was accepted every time | Without pairing first, the paired way in reserve | SEEN |
+| When is a session dead | Three missed `/feedback` | The car answers one by one, so a slow SETUP holds the answer back | 10 s | CODE |
+| Wide screen | Search for the right size | The car names it only after the offer | Offer `viewAreas` | SEEN, [0d656a6](https://github.com/Vergona1/FordPiLink/commit/0d656a6) |
+| Empty wide page | Look at the encoder and at Android | The session was healthy, the page empty | Name the visible area in the video header | SEEN, [b67be80](https://github.com/Vergona1/FordPiLink/commit/b67be80) |
+| Change of the area | Treat it as a new display | It would restart the encoder and Android | One stream size, only the drawing area moves | [7a2779f](https://github.com/Vergona1/FordPiLink/commit/7a2779f), [37e3c3c](https://github.com/Vergona1/FordPiLink/commit/37e3c3c) |
+| Video encoder | Hardware, `ffmpeg` with x264, OpenH264 | The Pi 5 has no H.264 encoder in hardware. Each IDR on request restarts `ffmpeg` | OpenH264, one thread, one slice | CODE |
+| Capture and encoding | One after the other | 13 to 16 pictures a second | Two threads, the newest picture wins | SEEN, [dc041b2](https://github.com/Vergona1/FordPiLink/commit/dc041b2) |
+| Automatic sharpness of maps | Aim at 30 pictures a second; later never go back up | Maps became coarser than needed | Stay sharp, step down only below 20 | [7fdd175](https://github.com/Vergona1/FordPiLink/commit/7fdd175), [ce5326e](https://github.com/Vergona1/FordPiLink/commit/ce5326e), [8f0815b](https://github.com/Vergona1/FordPiLink/commit/8f0815b) |
+| Waze without roads | Force a redraw | No effect | Off. The cause was a damaged file | SEEN, [1d44722](https://github.com/Vergona1/FordPiLink/commit/1d44722) |
+| Speed | Take the newest slot of `PASCD` | The last slots are empty and say 0 | The last slot that is not zero | [98e457e](https://github.com/Vergona1/FordPiLink/commit/98e457e) |
+| Speech | Drop the oldest sound when the buffer is full | Words were lost | Slow the sender down, drop nothing | SEEN, [42f4341](https://github.com/Vergona1/FordPiLink/commit/42f4341) |
+| Prepare for the cut | Close the apps in P | P does not mean that the drive is over | Only write and copy. Nothing closes | [d830520](https://github.com/Vergona1/FordPiLink/commit/d830520), [4bca96f](https://github.com/Vergona1/FordPiLink/commit/4bca96f) |
+| Files that survive | A read-only system, `data=journal`, the browser cache in memory, a card for constant writing | Considered, not built | See [ARCHITECTURE.md, 3.10](ARCHITECTURE.md#310-power-cuts) | |
+| Restart without losing power | Leave the Pi as host for the next process | Not built, the reaction of SYNC is unknown | Open: experiment E1 | |
+
+**Lessons**
+
+- Check every success that a kernel file reports a second time at the hardware.
+- Do not read a symptom through your favourite cause. Record the voltage *and* the mode of the controller.
+- A made-up car proves the logic, not the first real USB device.
+- Change one thing for each start, and write down which setting that start used.
+
+---
+
+## 2. The audit list today
+
+[AUDIT-FINDINGS.md](AUDIT-FINDINGS.md) is from before the first drive. These are the points that matter for SYNC, checked in today's code. Others were not checked again.
+
+| Finding | Now |
+|---|---|
+| Unpaired session, discovery and sound missing | built, SEEN |
+| Bodies answered only after our own `modesChanged` | fixed: the answer goes first |
+| The end of a session sends nothing | fixed (`goodbye()` in `session.rs`). The car's reaction is not recorded |
+| Marker written after the ACK | fixed |
+| The request `81 06`, value `2100`, refused | fixed |
+| A reset before the first SYN ends the link; a later equal SYN is ignored | both fixed, with tests in `link.rs` |
+| The phone's identifier was new in every session | fixed, it is stored |
+| Temperature always Celsius | a setting. The real unit is open |
+| Certificate and signature of the car | still **not checked** |
+
+---
+
+## 3. Known unknowns and experiments
+
+**Rules for all.** Park first. Change the setting at home and let the next start of the truck load it. One change for each start. Record with `fsync` for each line: 5 V, mode of the controller, state of the port, log of the
+program ([how](SYNC4-GUIDE.md#73-collecting-your-own-data)). Compare at least five starts with the change and five without, because single starts vary. Keep the recordings private.
+
+| # | Unknown | Do | Record | What the result means |
+|---|---|---|---|---|
+| E1 | Does the port stay on when only the *program* ends, but the Pi stays host? | Needs a small test build that stops without writing the role knob. At home first. Expect a restart of the Pi | 5 V, `usb_role`, bus, time until the cut | Stays on: a restart without power loss is possible. Goes off: closing the interfaces alone is enough for the car, drop the idea |
+| E2 | Is "screen taken" an early sign of the cut? ([section 4](#4-a-possible-early-sign-of-the-cut)) | Change nothing. Note by hand: stop button, door, reverse gear, camera, radio page | `changeModes`, gear, position reports, 5 V, all in time since the kernel start | Always some seconds before the cut: a useful hint. Also with the camera or the radio: only a hint together with gear P |
+| E3 | How long does the port live after the engine is off, and after P? | Stop the engine, first with the door shut, then with the door opened | 5 V every 100 ms, gear, age of the last report | A fixed time gives a budget for saving. A change with the door shows the trigger |
+| E4 | Why is the role switch request sometimes slow? | Note for each start: cold or warm truck, how long it was off, other phones near | `gadget presented`, `C0 53`, first HID message, `40 51` | Slow only after a long stop: SYNC is still starting. Random: something else |
+| E5 | Does presenting again help? | `role_switch_grace_ms` 10000 in some starts, 45000 in others. The wait doubles after each try and is **never longer than 60 s**, so larger values change nothing | Time from the first presenting until `40 51`, and how often we presented | The same total time: only waiting helps. Earlier with 10000, right after presenting: present sooner. Later: keep 45000 |
+| E6 | Does our own attempt after 3 s disturb the invite? | `start_trigger = "invite"` under `[carplay]` | Late invites, port 7000, picture | Late invites now lead to a picture: wait longer before our own attempt. No change: SYNC was not ready |
+| E7 | Is the wait of 220 ms needed, and why does the first block fail? | `ncm_alt_setting_delay_ms` 0, 220 and 500 | `NCM bulk OUT transfer error`, time to the first frame. So far: 14 of 22 starts | Fewer errors with 500: the car needs time. No change: another cause |
+| E8 | Does the kernel's `cdc_ncm` work? | `ncm = "kernel"`, and unblock the module ([how](../deploy/README.md#options)), only for this test | Interface, link-local address, invite, pictures a second | Works: a simpler way exists. Fails: note the step, go back |
+| E9 | What does `nightMode` follow? | Lamps on and off, display mode in the Ford menu, tunnel or dusk | `/info`, and "first command of type" in the first-contact file. For later changes add one log line in `channel.rs` | Follows the lamps or the menu: maps can follow it. Never sent: read it at the start only |
+| E10 | Where do the media keys of the steering wheel arrive? | Press each key once, 5 s apart, with CarPlay in front, then with the radio in front | First-contact file: the first eight raw reports of each input device. Also `iap2 <-` lines | In PlaybackButtons: HID. In an iAP2 message: there. Nowhere: SYNC keeps them |
+| E11 | Do the car's displays show our turns? | `guidance = true` and `guidance_demo = true` under `[iap2]`. It sends a made-up route of 60 s once, when the car has asked and stands still | A photo of the cluster for yourself, `5201`, `5202` | Shown: note which fields. Nothing: compare the fields that the display declares |
+| E12 | Units of range and temperature | Read the dashboard at the same moment. Switch SYNC between miles and km and look again | Log line `iAP2 vehicle status changed (raw values)` | The raw value follows the menu: units change with it. Stays: a fixed unit |
+| E13 | Echo, and lowering of the radio | Play a constant tone as a prompt over the radio. Then speak while the assistant is silent, and while it talks | `rms_dbfs` of the microphone lines, and listen | The tone is hardly in the microphone: the car removes echo. Strong: we must do it |
+| E14 | Touch at the edges | Tap the four corners and the middle in both sizes | Raw X and Y, position after conversion | [How to read the error](SYNC4-GUIDE.md#43-touch-and-buttons) |
+| E15 | Was the zero area the only cause of the empty page? | Test build that writes zeros in bytes 32 to 47 in the wide layout | Somebody looks at the screen; header line in the log | Empty again: proven. A picture: a second cause existed |
+| E16 | How much current does the port give? | USB meter between truck and Pi. Idle, map moving, everything busy. No builds | Current, `EXT5V_V`, `get_throttled` | The voltage falls below about 4.8 V at a certain current: that is the practical limit |
+| E17 | What are `00B0` to `00B4`? | Only log. Do **not** send guessed messages | Message number, length, and what the driver did | A link with a door, a user profile or a setting gives a meaning. Without one, leave it open |
+| E18 | Would SYNC ever ask for pairing? | Change nothing. Look after each update of SYNC | Status of the first SETUP, `profile=` | `403`: the paired way in our code gets its first real test |
+| E19 | Reaction to a proper goodbye | At the end of a visit: `systemctl stop carlinkd`. It sends TEARDOWN first. Expect a power cut | Answers to TEARDOWN, CarPlay page on the screen, time until the cut | The page closes cleanly: good for a later hand-over. A cut at the same time as without a goodbye: the USB role decides, not the session |
+| E20 | Does the position go on in a tunnel? Is the wheel speed negative in reverse? | Record a tunnel, and a slow drive in reverse | `GPGGA` quality, `PASCD` slots and gear. **Private** | Decides how much our own filter has to do |
+| E21 | Does iAP2 over HID work in the slow start? | Needs new code that answers the detect bytes in the HID report | Next message from the car | It answers: a way around the slow start. Silence: only waiting helps |
+| E22 | Does a route in Waze or Google Maps survive a new screen density? How fast is the wide area at 75 %? | Start a route, let "Automatic" change the scale | `map sharpness` lines, and look whether the route is still there | Survives: the scale may change more freely |
+
+**Order by value.** E2 and E3 first, because every drive gives the data for free. Then E6 and E7, which concern failed starts. Then E9, E10 and E12, which take one visit together.
+
+**Unknown, and no good experiment yet**
+
+- Why some sessions ended with a normal voltage and a working link.
+- Meaning of `buttonInfo`, `displays.features` 8, the `ui...` and `mapAppearance...` keys, and the sound bits 23, 25, 26, 27 and 32.
+- Why the range warning says false for a moment while the range is low.
+- Where Waze keeps its two small databases, how long the file checks take on the Pi, and whether the names of Waze's map settings are right.
+- Whether the repair of files holds up in real power cuts.
+
+---
+
+## 4. A possible early sign of the cut
+
+The car sends `changeModes` when it takes the screen. On one day of drives this was the **last such event before the recording ends in six of the eight picture sessions that we did not end ourselves** (SEEN).
+
+| Fact | Value |
+|---|---|
+| Time from "screen taken" to the last saved log line | 0.0, 0.1, 1.4, 4.0, 4.2 and 4.9 s |
+| "Screen taken" on that day in all | 10 times |
+| Not the end | four times. Three times the car gave the screen back after 7 to 9 s, once the driver came back with `requestUI` after about 25 s |
+| Sessions that ended without it | two |
+
+- The journal was written to the card every 5 s then, so the real cut may be up to about 5 s after the last line.
+- **Reading, ASSUMED:** the car may show a page of its own when it is switched off. It also takes the screen for other things, perhaps the camera. So this is a hint and never proof.
+- **Use:** a good moment for one more write to the card. Do not close, pause or lock anything for it. The code does not use this sign yet.
+
+---
+
+## 5. What the made-up car does differently
+
+`carlinkd --simulate` proves the logic. A pass does **not** prove these points:
+
+| | Made-up car | Truck (SEEN) |
+|---|---|---|
+| USB and role switch | skipped | the hardest part |
+| How the session starts | the address is handed over directly | mDNS and invite |
+| iAP2 `4301` | listed | not listed |
+| iAP2 packets without an answer | 5 | 16 |
+| Usual screen | 800 x 480 | 1334 x 882 or 1920 x 886 |
+| Areas at 1920 x 886 | corner (0, 0), height 886 | corner (0, 2), height 882 |
+| Position | every 1 s, one speed slot | about every 0.6 s, ten slots, the last ones empty |
+| SETUP for sound | answered at once | up to 890 ms, and it holds other answers back |
+
+Delays can be set in tests with `FakeCarOptions` (`audio_setup_delay`, `screen_setup_delay`, `require_pairing`, `area_requests`), but not on the command line.
+**A good first contribution: a "SYNC 4" profile for the made-up car with the values of the right column.** With `--simulate-drive` you can already test empty slots; a ready made-up drive is
+[samples/made-up-drive.txt](samples/made-up-drive.txt). The log does not show the decoded speed, so check that in a test of `nmea.rs`.
+
+---
+
+## 6. Measuring another Ford
+
+### 6.1 Order
+
+Measure in this order and stop at the first step that differs:
+
+1. Voltage of the CarPlay data port, and when it goes off: ignition, doors, engine start, start-stop.
+2. Probe without the switch: which configuration is chosen, do `C0 53` and `40 51` come, and when.
+3. Probe with the switch: does the controller really become host, which interfaces appear, does the power hold for 2 s.
+4. iAP2: the values of the SYN and the lists of messages.
+5. Network: is there an invite? Does the car ask for pairing?
+6. `/info` with and without `viewAreas`: sizes, areas, sound formats, input devices.
+7. Position: interval, sentences, gear letters, number of filled slots.
+8. The order and times of the voice button.
+9. What happens to the power when the program ends before the role switch, and after it.
+
+### 6.2 Its screen values
+
+1. Leave `first_contact_dump = true`, and set no forced size.
+2. One start with `view_areas = false`, one with `true`. Compare the lines `screen of the car width= height= areas= index= adjacent=`.
+3. No areas in the second one: the car has one layout. Stop here, everything follows from its size.
+4. Areas named: each must lie inside the stream and have even numbers. Look at the corner, it may not be (0, 2).
+5. Square pixels? Width in pixels / width in mm must equal height / height.
+6. Compare the line `header of the VideoConfig` with the [test vectors](SYNC4-REFERENCE.md#8-video).
+7. Look at the glass: all four edges of our picture must be visible. There is no test page for this yet.
+8. Touch the four corners and the middle in **each** layout.
+9. Choose the side bar for the height: `install.sh --dock-width`, and the same number as `dock_px` under `[apps.waydroid]`. 148 fits a height of 882, about 72 fits 800 x 480.
+10. Two areas other than 1920 and 1334: change the constant of [guide, section 4.7](SYNC4-GUIDE.md#47-one-picture-four-sizes).
+11. Try the layout at the desk first: `carlinkd --simulate --simulate-size 1920x886`.
+
+### 6.3 Report template
+
+Copy this into an issue. Write the values by hand. **Do not attach logs, captures or photos of the screen.**
+
+```text
+VEHICLE
+  Model and model year:
+  SYNC generation (3 / 4 / 4A / other) and screen size in inches:
+  AirPlay version of the car, if known:
+COMPUTER
+  Board, OS version, kernel version:
+  Version (commit) of FordPiLink:
+  Power: car port only / separate supply
+USB
+  Configuration chosen:
+  C0 53 seen (yes/no), 40 51 seen (yes/no), ms after presenting:
+  Controller really host (yes/no), power held for 2 s (yes/no):
+  Car's USB ID (VID:PID only) and interface classes:
+  Lowest voltage:
+IAP2
+  Window, packet size, repeat time:
+  4300 or 4301 listed (yes/no):
+CARPLAY
+  Invite seen (yes/no), pairing asked for (yes/no):
+  Sound formats that worked:
+SCREEN
+  Stream size without viewAreas, with viewAreas, areas:
+  Start area in /info, first area in updateViewArea:
+  Area sent again after the car took the screen (yes/no):
+  nightMode in /info (true/false), and was it dark or light outside:
+  Fingers reported by the touch screen:
+VEHICLE DATA
+  Kinds of sentences (names only, no content), interval, gear letters seen:
+  Offsets and number of filled slots in PASCD, sign of the speed in reverse:
+  Status fields offered (numbers), raw range next to the dashboard value and unit:
+  Raw temperature next to the dashboard value and unit:
+END OF A DRIVE
+  Seconds from P, and from the stop button, to the power cut:
+LAST GOOD SIGN from section 7.2 of the guide, and what happened then:
+
+Before sending: no position, address, VIN, serial number, MAC or Bluetooth address,
+IP address, host or network name, phone number, contact, account, key or certificate.
+```

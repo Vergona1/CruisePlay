@@ -232,7 +232,7 @@ AirPlay-Receiver-Device-ID: 2200601370672
 ```
 
 `AirPlay-Receiver-Device-ID` is the car's 48-bit MAC as an **unsigned decimal integer**
-(`2200601370672` = `02:00:5E:10:20:30`). Reply exactly `HTTP/1.1 200 OK\r\n\r\n` and close. Any other path:
+(made-up sample: `2200601370672` = `02:00:5E:10:20:30`). Reply exactly `HTTP/1.1 200 OK\r\n\r\n` and close. Any other path:
 `HTTP/1.1 404 Not Found\r\n\r\n`. `catplay` also answers 404 when the path is right but the
 `AirPlay-Receiver-Device-ID` header is missing; an unparsable header value still gets 200 but raises no
 invite. (`catplay/.../ctrl/cp_ctrl_session.rs`, `.../ctrl/cp_ctrl_invite.rs`.)

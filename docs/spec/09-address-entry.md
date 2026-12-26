@@ -2,6 +2,8 @@
 
 Status: specification, December 2026. Items tagged **UNCONFIRMED (Un)** were not verified against a primary source or on hardware; the full list is in section 12. Items tagged *(from knowledge)* are recalled API shapes that must be checked against the vendor docs before coding.
 
+All addresses, places and coordinates in this document are public examples or made up. None belongs to an owner or a drive.
+
 ## 1. Scope and summary
 
 Goal: a destination reaches Waze or Google Maps (Android apps in Waydroid on the Pi) with the fewest possible touches, from three sources:

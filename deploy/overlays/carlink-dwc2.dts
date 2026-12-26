@@ -21,9 +21,11 @@
  * After a reboot: ls /sys/class/usb_role/ (expect <udc>-role-switch) and
  *             the file "state" of the UDC in /sys/class/udc.
  *
- * UNCONFIRMED on hardware: the UDC name (expected 1000480000.usb) and whether
- * the role knob accepts "host" with car-supplied VBUS. Do not use
- * dtoverlay=dwc2 together with this overlay.
+ * Seen on a Pi 5 (kernel 6.18.65): the UDC is 1000480000.usb. The role knob
+ * accepts "host" while the car supplies VBUS and reads it back, but the
+ * controller stays a device: carlinkd forces the host mode in its registers
+ * (crates/carlink-usb/src/dwc2.rs, problem P1 in docs/SYNC4-GUIDE.md).
+ * Do not use dtoverlay=dwc2 together with this overlay.
  */
 
 / {

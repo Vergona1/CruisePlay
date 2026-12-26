@@ -1,28 +1,26 @@
-# Handoff (2026-12-24)
+# Handoff (state of 2026-12-26)
+
+New here? Read [AGENTS.md](AGENTS.md) for the code map, the commands and the rules, and [docs/SYNC4-GUIDE.md](docs/SYNC4-GUIDE.md) for how the car talks.
 
 ## Goal
-- A Pi 5 (8 GB) stays in a Ford with SYNC 4. The car sees it as an iPhone over one USB cable that also powers it.
-- iPhone pairs to the Pi over Bluetooth for calls. The Pi uses a Wi-Fi in the car.
-- Waze / Google Maps (Waydroid), Spotify, YouTube. A passenger types while driving.
-- The Sync voice button opens our own assistant: speech to `gpt-live-transcribe`, tool calls and web search by `gpt-6-luna`, spoken reply. The owner supplies the API key on the device.
+- A Raspberry Pi 5 (8 GB) stays in a Ford with SYNC 4. The car sees it as an iPhone over one USB cable that also powers it.
+- The iPhone pairs to the Pi over Bluetooth for calls. The Pi uses a Wi-Fi in the car for the internet.
+- Waze and Google Maps (Waydroid), Spotify, YouTube.
+- The voice button opens our own assistant: speech to text, tool calls, web search, spoken reply. The owner supplies the API key on the device.
 - Car data is read for the assistant, fuel routing and location.
 - Everything in Rust, low RAM use (the Android location helper is the one exception).
-- CarPlay device name, Bluetooth name and UI title should be "FordPiLink".
 
 ## Status
-- All crates are written, `carlinkd` included. Tests pass on Windows and `cargo check --workspace --target aarch64-unknown-linux-gnu` succeeds.
-- `carlinkd --simulate-for 12` runs the whole daemon against a made-up car and exits with 0 when the session was complete.
-- The audit findings in [docs/AUDIT-FINDINGS.md](docs/AUDIT-FINDINGS.md) were worked through. The independent review of `carlink-assistant` was cut short and is still open.
-- The installer, systemd units, Waydroid setup and the Android location helper are in `deploy/` and `android/`.
-- The design of [docs/design/STYLEGUIDE.md](docs/design/STYLEGUIDE.md) is in the shell. The fast start is part of `deploy/install.sh`; `sudo fordpilink boot` shows how long the last start took.
-- First run on the Pi 5 (2026-12-24): USB role switch, simulated drives, YouTube and Waydroid work there.
-- In the truck the Pi did not become USB host at the CarPlay role switch: the kernel's role knob does nothing while the car powers the port. The host mode is now forced ([docs/spec/01-usb-gadget.md](docs/spec/01-usb-gadget.md)). This has not been tried on the truck yet, and no CarPlay session in the truck is confirmed.
+- **CarPlay sessions run in one truck**: picture in both sizes, touch, music, prompts, voice button, one bridged call, position and vehicle status. What exactly was seen, and what was not, is marked in the guide.
+- The role switch works with one cable and without a battery, since the program forces the host mode itself.
+- Most of [docs/AUDIT-FINDINGS.md](docs/AUDIT-FINDINGS.md) (2026-12-23) is fixed: [the points that matter for the car](docs/SYNC4-RESEARCH.md#2-the-audit-list-today). The independent review of `carlink-assistant` was cut short.
+- The design of [docs/design/STYLEGUIDE.md](docs/design/STYLEGUIDE.md) is in the shell.
 
 ## Next steps
-1. Work through the findings of the whole-system review.
-2. Install the current version on the Pi ([deploy/README.md](deploy/README.md)).
-3. Try the forced host mode in the truck: `sudo fordpilink probe --switch` shows whether the Pi becomes USB host and survives the role switch. The truck may cut power at that moment, which would need a battery hold-up or a second power feed.
+1. The [experiments](docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments), in the order given there.
+2. A "SYNC 4" profile for the made-up car ([differences](docs/SYNC4-RESEARCH.md#5-what-the-made-up-car-does-differently)).
+3. Confirm in the truck what is newer than the last recordings: good copies and checks of files, and the map quality "Automatic".
 
-## Dev machine notes
-- `.cargo/config.toml` is deliberately not committed (it was a Windows long-path workaround).
-- `deploy/wifi/*.ps1` read Wi-Fi profiles from the local machine; their output goes outside the repository and must stay there.
+## Notes for a development machine
+- `.cargo/config.toml` is deliberately not committed (it was a Windows long-path workaround, see [docs/ARCHITECTURE.md, section 9](docs/ARCHITECTURE.md#9-build-rules)).
+- `deploy/wifi/*.ps1` read Wi-Fi profiles from the local machine. Their output goes outside the repository and must stay there.

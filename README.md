@@ -2,15 +2,24 @@
 
 A Raspberry Pi 5 device, written in Rust, that presents itself to a Ford SYNC 4 head unit as an iPhone using CarPlay, with its own apps and voice assistant.
 
-**Work in progress. It runs on a Raspberry Pi 5 with a simulated car. A CarPlay session in the truck is not confirmed yet.** See [HANDOFF.md](HANDOFF.md).
+**Work in progress. CarPlay sessions run in one 2022 full-size Ford Bronco with SYNC 4. Other vehicles are untested.** Current state for developers: [HANDOFF.md](HANDOFF.md).
+
+> ### [Guide: how Ford SYNC 4 talks to a CarPlay device](docs/SYNC4-GUIDE.md)
+> It explains step by step what SYNC 4 does on its CarPlay port, which problems came up on the Raspberry Pi 5 and how each one was fixed, and leads from an empty SD card to a picture. Start here if you want to try this with your own Ford.
+>
+> With it: the [message reference](docs/SYNC4-REFERENCE.md), and [decisions, open questions and the report template](docs/SYNC4-RESEARCH.md) for measurements from another Ford. **AI agents start at [AGENTS.md](AGENTS.md).**
 
 | Path | Contents |
 |---|---|
 | `crates/` | Rust workspace |
+| `AGENTS.md` | Start page for AI agents: code map, build and test, rules |
+| `docs/SYNC4-GUIDE.md` | How SYNC 4 communicates, problems and fixes, from an empty SD card to a picture |
+| `docs/SYNC4-REFERENCE.md` | Messages, fields, state machines, times, samples |
+| `docs/SYNC4-RESEARCH.md` | Decision log, open questions with experiments, report template |
 | `docs/ARCHITECTURE.md` | Design and crate contracts |
 | `docs/STARLINK.md` | The Starlink app |
 | `docs/design/` | Style guide of the car screen |
-| `docs/spec/` | Research notes per subsystem |
+| `docs/spec/` | Research notes per subsystem, written before the first drive |
 | `deploy/` | Installer, services, USB overlay, SD card and Wi-Fi setup scripts |
 | `android/` | Location helper for the Android apps |
 

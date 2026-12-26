@@ -204,7 +204,7 @@ be the one who owns the Pi. A tagged Pi has no owner, so it needs the list.
   opened again. With the link switched off the daemon knows its own routes only.
   UNCONFIRMED on the Pi: whether Waze keeps its route through the change.
 - `drawn <package>` looks for some seconds whether an app that was started from nothing has drawn its
-  first picture. The daemon asks again for up to 25 s: on 25 December the first picture of Waze came
+  first picture. The daemon asks again for up to 25 s: on one drive the first picture of Waze came
   9 s after its start, right after the boot. An app that has ended or shows a question of another app
   (`other`) is not waited for.
 - `has-companion` asks `pm path`: the location helper has no icon, so `waydroid

@@ -154,12 +154,15 @@ drop/IDR rules, the idle-screen rules, the standby process (on in-memory process
 PipeWire property parser, the playback and ffmpeg stall limits and the mismatch log. The video pipeline test runs without ffmpeg.
 
 Cross check: `cargo check -p carlink-media --target aarch64-unknown-linux-gnu` and clippy for
-that target (all targets, including tests) pass with no warnings. The Linux-only code has never
-been linked or run: that needs a Linux machine.
+that target (all targets, including tests) pass with no warnings. The Linux-only code is
+not covered by these tests; it runs on the Pi, in the truck in every drive.
 
 ## Needs testing in the truck or on the Pi
 
-1. **Wayland capture**: never run against a real labwc. Confirm that `HEADLESS-1`
+Capture, touch input, OpenH264 and the sound graph work in the truck (numbers:
+[guide, section 4.2](../../docs/SYNC4-GUIDE.md#42-video)). The list is from before the first drive; its details were not checked one by one.
+
+1. **Wayland capture**: confirm that `HEADLESS-1`
    (the default of `media.output_name`) is the output name, that wlr-output-management accepts the custom mode, the global names, the
    `buffer`/`buffer_done` order, `copy_with_damage` timing on a static screen, that a request
    left in flight over many polls is answered on the next screen change, the shm formats the

@@ -86,7 +86,8 @@ Both switches are off by default. The command is then ignored and nothing new
 goes to the car.
 
 - `guidance`: turns are sent, and 0x5200 without a route is answered with "no
-  route". Nothing in this project reads real turns yet.
+  route". Real turns come from `carlink-apps`, and only when `nav.control.turns` is on
+  as well (off by default).
 - `guidance_demo`: `carlinkd` shows a made-up route of 60 s, once for each link,
   from when the car asks and stands still: straight, left, right, the second
   exit of a roundabout, arrival. Every name begins with "TEST". It ends at the
@@ -196,17 +197,18 @@ retransmit packets.
 
 ## Needs truck testing
 
-These come from spec text and Ford-specific behaviour the spec leaves open.
-Each one is a tunable or a first-contact log if the car disagrees:
+SYNC 4 accepted these at every start (seen in one truck): identification before
+authentication, the 20-byte challenge for its 908-byte certificate, the advertised
+window and length, ACK-only packets on session 0, an ACK for each packet, and the
+numbers of the last ACK and the first data packet. It starts CarPlay without 0x4301.
+What was seen is in [SYNC4-GUIDE.md](../../docs/SYNC4-GUIDE.md).
 
-- Identification order: identification before authentication by default;
-  `auth_first` switches it.
-- Certificate length 908 bytes: a 20-byte challenge is sent first, then 32,
-  then 16 (`challenge_ladder_rsa`). A 607..=609-byte certificate gets 32 first.
-- Receive window advertised as 0x7F with 0xFFFF maximum length
-  (`advertised_window`, `advertised_max_len`).
-- ACK-only packets use session 0 (`ack_session`).
-- Immediate ACK policy and EAK semantics (retransmit all unacknowledged). The
+The rest comes from spec text and was not seen. Each one is a tunable or a
+first-contact log if a car disagrees:
+
+- Authentication first (`auth_first`), and the other challenge lengths: 32 and then
+  16 (`challenge_ladder_rsa`). A 607..=609-byte certificate gets 32 first.
+- EAK semantics (retransmit all unacknowledged). The
   EAK payload is logged on first contact. An EAK with nothing unacknowledged
   after its PAN ends the link (`eak_without_unacked_is_fatal`).
 - Idle timeout: `retransmit timeout x (max retransmissions + 1)` with no packet
@@ -217,8 +219,7 @@ Each one is a tunable or a first-contact log if the car disagrees:
   `OversizedPacket`. With the default limit 0xFFFF this cannot happen.
 - RST and SLP handling, and 0xA0 treated as reset. Sleep is the exact control
   byte 0x08; 0x48 is data.
-- Final ACK PSN and first data PSN. The first data packet may follow the final
-  ACK's PSN + 1 once; logged.
+- A first data packet that follows the final ACK's PSN + 1 once; logged.
 - Detect is not originated by the phone; the car's detect echo is answered
   (`echo_detect_when_open`).
 - Legacy vs modern start: the car may send 0x4301 even when not listed.

@@ -30,6 +30,7 @@ ep0 answers (ep0.rs)          role := host, verify     NCM: userspace (ncm.rs <-
 | `gadget` | Linux | configfs build (`build` -> `build_with(Layout)`, with the two fallbacks below) and teardown, FunctionFS mounts, UDC binding and unbinding, soft_connect |
 | `ffs` | Linux | device-phase ep0 loop: one event per read, one syscall per answer on the same descriptor, EL2HLT stall, failure budget, stay-device latch, line sink |
 | `role` | Linux | role knob discovery, `ensure_device` (write `device`, read back), set-verify-revert, usbcore quirks (one write, read-back), autoprobe, `power/control`, cdc_ncm module check |
+| `dwc2` | Linux (register logic: all) | forces host or device mode in the controller's registers and checks it: the kernel's knob alone does not do it while the car powers the port |
 | `host` | Linux | car discovery in sysfs (no string requests on the car, first-sighting log of every device under the controller), claim, NCM control requests, pumps, `HostCar` (the USB side of `reclaim::supervise`) |
 | `tap` | Linux | `/dev/net/tun` TAP (no PI), MAC, bring-up, frame read and write |
 | `driver` | Linux | `UsbLink::run`: the attempt loop of spec 01 section 6, the switch marker hook |
@@ -91,7 +92,7 @@ pumps and the host phase; the driver then reverts the role.
 ## NCM modes (`usb.ncm`)
 
 * `userspace` (default): the bridge claims the car's NCM control and data interfaces, sends
-  `GET_NTB_PARAMETERS` and `SET_NTB_INPUT_SIZE` on the control interface (1 s timeout each),
+  `GET_NTB_PARAMETERS` and `SET_NTB_INPUT_SIZE` on the control interface (250 ms timeout each),
   selects the data alternate setting after `usb.ncm_alt_setting_delay_ms`, then sends
   `SET_ETHERNET_PACKET_FILTER` (0x000F). Both size requests are best effort and a failure is
   logged.
@@ -188,7 +189,7 @@ Owned by `carlink-core` (`config/link.rs`). Keys this crate reads:
 * Timers: `role_switch_grace_ms` (45 s, at least 500 ms), `represent_off_ms` (1 s),
   `ack_to_host_delay_ms` (10 ms, at most 2 s, measured from the ACK), `car_enum_timeout_ms`
   (20 s), `car_enum_poll_ms` (25 ms, at least 5), `attempt_spacing_ms` (20 s).
-* Recovery: `reattach_wait_ms` (1500), `reattach_max` (3), `transfer_retries` (3).
+* Recovery: `reattach_wait_ms` (1500), `reattach_max` (3), `transfer_retries` (5).
 * `usb.ncm` (`userspace` or `kernel`), `usb.tap_name`, `usb.ncm_settle_timeout_ms` (1500, kernel
   mode), `usb.ncm_alt_setting_delay_ms` (220), `usb.ncm_rx_ntb_max` (12288, the IN request
   cap), `usb.ncm_tx_ntb_max` (15224).
@@ -207,7 +208,7 @@ Owned by `carlink-core` (`config/link.rs`). Keys this crate reads:
   (string index 4 becomes the serial plus `-R`), `max_power_ma`.
 * `usb.power.*`: `probe_log_path`, `probe_sample_ms` (10), `probe_window_ms` (2000),
   `brownout_loop_limit` (3), `switch_marker_path`. `usb.power.supply` is read by this crate:
-  with `car_vbus` (the default) a marker at the limit stops presenting; with
+  with `car_vbus` (the default) a marker at the limit delays presenting by 5 s; with
   `car_vbus_holdup` or `separate5v` it is logged and the gadget is presented again.
   `usb.power.defer_heavy_work` is read by the daemon.
 
@@ -242,10 +243,10 @@ window. A shutdown during the wait for the car or during the claim reverts the r
 device before returning.
 
 Found at start with count >= `brownout_loop_limit` under `car_vbus`, the driver
-publishes a `Backoff` status and the toast "Car cut USB power at the role switch: hold-up
-hardware or a separate 5 V feed is needed", waits two minutes and tries again. It never gives
-up: nobody is there to press a button. The marker keeps counting until a flip succeeds, so each
-later start pauses too.
+publishes a `Backoff` status and the toast "Car power dropped. Reconnecting", waits 5 s and tries
+again. It never gives up: nobody is there to press a button. The marker keeps counting until a flip
+succeeds, so each later start pauses too. In the truck these starts were not a weak supply: the
+controller had not become host ([P1](../../docs/SYNC4-GUIDE.md#p1-the-role-knob-says-host-but-there-is-no-host)).
 
 ## Gadget fallbacks
 
@@ -285,53 +286,27 @@ merging with foreign entries, the known-cars file, interface lines and hex dumps
 guard across three consecutive brown-outs, the probe verdicts, the content of the two deploy
 files, and the whole re-attach contract (`reclaim::supervise`) against a scripted car.
 
-The Linux modules (`gadget`, `ffs`, `role`, `host`, `tap`, `driver`, `probe`) have never
-executed. Their only tests are pure helpers (paths, MAC and netdev parsing, the frame limits,
+The Linux modules (`gadget`, `ffs`, `role`, `dwc2`, `host`, `tap`, `driver`, `probe`) run in the truck
+in every drive. Their tests are mostly pure helpers (paths, MAC and netdev parsing, the frame limits,
 the drop-log rate limit, the transfer-failure budget, quirk and NCM warnings, the gadget
 layouts, the probe's stop-aware sleep), and those run only on a Linux host.
 
 Cross-check: `cargo check -p carlink-usb --target aarch64-unknown-linux-gnu --all-targets`.
 
-## Needs testing in the truck or on the bench
+## What the truck has shown
 
-Every item is an assumption from spec 01 or the references; see spec 01 section 11.
-
-1. Bench (Linux PC): `lsusb -v -d 05ac:12a8` shows four configurations at high speed, and
-   `C0 53` -> `01 00 00 00`, `40 40`, `40 51 wValue=1` drops the device.
-2. `bcdUSB`: dwc2 reports `0x0200` or `0x0201` (never `0x0210`); whether SYNC 4 cares.
-3. The dwc2 role-switch knob name (`<udc>-role-switch`), and whether `host` sticks with
-   car-supplied VBUS. The overlay must be loaded.
-4. Endpoint addresses after FunctionFS autoconfiguration (spec 01 section 3.3 rule 2) and the
-   endpoint budget of config 4 (rule 6). A bind failure makes `gadget::build` retry once
-   without the PTP interrupt endpoint in configs 3 and 4; whether that fallback fires, and
-   whether the car accepts the reduced layout, shows in the log.
-5. `f_uac1` direction (`iphone` versus `orangecar`), whether the car looks at config 2 at
-   all, and the legacy-c2 fallback when `usb_f_uac1` is missing (never exercised).
-6. VBUS across the flip: `carlink-probe --switch`, verdict line, and the marker behaviour
-   after a deliberate brown-out.
-7. Car's VID:PID, interface table and alt settings (`car if` lines in the log), and whether
-   the `ak` usbcore quirk is needed. Quirks are written before every attempt; the car is
-   added to `known_cars` after its first sighting.
-8. The NCM bridge: the car's reply to GET_NTB_PARAMETERS (`dwNtbInMaxSize`,
-   `wNdpOutAlignment`) and whether it accepts SET_NTB_INPUT_SIZE (if not, the IN buffer
-   follows the car's size) and SET_ETHERNET_PACKET_FILTER; the TAP gets a link and frames
-   flow; that it accepts several datagrams per block and the datagram alignment. If the link is
-   unreliable, the next step is the kernel mode.
-9. Reconnect: ignition off and on, cable pulled, `UNBIND`/`SUSPEND` events, the re-claim after
-   a car re-presents within `reattach_wait_ms`, and the re-presenting back-off (`soft_connect`).
-10. Serial: whether the car latches a failed serial (then set `rotate_serial_on_failure`).
-11. Whether the car sends requests in configuration 0 and the cold-start timing of `40 51`.
-12. How long the marker write holds up the ACK of `40 51` on the Pi's SD card (logged), and
-    whether the car tolerates it (a `ROLE SWITCH CANCELLED` line says that it did not wait).
+The answers to the questions that stood here are in [the guide](../../docs/SYNC4-GUIDE.md#3-each-layer-in-depth):
+sections 3.2 (configurations and requests), 3.3 (role switch), 3.4 (interfaces) and 3.5 (network), with the byte level in
+[the reference](../../docs/SYNC4-REFERENCE.md#1-usb). Still open: whether the 220 ms before the alternate setting and the
+usbcore quirk are needed, `f_uac1` direction and the fallbacks below "Gadget fallbacks" (never used in the truck), whether a car
+latches a failed serial, and the kernel's `cdc_ncm`. Experiments: [E4 to E8](../../docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments).
 
 ## Known gaps
 
-* Not run here: anything that needs a real UDC, configfs, FunctionFS, sysfs or nusb device.
-  The Linux code type-checks and passes clippy for `aarch64-unknown-linux-gnu`; it has not run.
+* No test on a PC reaches a real UDC, configfs or FunctionFS. Only a Pi and a car show whether that part works.
 * `modern24` serials are 24 characters: `00008030` followed by 16 uppercase hex digits, no
   dash (the UDID of a modern iPhone without its dash, spec 01 section 1.2). The chip part
   `8030` is fixed.
 * `short17` is 17 hex characters; the real commercial-dongle shape is not known.
 * The NTB-32 encoder exists for the tests and the decoder accepts it; the bridge never
   negotiates it.
-* `carlinkd` does not consume `reattached` yet; until it does, a re-claimed car has no iAP2 link.

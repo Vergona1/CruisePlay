@@ -1808,10 +1808,10 @@ mod tests {
     #[test]
     fn device_id_decimal_and_mac_known_answer() {
         let mac = mac_from_device_id("2200601370672").expect("parses");
-        assert_eq!(mac, [0x00, 0xE0, 0x4C, 0x02, 0x8A, 0x67]);
+        assert_eq!(mac, [0x02, 0x00, 0x5E, 0x10, 0x20, 0x30]);
         assert_eq!(mac_text(&mac).to_uppercase(), "02:00:5E:10:20:30");
         assert_eq!(mac_text(&mac), "02:00:5e:10:20:30");
-        assert_eq!(device_id_from_mac(&mac), 963_347_909_223);
+        assert_eq!(device_id_from_mac(&mac), 2_200_601_370_672);
         assert!(mac_from_device_id("281474976710656").is_none(), "49 bits");
         assert!(mac_from_device_id("00:E0").is_none());
     }
@@ -1822,7 +1822,7 @@ mod tests {
         let outcome = parse_ctrl_request(ok);
         assert_eq!(
             outcome,
-            CtrlOutcome::Invite([0x00, 0xE0, 0x4C, 0x02, 0x8A, 0x67])
+            CtrlOutcome::Invite([0x02, 0x00, 0x5E, 0x10, 0x20, 0x30])
         );
         assert_eq!(outcome.reply(), b"HTTP/1.1 200 OK\r\n\r\n");
         // Header names are case-insensitive.

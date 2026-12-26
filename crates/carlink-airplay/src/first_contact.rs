@@ -330,7 +330,7 @@ mod tests {
         let dir = Path::new("logs");
         assert_eq!(
             file_path(dir, "02:00:5E:10:20:30"),
-            dir.join("first-contact-00-E0-4C-02-8A-67.log")
+            dir.join("first-contact-02-00-5E-10-20-30.log")
         );
         assert_eq!(
             file_path(dir, "../../etc/passwd"),

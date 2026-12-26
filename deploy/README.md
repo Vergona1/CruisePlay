@@ -2,9 +2,10 @@
 
 For a Raspberry Pi 5 (8 GB) with Raspberry Pi OS trixie, user `pi`, and SSH access.
 
-**Status:** it runs on a Pi 5 with a simulated car (`carlinkd --simulate`). A CarPlay session in the
-truck is not confirmed yet. What was and was not checked is listed under
-[What has been tested](#what-has-been-tested).
+**Status:** CarPlay sessions run with it in one truck with SYNC 4. What was and was not checked is
+listed under [What has been tested](#what-has-been-tested). For the first time from an empty SD card to a
+picture, stage by stage, follow [the guide](../docs/SYNC4-GUIDE.md#6-from-an-empty-sd-card-to-a-picture); this
+file has the details of the installation.
 
 ## 1. Install
 
@@ -64,9 +65,9 @@ address search. Without them the free Photon service is used.
 
 ## 3. First in the truck: the power test
 
-Do this before anything else. The truck may cut the USB power for a moment when the Pi changes
-from "phone" to "host". If it does, a Pi powered only by that cable restarts, and one cable is not
-enough. No keys, no iPhone and no Wi-Fi are needed.
+Do this before anything else in a vehicle that nobody has tried. In the one truck that was tested, one cable
+is enough: the voltage does not drop when the Pi changes from "phone" to "host". Another vehicle may differ.
+No keys, no iPhone and no Wi-Fi are needed.
 
 1. Unplug the iPhone and any other phone from the truck.
 2. On the Pi at home: `sudo fordpilink probe`, then `sudo poweroff`.
@@ -79,9 +80,9 @@ enough. No keys, no iPhone and no Wi-Fi are needed.
 | Log | Meaning |
 |---|---|
 | `window-complete`, lowest `ext5v` above 4.7 V | One cable is enough so far |
-| A run that ends right after the `ack`, and the next start says so | The truck cut the power. You need hold-up hardware or a separate 5 V supply |
+| A run that ends about 1 s after the `ack`, and the next start says so | The truck switched the port off, most likely because it saw no host. That looks like a weak supply but was none here: read [P1](../docs/SYNC4-GUIDE.md#p1-the-role-knob-says-host-but-there-is-no-host) before you buy hardware |
 | `ext5v` below 4.7 V, or `throttled` not `0x0` | The port is too weak: try `--arm-freq 1500`, then a separate supply |
-| No `ROLE SWITCH` line | The truck did not accept the Pi as a phone; keep the log, it says how far it got |
+| No `ROLE SWITCH` line | The truck did not ask, or not yet: [P2](../docs/SYNC4-GUIDE.md#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch). Keep the log, it says how far it got |
 
 Probe mode allows 3 starts, so a truck that cuts the power cannot keep the Pi restarting for ever.
 Every start uses one up, including the one at home in step 4.
@@ -90,7 +91,7 @@ With a separate 5 V supply the truck's own 5 V wire must **not** be connected to
 ground go to the truck. Then set `supply = "separate5v"` under `[usb.power]` in
 `/etc/carlink/carlink.toml`.
 
-The complete order of tests is section 10 of `docs/ARCHITECTURE.md`.
+What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/SYNC4-RESEARCH.md#6-measuring-another-ford).
 
 ## 4. iPhone, Wi-Fi and Spotify
 
@@ -131,8 +132,8 @@ also hold a Tailscale key) and the `write_files` part of `/boot/firmware/user-da
 
 ## 5. Waze and Google Maps (optional, experimental)
 
-Android runs in a container (Waydroid). It is not known to work well on a Pi 5; everything else
-works without it. Follow this order, with the screen session running:
+Android runs in a container (Waydroid). Waze ran with it in the truck
+([how fast](../docs/SYNC4-GUIDE.md#48-maps)); everything else works without it. Follow this order, with the screen session running:
 
 ```sh
 sudo bash deploy/waydroid-setup.sh check
@@ -297,8 +298,8 @@ sudo fordpilink logs        # live log
   `sudo dmesg | grep -i dwc2`.
 * **The Pi does not start after a boot change:** put the SD card in a PC and copy
   `config.txt.fordpilink-orig` over `config.txt`, and the same for `cmdline.txt`.
-* **"Car cut USB power at the role switch":** see section 3. After changing the supply, delete
-  `/var/lib/carlink/role_switch.marker`.
+* **"Car power dropped. Reconnecting":** three starts in a row ended there. See section 3 and
+  [P1](../docs/SYNC4-GUIDE.md#p1-the-role-knob-says-host-but-there-is-no-host). The program goes on by itself after 5 s.
 * **No sound in calls:** set `bluez5.enable-msbc = false` in
   `/var/lib/carlink/.config/wireplumber/wireplumber.conf.d/50-carlink.conf` and reboot. The next
   `install.sh` run puts the file back, so change `deploy/audio/` too.
@@ -345,11 +346,9 @@ sample boot files and runs the installer and uninstaller in a scratch folder.
 * On Windows (Git Bash): `bash -n` on every script and `tests/run.sh`, including install twice,
   uninstall and the refused options; `xmllint` on `labwc/rc.xml`.
 * On a Pi 5: the installer, the USB overlay and role switch, simulated drives, YouTube and Waydroid.
-* In the truck: the Pi did not become USB host at the CarPlay role switch, because the kernel's role
-  knob does nothing while the truck powers the port. `carlinkd` now forces the mode
-  (`docs/spec/01-usb-gadget.md`).
-* **Not confirmed:** that fix in the truck, and with it everything after the role switch (picture,
-  sound, touch and the voice button); Bluetooth calls without a login session; the location app.
+* In one truck: the role switch with the forced host mode, picture in both sizes, sound, touch, the
+  voice button, one bridged call, Waze. The guide marks what was [seen](../docs/SYNC4-GUIDE.md#how-sure-each-statement-is) and what was not.
+* **Not confirmed:** the repair of files after real power cuts; everything that the guide marks as CODE.
 * **Not run:** `shellcheck`. `tests/run.sh` uses it when it is installed.
 
 ### Known gaps
