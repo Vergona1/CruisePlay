@@ -20,26 +20,26 @@ What was tried, what happened, what we do now. The details of the problems are i
 
 | Question | Tried or considered | What happened | Decision | Evidence |
 |---|---|---|---|---|
-| Become USB host | Write `host` to the kernel's role knob | The knob reads `host`, no car appears, the power goes after 1.1 s | Force the mode in the controller, then check it | SEEN, [bccacb8](https://github.com/Vergona1/FordPiLink/commit/bccacb8) |
+| Become USB host | Write `host` to the kernel's role knob | The knob reads `host`, no car appears, the power goes after 1.1 s | Force the mode in the controller, then check it | SEEN, [bccacb8](https://github.com/Vergona1/CruisePlay/commit/bccacb8) |
 | The Pi restarts at the switch | Blame the supply, plan a battery | The voltage was normal | Dropped for the switch. Still the best cure for damaged files | SEEN |
-| Guard against restart loops | Pause 120 s after three failures | It also punished a crash of ours, and hid the phone from the car | 5 s, and the marker goes once the car is found | SEEN, [2267f35](https://github.com/Vergona1/FordPiLink/commit/2267f35) |
+| Guard against restart loops | Pause 120 s after three failures | It also punished a crash of ours, and hid the phone from the car | 5 s, and the marker goes once the car is found | SEEN, [2267f35](https://github.com/Vergona1/CruisePlay/commit/2267f35) |
 | When to write that marker | After the ACK | The car may cut the power first | Before the ACK. 9 to 82 ms were always accepted | SEEN |
 | No role switch request | Present the phone again quickly | The request also came by itself after 3, 11, 31 and 40 s | Wait 45 s | SEEN |
 | Network over USB | The kernel's `cdc_ncm`, or our own code | The kernel driver was never tried in the truck | Our own with a TAP. It logs every step and can claim the car again | CODE |
-| The first network block fails | End the attempt | That is a role change, which can cost the power | Repeat 5 times, then claim again without a role change | SEEN, [2267f35](https://github.com/Vergona1/FordPiLink/commit/2267f35) |
+| The first network block fails | End the attempt | That is a role change, which can cost the power | Repeat 5 times, then claim again without a role change | SEEN, [2267f35](https://github.com/Vergona1/CruisePlay/commit/2267f35) |
 | Start of CarPlay | iAP2 `4301`, the invite, our own attempt | SYNC 4 does not list `4301`. The invite works | Invite first, own attempt after 3 s | SEEN |
 | Security | Without pairing first, or pairing with a PIN | Without pairing was accepted every time | Without pairing first, the paired way in reserve | SEEN |
 | When is a session dead | Three missed `/feedback` | The car answers one by one, so a slow SETUP holds the answer back | 10 s | CODE |
-| Wide screen | Search for the right size | The car names it only after the offer | Offer `viewAreas` | SEEN, [0d656a6](https://github.com/Vergona1/FordPiLink/commit/0d656a6) |
-| Empty wide page | Look at the encoder and at Android | The session was healthy, the page empty | Name the visible area in the video header | SEEN, [b67be80](https://github.com/Vergona1/FordPiLink/commit/b67be80) |
-| Change of the area | Treat it as a new display | It would restart the encoder and Android | One stream size, only the drawing area moves | [7a2779f](https://github.com/Vergona1/FordPiLink/commit/7a2779f), [37e3c3c](https://github.com/Vergona1/FordPiLink/commit/37e3c3c) |
+| Wide screen | Search for the right size | The car names it only after the offer | Offer `viewAreas` | SEEN, [0d656a6](https://github.com/Vergona1/CruisePlay/commit/0d656a6) |
+| Empty wide page | Look at the encoder and at Android | The session was healthy, the page empty | Name the visible area in the video header | SEEN, [b67be80](https://github.com/Vergona1/CruisePlay/commit/b67be80) |
+| Change of the area | Treat it as a new display | It would restart the encoder and Android | One stream size, only the drawing area moves | [7a2779f](https://github.com/Vergona1/CruisePlay/commit/7a2779f), [37e3c3c](https://github.com/Vergona1/CruisePlay/commit/37e3c3c) |
 | Video encoder | Hardware, `ffmpeg` with x264, OpenH264 | The Pi 5 has no H.264 encoder in hardware. Each IDR on request restarts `ffmpeg` | OpenH264, one thread, one slice | CODE |
-| Capture and encoding | One after the other | 13 to 16 pictures a second | Two threads, the newest picture wins | SEEN, [dc041b2](https://github.com/Vergona1/FordPiLink/commit/dc041b2) |
-| Automatic sharpness of maps | Aim at 30 pictures a second; later never go back up | Maps became coarser than needed | Stay sharp, step down only below 20 | [7fdd175](https://github.com/Vergona1/FordPiLink/commit/7fdd175), [ce5326e](https://github.com/Vergona1/FordPiLink/commit/ce5326e), [8f0815b](https://github.com/Vergona1/FordPiLink/commit/8f0815b) |
-| Waze without roads | Force a redraw | No effect | Off. The cause was a damaged file | SEEN, [1d44722](https://github.com/Vergona1/FordPiLink/commit/1d44722) |
-| Speed | Take the newest slot of `PASCD` | The last slots are empty and say 0 | The last slot that is not zero | [98e457e](https://github.com/Vergona1/FordPiLink/commit/98e457e) |
-| Speech | Drop the oldest sound when the buffer is full | Words were lost | Slow the sender down, drop nothing | SEEN, [42f4341](https://github.com/Vergona1/FordPiLink/commit/42f4341) |
-| Prepare for the cut | Close the apps in P | P does not mean that the drive is over | Only write and copy. Nothing closes | [d830520](https://github.com/Vergona1/FordPiLink/commit/d830520), [4bca96f](https://github.com/Vergona1/FordPiLink/commit/4bca96f) |
+| Capture and encoding | One after the other | 13 to 16 pictures a second | Two threads, the newest picture wins | SEEN, [dc041b2](https://github.com/Vergona1/CruisePlay/commit/dc041b2) |
+| Automatic sharpness of maps | Aim at 30 pictures a second; later never go back up | Maps became coarser than needed | Stay sharp, step down only below 20 | [7fdd175](https://github.com/Vergona1/CruisePlay/commit/7fdd175), [ce5326e](https://github.com/Vergona1/CruisePlay/commit/ce5326e), [8f0815b](https://github.com/Vergona1/CruisePlay/commit/8f0815b) |
+| Waze without roads | Force a redraw | No effect | Off. The cause was a damaged file | SEEN, [1d44722](https://github.com/Vergona1/CruisePlay/commit/1d44722) |
+| Speed | Take the newest slot of `PASCD` | The last slots are empty and say 0 | The last slot that is not zero | [98e457e](https://github.com/Vergona1/CruisePlay/commit/98e457e) |
+| Speech | Drop the oldest sound when the buffer is full | Words were lost | Slow the sender down, drop nothing | SEEN, [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) |
+| Prepare for the cut | Close the apps in P | P does not mean that the drive is over | Only write and copy. Nothing closes | [d830520](https://github.com/Vergona1/CruisePlay/commit/d830520), [4bca96f](https://github.com/Vergona1/CruisePlay/commit/4bca96f) |
 | Files that survive | A read-only system, `data=journal`, the browser cache in memory, a card for constant writing | Considered, not built | See [ARCHITECTURE.md, 3.10](ARCHITECTURE.md#310-power-cuts) | |
 | Restart without losing power | Leave the Pi as host for the next process | Not built, the reaction of SYNC is unknown | Open: experiment E1 | |
 
@@ -191,7 +191,7 @@ VEHICLE
   AirPlay version of the car, if known:
 COMPUTER
   Board, OS version, kernel version:
-  Version (commit) of FordPiLink:
+  Version (commit) of CruisePlay:
   Power: car port only / separate supply
 USB
   Configuration chosen:

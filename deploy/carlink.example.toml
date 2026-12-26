@@ -82,7 +82,7 @@ defer_heavy_work = true
 start_strategy = "reject_start_session"
 persist_strategy = true
 strategy_path = "/var/lib/carlink/iap2_strategy.json"
-device_name = "FordPiLink"
+device_name = "CruisePlay"
 request_location = true
 location_sentences = [
     "GPGGA",
@@ -158,7 +158,7 @@ os_version = "15.0.2"
 os_build = "19A404"
 model = "iPhone8.1"
 device_info_model = "D84AP"
-name = "FordPiLink"
+name = "CruisePlay"
 identity_path = "/var/lib/carlink/carplay_identity.json"
 
 [carplay.video]
@@ -223,7 +223,7 @@ audio_block_ms = 10
 silence_gate_ms = 3000
 
 [shell]
-title = "FordPiLink"
+title = "CruisePlay"
 ipc_addr = "127.0.0.1:8790"
 spawn = true
 command = "/usr/local/bin/carlink-shell"
@@ -372,7 +372,7 @@ max_input_chars = 2048
 enabled = true
 backend = "auto"
 adapter = "hci0"
-alias = "FordPiLink"
+alias = "CruisePlay"
 pairing_timeout_s = 180
 auto_accept_pairing = false
 bluetooth = true

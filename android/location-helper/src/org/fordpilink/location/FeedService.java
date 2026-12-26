@@ -21,7 +21,7 @@ import android.util.Log;
  * {@code control_off} (true) ends that.
  */
 public final class FeedService extends Service {
-    static final String TAG = "FordPiLinkLocation";
+    static final String TAG = "CruisePlayLocation";
 
     private static final int NOTIFICATION_ID = 1;
     private static final String KEY_HOST = "host";
@@ -204,7 +204,7 @@ public final class FeedService extends Service {
     private Notification notification() {
         return Modern.notification(this)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-                .setContentTitle("FordPiLink location")
+                .setContentTitle("CruisePlay location")
                 .setContentText(shownText)
                 .setPriority(Notification.PRIORITY_MIN)
                 .setOngoing(true)

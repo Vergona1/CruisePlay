@@ -95,7 +95,7 @@ fn plain(text: &str) -> String {
 pub async fn run(addr: &str) -> anyhow::Result<()> {
     let mut stream = TcpStream::connect(addr)
         .await
-        .context("the FordPiLink daemon is not running")?;
+        .context("the CruisePlay daemon is not running")?;
     send(
         &mut stream,
         &ShellCommand::Hello {

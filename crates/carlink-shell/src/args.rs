@@ -35,7 +35,7 @@ pub enum ExternalMode {
 #[command(
     name = "carlink-shell",
     version,
-    about = "FordPiLink on-screen UI (talks to carlinkd over loopback IPC)"
+    about = "CruisePlay on-screen UI (talks to carlinkd over loopback IPC)"
 )]
 pub struct Cli {
     /// Daemon IPC address, loopback only. Defaults to `shell.ipc_addr` in the

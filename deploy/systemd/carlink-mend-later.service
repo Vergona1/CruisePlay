@@ -1,5 +1,5 @@
 [Unit]
-Description=FordPiLink check of the sign-ins of the browser and of Android after a power cut
+Description=CruisePlay check of the sign-ins of the browser and of Android after a power cut
 # Beside the start of the car's picture. Android and Chromium start some seconds later; one
 # that runs already is left alone.
 After=carlink-mend.service

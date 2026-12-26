@@ -24,7 +24,7 @@
 //! secret files and the atomic file writer.
 
 /// The product name: what the car, the phone and the UI title show.
-pub const PRODUCT_NAME: &str = "FordPiLink";
+pub const PRODUCT_NAME: &str = "CruisePlay";
 
 pub mod android;
 pub mod apps;

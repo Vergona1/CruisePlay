@@ -1,5 +1,5 @@
 [Unit]
-Description=FordPiLink daemon (USB, CarPlay session, audio, phone, assistant)
+Description=CruisePlay daemon (USB, CarPlay session, audio, phone, assistant)
 # Presents the USB gadget as early as possible: no ordering on network,
 # Bluetooth, time sync, the compositor or the user manager. That one provides
 # PipeWire and the session bus; the daemon tries again until they are there.

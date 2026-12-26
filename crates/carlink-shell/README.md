@@ -1,6 +1,6 @@
 # carlink-shell
 
-The on-screen UI of FordPiLink: the launcher, destination search with its own
+The on-screen UI of CruisePlay: the launcher, destination search with its own
 keyboard, now playing, YouTube controls, phone, the assistant overlay, the
 pairing code, and settings with the Spotify sign-ins. It runs on the Pi's car display and talks to
 `carlinkd` over JSON lines on loopback TCP (`carlink_core::ipc`, version 1).
@@ -43,7 +43,7 @@ keys) never are.
 Keys read from the shared TOML file (see `carlink_core::config`):
 
 - `[shell]`
-  - `title`: the window title and the name on the "connecting" cover (default `FordPiLink`). The app id stays `carlink-shell`, because the labwc rules match it.
+  - `title`: the window title and the name on the "connecting" cover (default `CruisePlay`). The app id stays `carlink-shell`, because the labwc rules match it.
   - `ipc_addr`: daemon address (default `127.0.0.1:8790`), read here and by `carlinkd`. Must be loopback.
   - `spawn`, `command`: read by `carlinkd`, which starts this shell. The shell does not read them.
   - `dev_width`, `dev_height`: window size without `--size` until a daemon is connected. The daemon has its standby size from the same keys until a car was there (default 1280x720; each side is kept within 320 to 4096).

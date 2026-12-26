@@ -426,8 +426,8 @@ Before:
    Restart `carlinkd`. If the file has its own `assistant.responses.instructions`, compare them with
    `deploy/carlink.example.toml`: the sentences about stops and reports are new.
 3. `journalctl -u carlinkd | grep "the app in Android is linked"` has to show a line within a few
-   minutes after Android has started. If not: `sudo waydroid shell -- logcat -s FordPiLinkLocation`,
-   and look in Android's settings under Accessibility for "FordPiLink voice control".
+   minutes after Android has started. If not: `sudo waydroid shell -- logcat -s CruisePlayLocation`,
+   and look in Android's settings under Accessibility for "CruisePlay voice control".
 
 Then, one after the other, from harmless to visible. After each, look at Waze: the map has to be back.
 
@@ -479,7 +479,7 @@ programs, where the token is for a moment. Without it, it may.
 
 **To turn it all off** set `enabled = false` and restart `carlinkd`. When Android next runs, the daemon
 switches the accessibility service of the helper app off and has the app forget its token; services of
-other apps stay on. Check it in Android's settings under Accessibility: "FordPiLink voice control" has to
+other apps stay on. Check it in Android's settings under Accessibility: "CruisePlay voice control" has to
 be off. With an older `carlink-intent`, or while `carlinkd` does not run, switch it off there by hand.
 
 ## The next turn

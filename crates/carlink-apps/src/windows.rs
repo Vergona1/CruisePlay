@@ -567,7 +567,7 @@ mod tests {
             ("chromium", "Log in - Spotify", Window::SignIn),
             ("Waydroid", "Waydroid", Window::of(&AppId::Waze)),
             ("waydroid.com.waze", "Waze", Window::of(&AppId::Waze)),
-            ("carlink-shell", "FordPiLink", Window::Shell),
+            ("carlink-shell", "CruisePlay", Window::Shell),
         ];
         for (id, title, expected) in windows {
             for window in [

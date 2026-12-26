@@ -1,5 +1,5 @@
 # Prepares a freshly imaged (never booted) Raspberry Pi OS SD card for headless
-# first boot: hostname "fordpilink", user "pi" with SSH-key-only login, SSH on, and
+# first boot: hostname "cruiseplay", user "pi" with SSH-key-only login, SSH on, and
 # every Wi-Fi network saved on this laptop installed with auto-connect.
 #
 # Run from an ELEVATED PowerShell (needed to read saved Wi-Fi passwords):
@@ -12,7 +12,7 @@
 
 param(
     [Parameter(Mandatory = $true)][string]$Drive,
-    [string]$Hostname = "fordpilink",
+    [string]$Hostname = "cruiseplay",
     [string]$User = "pi",
     [string]$WifiCountry = "US",
     [string]$PublicKeyFile = (Join-Path $env:USERPROFILE ".ssh\carlink_pi_ed25519.pub"),
@@ -40,7 +40,7 @@ $y += "hostname: $Hostname$nl"
 $y += "manage_etc_hosts: true$nl"
 $y += "users:$nl"
 $y += "  - name: $User$nl"
-$y += "    gecos: FordPiLink$nl"
+$y += "    gecos: CruisePlay$nl"
 $y += "    groups: [adm, dialout, cdrom, sudo, audio, video, plugdev, games, users, input, render, netdev, gpio, i2c, spi, bluetooth]$nl"
 $y += "    shell: /bin/bash$nl"
 $y += "    lock_passwd: true$nl"
@@ -66,7 +66,7 @@ if ($Tailscale) {
 }
 
 # Diagnostics: the Pi writes a status report onto the card's boot partition
-# (readable from Windows as fordpilink-diag.txt) 1, 4 and 9 minutes after boot,
+# (readable from Windows as cruiseplay-diag.txt) 1, 4 and 9 minutes after boot,
 # so a Pi that never shows up on the network can still be diagnosed.
 $diagScript = "#!/bin/sh$nl" +
     "for t in 60 180 300; do$nl" +
@@ -82,7 +82,7 @@ $diagScript = "#!/bin/sh$nl" +
     "    journalctl -u tailscale-bootstrap --no-pager -n 30 2>&1$nl" +
     "    journalctl -u NetworkManager --no-pager -n 40 2>&1$nl" +
     "    grep -i -E `"warn|error|fail`" /var/log/cloud-init.log 2>/dev/null | tail -30$nl" +
-    "  } > /boot/firmware/fordpilink-diag.txt 2>&1$nl" +
+    "  } > /boot/firmware/cruiseplay-diag.txt 2>&1$nl" +
     "  sync$nl" +
     "done$nl"
 
@@ -91,7 +91,7 @@ Get-ChildItem $WifiDir -Filter *.nmconnection -ErrorAction SilentlyContinue | Re
 $files = @(Get-ChildItem $WifiDir -Filter *.nmconnection -ErrorAction SilentlyContinue)
 if ($true) {
     $y += "write_files:$nl"
-    $y += "  - path: /usr/local/sbin/fordpilink-diag.sh$nl"
+    $y += "  - path: /usr/local/sbin/cruiseplay-diag.sh$nl"
     $y += "    owner: root:root$nl"
     $y += "    permissions: '0755'$nl"
     $y += "    encoding: b64$nl"
@@ -117,7 +117,7 @@ if ($files.Count -eq 0) {
 }
 
 $y += "runcmd:$nl"
-$y += "  - [systemd-run, --unit=fordpilink-diag, /usr/local/sbin/fordpilink-diag.sh]$nl"
+$y += "  - [systemd-run, --unit=cruiseplay-diag, /usr/local/sbin/cruiseplay-diag.sh]$nl"
 $y += "  - [raspi-config, nonint, do_wifi_country, $WifiCountry]$nl"
 $y += "  - [rfkill, unblock, wifi]$nl"
 $y += "  - [nmcli, connection, reload]$nl"
@@ -142,7 +142,7 @@ if (-not (Test-Path $backup)) { Copy-Item -LiteralPath $userData -Destination $b
 # Second, cloud-init-independent path: a one-shot script on the boot partition
 # that the Pi runs as root on its next boot (systemd.run= on the kernel command
 # line), then removes itself and reboots.
-$bl = Join-Path "$Drive\" "fordpilink"
+$bl = Join-Path "$Drive\" "cruiseplay"
 $enc = New-Object System.Text.UTF8Encoding($false)
 if (Test-Path $bl) { Remove-Item -Recurse -Force $bl }
 New-Item -ItemType Directory -Force (Join-Path $bl "wifi") | Out-Null
@@ -156,7 +156,7 @@ foreach ($f in $files) { Copy-Item -LiteralPath $f.FullName -Destination (Join-P
 $cmdlineFile = Join-Path "$Drive\" "cmdline.txt"
 $cmd = (Get-Content -LiteralPath $cmdlineFile -Raw).Trim()
 $cmd = $cmd -replace " systemd\.run=\S+", "" -replace " systemd\.run_success_action=\S+", "" -replace " systemd\.run_failure_action=\S+", "" -replace " systemd\.unit=kernel-command-line\.target", ""
-$cmd += " systemd.run=/boot/firmware/fordpilink/firstrun.sh systemd.run_success_action=reboot systemd.run_failure_action=reboot systemd.unit=kernel-command-line.target"
+$cmd += " systemd.run=/boot/firmware/cruiseplay/firstrun.sh systemd.run_success_action=reboot systemd.run_failure_action=reboot systemd.unit=kernel-command-line.target"
 [IO.File]::WriteAllText($cmdlineFile, "$cmd$nl", $enc)
 
 Write-Host "SD card $Drive prepared: host '$Hostname', user '$User', SSH key login, $($files.Count) Wi-Fi network(s)."

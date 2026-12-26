@@ -32,7 +32,7 @@ a capable hobbyist, a researcher or an AI agent who starts from nothing.
 
 ## 1. What this is and what it was tested with
 
-FordPiLink is a program in Rust. A Raspberry Pi 5 plays the **phone's** side of wired CarPlay. The car shows
+CruisePlay is a program in Rust. A Raspberry Pi 5 plays the **phone's** side of wired CarPlay. The car shows
 the picture of the Pi, plays its sound and sends it touches, the voice button, position and gear.
 
 | Part | Tested with |
@@ -808,11 +808,11 @@ The numbers are fixed names, given as the problems were written down. The text b
 - **Fix.** After writing the knob, set the "force host" bit in the controller (register `GUSBCFG`, bit 29, with bit 30 cleared) through `/dev/mem`. Then wait until
   `GINTSTS` bit 0 reports host mode. The program needs `cap_sys_rawio` for this. It first checks that the address really belongs to such a controller.
 - **Check.** Good: the log says `is host after 100 ms (forced, the kernel had left it)`. Bad: the knob says `host` and no USB device appears.
-- **Where.** [dwc2.rs](../crates/carlink-usb/src/dwc2.rs), commit [bccacb8](https://github.com/Vergona1/FordPiLink/commit/bccacb8). SEEN.
+- **Where.** [dwc2.rs](../crates/carlink-usb/src/dwc2.rs), commit [bccacb8](https://github.com/Vergona1/CruisePlay/commit/bccacb8). SEEN.
 
 Our own guard made it worse at first. After three such starts it paused for two minutes and asked for power hardware, also after a plain crash. The pause is now 5 s, and the
 marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/src/boot.rs), commit
-[2267f35](https://github.com/Vergona1/FordPiLink/commit/2267f35).
+[2267f35](https://github.com/Vergona1/CruisePlay/commit/2267f35).
 
 #### P2. The car sees the phone but does not ask for the role switch
 
@@ -829,7 +829,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Symptom.** A panic in the same second as "car found", then the power goes.
 - **Cause.** The USB library `nusb` was built without its `tokio` feature. The simulated car never opens a real USB device, so no test found it.
 - **Fix.** Switch the feature on, and test with a real USB device once.
-- **Where.** Commit [726fef8](https://github.com/Vergona1/FordPiLink/commit/726fef8), test in [host.rs](../crates/carlink-usb/src/host.rs). SEEN.
+- **Where.** Commit [726fef8](https://github.com/Vergona1/CruisePlay/commit/726fef8), test in [host.rs](../crates/carlink-usb/src/host.rs). SEEN.
 - **Lesson.** A simulator does not replace the first real device.
 
 #### P4. Restarting the program costs the power
@@ -850,7 +850,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
   truck once: claimed again after 0.23 s, picture 3.9 s later.
 - **Check.** One error followed by `first network frame sent` is harmless. `car re-claimed (1 of 3)` is the harder case.
 - **Where.** [host.rs](../crates/carlink-usb/src/host.rs), [reclaim.rs](../crates/carlink-usb/src/reclaim.rs), commit
-  [2267f35](https://github.com/Vergona1/FordPiLink/commit/2267f35). SEEN.
+  [2267f35](https://github.com/Vergona1/CruisePlay/commit/2267f35). SEEN.
 
 #### P8. Undervoltage under load
 
@@ -858,7 +858,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Cause.** A Pi 5 under full load can need more than the port gives.
 - **Fix.** Never compile or run `apt` on the truck's power. If it still happens, `install.sh --arm-freq 1500` limits the clock. Waze still ran at about 27 pictures a second with
   that limit (SEEN). That it cures the undervoltage was not measured.
-- **Check.** `sudo fordpilink status` shows the voltage and the `throttled` value.
+- **Check.** `sudo cruiseplay status` shows the voltage and the `throttled` value.
 
 #### P18. A copied program file does not start CarPlay
 
@@ -892,7 +892,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Cause.** The car answers requests strictly one after another. A `/feedback` that is sent during a slow SETUP is answered only after it, once 567 ms later (SEEN).
 - **Fix.** Only one open `/feedback` at a time, and 10 s of patience in place of 3.
 - **Check.** `the car is slow to answer /feedback` is a warning, not the end.
-- **Where.** [session.rs](../crates/carlink-airplay/src/session.rs), commit [2267f35](https://github.com/Vergona1/FordPiLink/commit/2267f35). CODE.
+- **Where.** [session.rs](../crates/carlink-airplay/src/session.rs), commit [2267f35](https://github.com/Vergona1/CruisePlay/commit/2267f35). CODE.
 
 ### 5.4 Power cuts, files, clock and vehicle data
 
@@ -902,7 +902,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Cause.** Every drive ends with a hard power cut, and what was being written at that moment is broken.
 - **Fix (CODE).** Write early, keep good copies, check at each start: [section 4.9](#49-park-and-the-end-of-a-drive). Own files are written as a new file, `fsync`, rename, `fsync` of the folder
   ([fsutil.rs](../crates/carlink-core/src/fsutil.rs)).
-- **Where.** First commit [d830520](https://github.com/Vergona1/FordPiLink/commit/d830520).
+- **Where.** First commit [d830520](https://github.com/Vergona1/CruisePlay/commit/d830520).
 
 **What this cannot do**
 
@@ -942,7 +942,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
   `same`.
 - **Not confirmed on the Pi:** where the two small databases of Waze really are (`missing` is a normal answer), and how long the checks take.
 - **Where.** [map_care.rs](../crates/carlink-apps/src/map_care.rs), [files.rs](../crates/carlink-apps/src/bin/carlink-intent/files.rs), commits
-  [1d44722](https://github.com/Vergona1/FordPiLink/commit/1d44722) and [0610062](https://github.com/Vergona1/FordPiLink/commit/0610062).
+  [1d44722](https://github.com/Vergona1/CruisePlay/commit/1d44722) and [0610062](https://github.com/Vergona1/CruisePlay/commit/0610062).
 
 **How to check the database of any app safely**
 
@@ -957,7 +957,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 
 - **Cause.** `PASCD` has ten slots, but the last ones are empty and say 0. Reading the last slot gives 0.
 - **Fix.** Take the last slot that is not zero. When all are zero, the truck stands. A stop shows one report late at most.
-- **Where.** [nmea.rs](../crates/carlink-vehicle/src/nmea.rs), commit [98e457e](https://github.com/Vergona1/FordPiLink/commit/98e457e). The sentence is SEEN, the fix is CODE.
+- **Where.** [nmea.rs](../crates/carlink-vehicle/src/nmea.rs), commit [98e457e](https://github.com/Vergona1/CruisePlay/commit/98e457e). The sentence is SEEN, the fix is CODE.
 
 #### P12. The clock is wrong after every start
 
@@ -976,7 +976,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Fix.** Offer it in the first SETUP: `view_areas = true`.
 - **Check.** `enabled_features=Some("viewAreas")` and `screen of the car width=1920 height=886`.
 - **Proof.** On one day the setting was switched between starts. Off: 5 sessions with 1334 x 882. On: 5 sessions with 1920 x 886. The size followed the offer every time (SEEN).
-- **Where.** [session.rs](../crates/carlink-airplay/src/session.rs), commit [0d656a6](https://github.com/Vergona1/FordPiLink/commit/0d656a6). SEEN.
+- **Where.** [session.rs](../crates/carlink-airplay/src/session.rs), commit [0d656a6](https://github.com/Vergona1/CruisePlay/commit/0d656a6). SEEN.
 
 #### P14. Wide layout accepted, but the page is empty
 
@@ -984,11 +984,11 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Cause.** Very likely the visible area in the video header was left at zero, so the car did not know what to show. We never went back to test the zeros again.
 - **Fix.** Fill in bytes 32 to 47 ([section 4.2](#42-video)). Send a new header and an IDR after **every** `updateViewArea`, also when nothing changed.
 - **Check.** The log line `header of the VideoConfig bytes_16_to_48`. Zeros in the second half are the fault. Compare it with the [test vectors](SYNC4-REFERENCE.md#8-video).
-- **Where.** [screen.rs](../crates/carlink-airplay/src/screen.rs), commit [b67be80](https://github.com/Vergona1/FordPiLink/commit/b67be80). The owner confirmed the big picture (SEEN).
+- **Where.** [screen.rs](../crates/carlink-airplay/src/screen.rs), commit [b67be80](https://github.com/Vergona1/CruisePlay/commit/b67be80). The owner confirmed the big picture (SEEN).
 - **Lesson.** A healthy connection says nothing about the picture. Somebody has to look.
 
 A related trap: do not treat a new area as a new display. The first design would have restarted the encoder and the Android apps for each change. Now the stream keeps its size and only the drawing area
-moves: commits [7a2779f](https://github.com/Vergona1/FordPiLink/commit/7a2779f) and [37e3c3c](https://github.com/Vergona1/FordPiLink/commit/37e3c3c). SEEN.
+moves: commits [7a2779f](https://github.com/Vergona1/CruisePlay/commit/7a2779f) and [37e3c3c](https://github.com/Vergona1/CruisePlay/commit/37e3c3c). SEEN.
 
 #### P15. The picture stutters
 
@@ -997,17 +997,17 @@ moves: commits [7a2779f](https://github.com/Vergona1/FordPiLink/commit/7a2779f) 
 
 | Step | Where |
 |---|---|
-| Capture and encoding in two threads, always the newest picture | [video.rs](../crates/carlink-media/src/video.rs), [dc041b2](https://github.com/Vergona1/FordPiLink/commit/dc041b2) |
+| Capture and encoding in two threads, always the newest picture | [video.rs](../crates/carlink-media/src/video.rs), [dc041b2](https://github.com/Vergona1/CruisePlay/commit/dc041b2) |
 | Ask for the next picture in step with the screen | [pacing.rs](../crates/carlink-media/src/pacing.rs) |
-| Draw at 30 pictures a second, as the car takes them, not at 60 | [77140a0](https://github.com/Vergona1/FordPiLink/commit/77140a0) |
-| Android draws a smaller picture and enlarges it | [37e3c3c](https://github.com/Vergona1/FordPiLink/commit/37e3c3c) |
-| "Automatic" map quality, [section 4.8](#48-maps) | [sharpness.rs](../crates/carlink-apps/src/sharpness.rs), [8f0815b](https://github.com/Vergona1/FordPiLink/commit/8f0815b) |
+| Draw at 30 pictures a second, as the car takes them, not at 60 | [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) |
+| Android draws a smaller picture and enlarges it | [37e3c3c](https://github.com/Vergona1/CruisePlay/commit/37e3c3c) |
+| "Automatic" map quality, [section 4.8](#48-maps) | [sharpness.rs](../crates/carlink-apps/src/sharpness.rs), [8f0815b](https://github.com/Vergona1/CruisePlay/commit/8f0815b) |
 | Picture and sound go before the apps when the processor is busy | [priority.rs](../crates/carlink-media/src/priority.rs) |
 
 - **Check.** The log line `video timing (p50/p95/max)`, every 10 s. A high `capture_wait_ms` with a moving map means that the app is slow. A high `encode_ms` or `replaced` means that the Pi is
   overloaded.
 - **A map that blurs in turns.** More bits for larger pictures and a limit on how coarse a picture may get (`encoder_max_qp = 42`):
-  [cf676cd](https://github.com/Vergona1/FordPiLink/commit/cf676cd). The values are chosen, not measured in the truck (CODE).
+  [cf676cd](https://github.com/Vergona1/CruisePlay/commit/cf676cd). The values are chosen, not measured in the truck (CODE).
 
 #### P20. An app has the wrong size or place
 
@@ -1016,9 +1016,9 @@ moves: commits [7a2779f](https://github.com/Vergona1/FordPiLink/commit/7a2779f) 
 | You see | Cause | Fix | Mark |
 |---|---|---|---|
 | The launcher has the wrong width for a moment after a switch | The compositor gives the window its old size once more | Ask for the size again. Log: `the window has another size; asking again` | SEEN |
-| An app stays narrow after the switch to wide | Android's window was started too narrow and cannot grow | Start it with the largest area: [37e3c3c](https://github.com/Vergona1/FordPiLink/commit/37e3c3c) | CODE |
+| An app stays narrow after the switch to wide | Android's window was started too narrow and cannot grow | Start it with the largest area: [37e3c3c](https://github.com/Vergona1/CruisePlay/commit/37e3c3c) | CODE |
 | An app lies under the side bar or is cut at the left | Android centres its picture and the window was not moved | Formula in 4.7. Log: `Android's window has no place that fits this screen` | CODE |
-| Everything in Android is huge or tiny | Size changed without density | Change both: [ef19392](https://github.com/Vergona1/FordPiLink/commit/ef19392) | CODE |
+| Everything in Android is huge or tiny | Size changed without density | Change both: [ef19392](https://github.com/Vergona1/CruisePlay/commit/ef19392) | CODE |
 | A black border at the right or bottom | The capture is smaller than the encoder | Log: `captured frames are smaller than the encoder size; the rest is black` | CODE |
 | Taps hit the wrong place in the small layout | Touch scaled to 1334, not to 1920 | [4.3](#43-touch-and-buttons) | CODE |
 
@@ -1028,10 +1028,10 @@ moves: commits [7a2779f](https://github.com/Vergona1/FordPiLink/commit/7a2779f) 
 
 | Symptom | Cause | Fix | Mark |
 |---|---|---|---|
-| Words missing in spoken answers | Answers arrive faster than they are spoken, and the full buffer dropped the oldest | Never drop speech; stop reading while the buffer is full. [42f4341](https://github.com/Vergona1/FordPiLink/commit/42f4341) | SEEN |
-| Short holes in music | Only 20 ms of cushion | 120 ms, filled again after a hole. [42f4341](https://github.com/Vergona1/FordPiLink/commit/42f4341) | SEEN |
-| Music stops for 5 s without a sound | A silent ringtone player took the main stream | Open the ringtone only for real sound. [77140a0](https://github.com/Vergona1/FordPiLink/commit/77140a0) | Fault SEEN, fix CODE |
-| No spoken turns while the radio plays | Waze plays into the music stream, which is closed then | Send sound after a silence as a prompt on stream 101. [77140a0](https://github.com/Vergona1/FordPiLink/commit/77140a0) | CODE |
+| Words missing in spoken answers | Answers arrive faster than they are spoken, and the full buffer dropped the oldest | Never drop speech; stop reading while the buffer is full. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
+| Short holes in music | Only 20 ms of cushion | 120 ms, filled again after a hole. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
+| Music stops for 5 s without a sound | A silent ringtone player took the main stream | Open the ringtone only for real sound. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | Fault SEEN, fix CODE |
+| No spoken turns while the radio plays | Waze plays into the music stream, which is closed then | Send sound after a silence as a prompt on stream 101. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | CODE |
 
 **Check.** `speech played ... received_ms played_ms dropped_ms`: the last number must be 0. `audio playout underruns=` appears only when something went wrong.
 
@@ -1040,8 +1040,8 @@ moves: commits [7a2779f](https://github.com/Vergona1/FordPiLink/commit/7a2779f) 
 - **Symptom.** One second after connecting, the call is gone from the screen and all Bluetooth sound is dead.
 - **Cause.** The sound server's Bluetooth part (WirePlumber) crashed when we asked for the call's sound before the phone had opened it. It crashed once in the recordings (SEEN).
 - **Fix.** Ask only after the phone has opened call sound once. A service that restarts does not mean that the call is over:
-  [625e224](https://github.com/Vergona1/FordPiLink/commit/625e224), [2879446](https://github.com/Vergona1/FordPiLink/commit/2879446). CODE.
-- **Two kits.** When the car takes the sound of a call, leave it there until the driver asks for it: [8542d18](https://github.com/Vergona1/FordPiLink/commit/8542d18). CODE, from one recorded call.
+  [625e224](https://github.com/Vergona1/CruisePlay/commit/625e224), [2879446](https://github.com/Vergona1/CruisePlay/commit/2879446). CODE.
+- **Two kits.** When the car takes the sound of a call, leave it there until the driver asks for it: [8542d18](https://github.com/Vergona1/CruisePlay/commit/8542d18). CODE, from one recorded call.
 
 ---
 
@@ -1062,8 +1062,8 @@ Work through the stages in order. Each one has a goal, the commands, what you sh
 **Goal:** the program works on your PC with a made-up car. You need git and Rust 1.90 or newer. On Debian also `build-essential`, `pkg-config`, `cmake` and `clang`. On Windows Rust needs a linker: the C++ build tools of Visual Studio.
 
 ```sh
-git clone https://github.com/Vergona1/FordPiLink.git
-cd FordPiLink
+git clone https://github.com/Vergona1/CruisePlay.git
+cd CruisePlay
 cargo run -p carlinkd -- --simulate-for 30
 ```
 
@@ -1094,18 +1094,18 @@ uname -m && . /etc/os-release && echo "$VERSION_CODENAME"
 On the PC, in PowerShell, in the project folder:
 
 ```powershell
-tar --exclude=./target --exclude=./.git --exclude=./.cargo -cf $env:TEMP\fordpilink.tar .
-scp $env:TEMP\fordpilink.tar pi@<your-pi>.local:
+tar --exclude=./target --exclude=./.git --exclude=./.cargo -cf $env:TEMP\cruiseplay.tar .
+scp $env:TEMP\cruiseplay.tar pi@<your-pi>.local:
 ```
 
 On the Pi:
 
 ```sh
-mkdir -p ~/FordPiLink && tar -xmf ~/fordpilink.tar -C ~/FordPiLink && cd ~/FordPiLink
+mkdir -p ~/CruisePlay && tar -xmf ~/cruiseplay.tar -C ~/CruisePlay && cd ~/CruisePlay
 sudo bash deploy/install.sh --dry-run
 sudo bash deploy/install.sh
 sudo reboot
-sudo fordpilink status
+sudo cruiseplay status
 ```
 
 **You should see:** `carlinkd` active, a USB role knob that ends in `-role-switch`, and a list of `capabilities`.
@@ -1135,9 +1135,9 @@ sudo systemctl start carlinkd
 **Goal:** the truck takes the Pi for a phone.
 
 1. Unplug every phone from the truck.
-2. At home: `sudo fordpilink probe`, then `sudo poweroff`.
+2. At home: `sudo cruiseplay probe`, then `sudo poweroff`.
 3. Park outside with the engine on. Plug the Pi into the CarPlay data port. Wait 3 minutes.
-4. At home again: `sudo fordpilink probe-log`
+4. At home again: `sudo cruiseplay probe-log`
 
 **You should see:** `C0 53`, and a line with `ROLE SWITCH`.
 
@@ -1149,7 +1149,7 @@ sudo systemctl start carlinkd
 
 ### Stage 5. Second visit: switch the role
 
-**Goal:** the Pi is host, and the power holds. The same steps with `sudo fordpilink probe --switch`.
+**Goal:** the Pi is host, and the power holds. The same steps with `sudo cruiseplay probe --switch`.
 
 **You should see:** the car's interfaces with the class `ff/f0/00`, `window-complete`, and no voltage below about 4.8 V. **If the Pi restarts here,** read [P1](#p1-the-role-knob-says-host-but-there-is-no-host) **before** you buy power hardware.
 
@@ -1158,7 +1158,7 @@ sudo systemctl start carlinkd
 **Goal:** CarPlay runs.
 
 ```sh
-sudo fordpilink normal
+sudo cruiseplay normal
 sudo poweroff
 ```
 
@@ -1206,9 +1206,9 @@ play the car after the switch.
 Park first. Let a second person look at the log.
 
 ```sh
-sudo fordpilink status      # services, USB, voltage
-sudo fordpilink boot        # what the last start did and when
-sudo fordpilink logs        # live log
+sudo cruiseplay status      # services, USB, voltage
+sudo cruiseplay boot        # what the last start did and when
+sudo cruiseplay logs        # live log
 journalctl -b -o short-monotonic -u carlinkd
 ```
 

@@ -5,7 +5,7 @@ f=${1:-/var/lib/fordpilink-probe/runs-left}
 left=$(cat "$f" 2>/dev/null)
 case $left in '' | *[!0-9]*) left=0 ;; esac
 if [ "$left" -le 0 ]; then
-    echo "no probe runs left; use: sudo fordpilink probe, or: sudo fordpilink normal"
+    echo "no probe runs left; use: sudo cruiseplay probe, or: sudo cruiseplay normal"
     exit 1
 fi
 echo $((left - 1)) >"$f.new" && mv "$f.new" "$f" && sync

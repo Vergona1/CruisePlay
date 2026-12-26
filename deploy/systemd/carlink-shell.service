@@ -1,5 +1,5 @@
 [Unit]
-Description=FordPiLink on-screen UI
+Description=CruisePlay on-screen UI
 # Restarted with the compositor. Reconnects to carlinkd by itself.
 BindsTo=carlink-compositor.service
 After=carlink-compositor.service

@@ -4,15 +4,15 @@
 # It does not depend on cloud-init or on any network. When it finishes it
 # removes itself from cmdline.txt and the Pi reboots into normal operation.
 
-B=/boot/firmware/fordpilink
-[ -d "$B" ] || B=/boot/fordpilink
+B=/boot/firmware/cruiseplay
+[ -d "$B" ] || B=/boot/cruiseplay
 CMDLINE="$(dirname "$B")/cmdline.txt"
 LOG="$B/firstrun.log"
 exec >"$LOG" 2>&1
 set -x
 date
 
-HOST=fordpilink
+HOST=cruiseplay
 PIUSER=pi
 COUNTRY=US
 [ -f "$B/env" ] && . "$B/env"
@@ -28,14 +28,14 @@ hostname "$HOST" || true
 
 # User with key-only SSH and passwordless sudo
 if ! id "$PIUSER" >/dev/null 2>&1; then
-    useradd -m -s /bin/bash -c "FordPiLink" "$PIUSER"
+    useradd -m -s /bin/bash -c "CruisePlay" "$PIUSER"
 fi
 passwd -l "$PIUSER" || true
 for g in adm dialout cdrom sudo audio video plugdev games users input render netdev gpio i2c spi bluetooth; do
     getent group "$g" >/dev/null 2>&1 && usermod -aG "$g" "$PIUSER"
 done
-echo "$PIUSER ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/010_fordpilink
-chmod 440 /etc/sudoers.d/010_fordpilink
+echo "$PIUSER ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/010_cruiseplay
+chmod 440 /etc/sudoers.d/010_cruiseplay
 HOME_DIR=$(getent passwd "$PIUSER" | cut -d: -f6)
 if [ -f "$B/authorized_key" ]; then
     install -d -m 700 -o "$PIUSER" -g "$PIUSER" "$HOME_DIR/.ssh"
@@ -62,10 +62,10 @@ rfkill unblock wifi || true
 for f in /var/lib/systemd/rfkill/*:wlan; do [ -e "$f" ] && echo 0 >"$f"; done
 
 # Status report written to the boot partition on every boot (readable from
-# Windows as fordpilink\diag.txt): 1, 4 and 9 minutes after start.
-cat >/usr/local/sbin/fordpilink-diag.sh <<'EOF'
+# Windows as cruiseplay\diag.txt): 1, 4 and 9 minutes after start.
+cat >/usr/local/sbin/cruiseplay-diag.sh <<'EOF'
 #!/bin/sh
-B=/boot/firmware/fordpilink
+B=/boot/firmware/cruiseplay
 [ -d "$B" ] || exit 0
 for t in 60 180 300; do
     sleep $t
@@ -82,7 +82,7 @@ for t in 60 180 300; do
         curl -sS -m 8 -o /dev/null -w 'https check: %{http_code}\n' https://pkgs.tailscale.com/ 2>&1
         systemctl is-active ssh tailscaled 2>&1
         tailscale status 2>&1 | head -5
-        journalctl -b -u fordpilink-tailscale --no-pager -n 40 2>&1
+        journalctl -b -u cruiseplay-tailscale --no-pager -n 40 2>&1
         journalctl -b -u NetworkManager --no-pager -n 80 2>&1
         journalctl -b -u wpa_supplicant --no-pager -n 40 2>&1
         dmesg 2>/dev/null | grep -i -E 'brcmf|voltage|usb.*over' | tail -20
@@ -90,25 +90,25 @@ for t in 60 180 300; do
     sync
 done
 EOF
-chmod 755 /usr/local/sbin/fordpilink-diag.sh
-cat >/etc/systemd/system/fordpilink-diag.service <<'EOF'
+chmod 755 /usr/local/sbin/cruiseplay-diag.sh
+cat >/etc/systemd/system/cruiseplay-diag.service <<'EOF'
 [Unit]
-Description=FordPiLink status report to the boot partition
+Description=CruisePlay status report to the boot partition
 After=multi-user.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/fordpilink-diag.sh
+ExecStart=/usr/local/sbin/cruiseplay-diag.sh
 
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl enable fordpilink-diag.service || true
+systemctl enable cruiseplay-diag.service || true
 
 # Tailscale: installed and joined on the first boot that has internet.
-cat >/usr/local/sbin/fordpilink-tailscale.sh <<'EOF'
+cat >/usr/local/sbin/cruiseplay-tailscale.sh <<'EOF'
 #!/bin/sh
-B=/boot/firmware/fordpilink
+B=/boot/firmware/cruiseplay
 i=0
 while [ $i -lt 720 ]; do
     curl -fsS -m 10 -o /dev/null https://pkgs.tailscale.com/ && break
@@ -126,22 +126,22 @@ if tailscale up --auth-key="$(cat "$B/tskey")" --ssh --hostname="$(hostname)"; t
     sync
 fi
 EOF
-chmod 700 /usr/local/sbin/fordpilink-tailscale.sh
-cat >/etc/systemd/system/fordpilink-tailscale.service <<'EOF'
+chmod 700 /usr/local/sbin/cruiseplay-tailscale.sh
+cat >/etc/systemd/system/cruiseplay-tailscale.service <<'EOF'
 [Unit]
-Description=FordPiLink Tailscale install and join
+Description=CruisePlay Tailscale install and join
 After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/fordpilink-tailscale.sh
+ExecStart=/usr/local/sbin/cruiseplay-tailscale.sh
 TimeoutStartSec=0
 
 [Install]
 WantedBy=multi-user.target
 EOF
 if [ -f "$B/tskey" ]; then
-    systemctl enable fordpilink-tailscale.service || true
+    systemctl enable cruiseplay-tailscale.service || true
 fi
 
 # Remove this one-shot from the kernel command line so the next boot is normal.

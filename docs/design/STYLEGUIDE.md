@@ -1,4 +1,4 @@
-# FordPiLink style guide
+# CruisePlay style guide
 
 The design contract for `carlink-shell`. Exact values are in [tokens.json](tokens.json) and in
 `crates/carlink-shell/src/sizes.rs` and `theme.rs`. The prototype [index.html](index.html) shows

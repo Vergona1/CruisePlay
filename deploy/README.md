@@ -1,4 +1,4 @@
-# Installing FordPiLink on the Raspberry Pi
+# Installing CruisePlay on the Raspberry Pi
 
 For a Raspberry Pi 5 (8 GB) with Raspberry Pi OS trixie, user `pi`, and SSH access.
 
@@ -16,18 +16,18 @@ Copy the project to the Pi. In PowerShell on the PC, in the project folder (leav
 `target` folder, it is large and useless there):
 
 ```powershell
-tar --exclude=./target --exclude=./.git --exclude=./.cargo -cf $env:TEMP\fordpilink.tar .
-scp $env:TEMP\fordpilink.tar pi@fordpilink.local:
+tar --exclude=./target --exclude=./.git --exclude=./.cargo -cf $env:TEMP\cruiseplay.tar .
+scp $env:TEMP\cruiseplay.tar pi@cruiseplay.local:
 ```
 
 On the Pi:
 
 ```sh
-mkdir -p ~/FordPiLink && tar -xmf ~/fordpilink.tar -C ~/FordPiLink && cd ~/FordPiLink
+mkdir -p ~/CruisePlay && tar -xmf ~/cruiseplay.tar -C ~/CruisePlay && cd ~/CruisePlay
 sudo bash deploy/install.sh --dry-run     # shows what would change
 sudo bash deploy/install.sh
 sudo reboot                               # the installer never reboots by itself
-sudo fordpilink status
+sudo cruiseplay status
 ```
 
 Keep the `m` in `tar -xmf`: it gives the files the current time. With the times of the PC, cargo can
@@ -36,7 +36,7 @@ take a changed file for an old one, and the old program is installed again.
 The first build is long. If it stops for lack of memory, use `--jobs 2`. Rust is installed for the
 user `pi` from Debian's `rustup` package when there is no Rust 1.90 or newer.
 
-After the reboot `fordpilink status` must show a USB role knob ending in `-role-switch`. Without
+After the reboot `cruiseplay status` must show a USB role knob ending in `-role-switch`. Without
 it the Pi cannot do CarPlay; see [Problems](#problems).
 
 You can run `install.sh` again at any time, for example after copying a new version. It replaces
@@ -48,7 +48,7 @@ power of the Pi then. Install, and let the next start of the truck do the rest.
 ## 2. Add the OpenAI key
 
 ```sh
-sudo fordpilink key openai                # paste the key, it is not shown
+sudo cruiseplay key openai                # paste the key, it is not shown
 ```
 
 No restart is needed: the assistant uses the key at the next press.
@@ -60,7 +60,7 @@ Before you drive: make a separate OpenAI *project* for the car, create the key t
 monthly limit on that project. The Pi's own daily limit (`assistant.daily_budget_usd`) is only an
 estimate. If the Pi is lost or stolen, revoke the key: whoever has the SD card can read it.
 
-Optional: `sudo fordpilink key google-places` and `sudo fordpilink key mapbox` give better
+Optional: `sudo cruiseplay key google-places` and `sudo cruiseplay key mapbox` give better
 address search. Without them the free Photon service is used.
 
 ## 3. First in the truck: the power test
@@ -70,12 +70,12 @@ is enough: the voltage does not drop when the Pi changes from "phone" to "host".
 No keys, no iPhone and no Wi-Fi are needed.
 
 1. Unplug the iPhone and any other phone from the truck.
-2. On the Pi at home: `sudo fordpilink probe`, then `sudo poweroff`.
+2. On the Pi at home: `sudo cruiseplay probe`, then `sudo poweroff`.
 3. Park, engine on. Plug the Pi into the truck's **CarPlay data** port. Wait 3 minutes.
-4. Bring the Pi back to its normal supply and look: `sudo fordpilink probe-log`
+4. Bring the Pi back to its normal supply and look: `sudo cruiseplay probe-log`
 5. If the log shows the role-switch request (`ROLE SWITCH`), do it all again with
-   `sudo fordpilink probe --switch`. This is the test that matters.
-6. Back to normal: `sudo fordpilink normal`
+   `sudo cruiseplay probe --switch`. This is the test that matters.
+6. Back to normal: `sudo cruiseplay normal`
 
 | Log | Meaning |
 |---|---|
@@ -96,10 +96,10 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
 ## 4. iPhone, Wi-Fi and Spotify
 
 * **Calls:** first remove the iPhone's Bluetooth pairing with the truck (or switch it off), or two
-  car kits fight over every call. Then pair from the FordPiLink screen, Settings. Turn on
-  "Sync Contacts" for FordPiLink on the iPhone.
+  car kits fight over every call. Then pair from the CruisePlay screen, Settings. Turn on
+  "Sync Contacts" for CruisePlay on the iPhone.
 * **Contacts do not load:** Settings, iPhone tells how the last read ended. Unlock the iPhone, open
-  Settings, Bluetooth and the (i) beside FordPiLink, and turn on "Sync Contacts". If there is no such
+  Settings, Bluetooth and the (i) beside CruisePlay, and turn on "Sync Contacts". If there is no such
   switch, remove the pairing on both sides and pair again with this version running. If the phone turns
   the link down, disconnect it from the truck's own Bluetooth.
 * **Phone audio:** what the iPhone plays comes out of the car, and it connects by itself when the car
@@ -117,7 +117,7 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
   Use a 5 GHz network: 2.4 GHz disturbs Bluetooth calls. To keep a network on 5 GHz:
   `sudo nmcli connection modify "NAME" wifi.band a`.
 * **Send to car:** the address is `http://<name of the Pi>.local:8787`, normally
-  `http://fordpilink.local:8787`. It is answered on Wi-Fi and, when the Pi is in your
+  `http://cruiseplay.local:8787`. It is answered on Wi-Fi and, when the Pi is in your
   Tailscale network, at the same port of its Tailscale address. There your own devices pair with a
   button. A Pi with a Tailscale tag needs your Tailscale sign-in name in `http.tailscale_users`.
 * **Setup page:** in Settings on the car screen, scan the QR code with the phone (same Wi-Fi). Keys
@@ -127,7 +127,7 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
   car, add a client ID on the setup page and sign in there.
 
 If the SD card was made with `wifi/prepare-sdcard.ps1`, your Wi-Fi passwords are still on its
-boot partition. After the first good boot, delete the folder `/boot/firmware/fordpilink` (it can
+boot partition. After the first good boot, delete the folder `/boot/firmware/cruiseplay` (it can
 also hold a Tailscale key) and the `write_files` part of `/boot/firmware/user-data`.
 
 ## 5. Waze and Google Maps (optional, experimental)
@@ -152,14 +152,14 @@ line there: the same heading twice makes the file invalid.
 extra_apps = [["com.android.vending", "Google Play"]]
 ```
 
-Open Google Play on the FordPiLink screen, wait a few minutes, and go on:
+Open Google Play on the CruisePlay screen, wait a few minutes, and go on:
 
 ```sh
 sudo bash deploy/waydroid-setup.sh certify         # shows an ID and what to do with it
 sudo bash deploy/waydroid-setup.sh location        # the app that passes on the truck's position
 ```
 
-While `location` runs, look at the FordPiLink screen: Google Play Protect may ask there whether the
+While `location` runs, look at the CruisePlay screen: Google Play Protect may ask there whether the
 app may be installed, also for an update, and the command waits for the answer.
 
 After the steps that `certify` shows, sign in to Google Play and install Waze and Google Maps there.
@@ -192,7 +192,7 @@ app that was in front. Settings > Apps does it by hand, for one app or, with Spo
 
 `configure` also switches off Android's zoom effect when an app opens or closes. Movement inside the
 apps, such as the map of Waze, stays as it is (`animator_duration_scale` is not touched). To get the
-effect back, with an Android app open on the FordPiLink screen:
+effect back, with an Android app open on the CruisePlay screen:
 
 ```sh
 for s in window transition; do sudo waydroid shell -- settings put global ${s}_animation_scale 1; done
@@ -217,7 +217,7 @@ once that has lasted 5 s, and never while a route may run: when Waze or Google M
 waits until that app is in front with its plain map. Waze and Google Maps follow only when their
 own setting for colours follows the system.
 
-After the change to the 4 KiB kernel, repeat the USB role check of `fordpilink status`.
+After the change to the 4 KiB kernel, repeat the USB role check of `cruiseplay status`.
 
 ## Options
 
@@ -251,11 +251,11 @@ u-blox receivers with their own USB port are fine.
 | User | `carlink`, without login; owns `/var/lib/carlink` and `/etc/carlink/secrets` |
 | sudo | One rule: `carlink` may run `/usr/libexec/carlink-intent` as root (checked with `visudo`) |
 | Computing time | System services and the services of the users go before Android when both want the processor (`CPUWeight=400` and `IOWeight=400` for `system.slice` and `user.slice`; the second only counts with the card scheduler `bfq`). Android starts 12 s after `carlinkd`, or at once when the car shows our picture. While it starts and the car does not show our picture yet, its own share is 25 in place of 100, for 60 s at most; `carlinkd` may give the sound and its picture encoder a higher priority (`LimitNICE=-11`). When memory runs out, the compositor and the shell are ended last (`OOMScoreAdjust=-500`) |
-| Start-up | No desktop, no waiting for the network, no automatic `apt` runs, no cloud-init. The status report `fordpilink-diag` of the SD card setup is off, because it writes to the boot partition at every start |
+| Start-up | No desktop, no waiting for the network, no automatic `apt` runs, no cloud-init. The status report `cruiseplay-diag` of the SD card setup is off, because it writes to the boot partition at every start |
 | Network | NetworkManager keeps off the car link; `carlink-wifi-on.service` turns the Wi-Fi on at every start; Wi-Fi power saving off; once a minute it asks `network-test.debian.org` whether the internet is there; mDNS on `wlan0` and `eth0` only |
 | polkit | One rule: `carlink` may look for Wi-Fi networks, start and stop known connections of any kind, and use the Wi-Fi switch (`/etc/polkit-1/rules.d/50-carlink-wifi.rules`). It may not change or read connections: `carlink-intent` saves a Wi-Fi network, removes one, and never gives out a password. `carlinkd` itself holds file rights near those of root (see `setcap` in `install.sh`), so this protects the passwords from the other programs of `carlink`, not from a broken `carlinkd` |
 | Bluetooth, sound | Hands-free unit and loudspeaker for the phone; `carlinkd` passes both on to the car. The sound server of every other user (`/etc/wireplumber`) keeps off Bluetooth |
-| Power cuts | Changed data is written to the card after 10 s instead of 30 s, and less of it waits in memory (`/etc/sysctl.d/90-carlink.conf`). `/var/lib/carlink-keep` (only root) holds good copies of the small files with sign-ins, keys and settings: Waze, every app that you install in Android, Android's accounts, the browser profiles, Bluetooth, Wi-Fi networks and FordPiLink's own. They are made in gear P and now and then on the road, never leave the Pi, and a file that a power cut has ruined comes back at the next start (`carlink-mend`, `carlink-mend-later`). See section 3.10 of `docs/ARCHITECTURE.md`, also for what this cannot do |
+| Power cuts | Changed data is written to the card after 10 s instead of 30 s, and less of it waits in memory (`/etc/sysctl.d/90-carlink.conf`). `/var/lib/carlink-keep` (only root) holds good copies of the small files with sign-ins, keys and settings: Waze, every app that you install in Android, Android's accounts, the browser profiles, Bluetooth, Wi-Fi networks and CruisePlay's own. They are made in gear P and now and then on the road, never leave the Pi, and a file that a power cut has ruined comes back at the next start (`carlink-mend`, `carlink-mend-later`). See section 3.10 of `docs/ARCHITECTURE.md`, also for what this cannot do |
 | Logs | Kept on the SD card (200 MB at most), so a drive that ends in a power cut can be read later |
 
 **No automatic updates:** install them yourself at home now and then
@@ -278,7 +278,7 @@ so get nearly root's rights. Keep Chromium up to date.
 
 ### Read-only system (not automatic)
 
-A power cut can damage an SD card that is being written. FordPiLink writes its own files safely,
+A power cut can damage an SD card that is being written. CruisePlay writes its own files safely,
 and Raspberry Pi OS offers a read-only mode (`raspi-config`, Performance, Overlay File System).
 The installer never turns it on, because then **everything** is forgotten at power-off: Bluetooth
 pairings, the Spotify sign-in, destinations, logs. Use it only after moving `/var/lib/carlink`,
@@ -288,10 +288,10 @@ writable partition.
 ## Problems
 
 ```sh
-sudo fordpilink status      # services, USB, voltage, which keys are stored
-sudo fordpilink boot        # how long the last start took, and what was slow
-sudo fordpilink pair        # pair a phone without the truck's screen; it reconnects by itself later
-sudo fordpilink logs        # live log
+sudo cruiseplay status      # services, USB, voltage, which keys are stored
+sudo cruiseplay boot        # how long the last start took, and what was slow
+sudo cruiseplay pair        # pair a phone without the truck's screen; it reconnects by itself later
+sudo cruiseplay logs        # live log
 ```
 
 * **No USB role knob:** is `dtoverlay=carlink-dwc2` in `/boot/firmware/config.txt`? Then
@@ -308,7 +308,7 @@ sudo fordpilink logs        # live log
   `dpkg-query -W bluez` shows the version; trixie's own is 5.82. Do not take `bluez` from Debian
   testing.
 * **No music from the phone:** after an update of these files reboot once, so that every sound server
-  reads them. On the iPhone, choose FordPiLink in the list of loudspeakers.
+  reads them. On the iPhone, choose CruisePlay in the list of loudspeakers.
 * **No picture from the screen session:** `journalctl -u carlink-compositor`.
 
 ## What happens when something fails
