@@ -24,6 +24,10 @@ struct Car {
 
 impl Car {
     async fn new(closed: bool) -> Self {
+        Self::with(|catalog| catalog.closed = closed).await
+    }
+
+    async fn with(change: impl FnOnce(&mut FakeCatalog)) -> Self {
         crate::install_test_crypto();
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config::default();
@@ -39,12 +43,13 @@ impl Car {
             (song("new"), (vec![song("other")], "TWO")),
             (song("not"), (vec![song("x")], "SIX")),
         ];
-        let catalog = Arc::new(FakeCatalog {
+        let mut catalog = FakeCatalog {
             songs: ["liked", "old", "other", "last"].map(song).to_vec(),
             releases: releases.into_iter().collect(),
-            closed,
             ..FakeCatalog::default()
-        });
+        };
+        change(&mut catalog);
+        let catalog = Arc::new(catalog);
         let mut local = FakeLocal::new(false);
         local.catalog = Some(catalog.clone());
         let local = Arc::new(local);
@@ -107,12 +112,14 @@ async fn each_song_shows_whether_it_is_liked() {
     assert_eq!(car.start("later"), Some(false));
     // Each song is asked for once, whatever plays and however long.
     car.after(600).await;
-    let mut asked = car.catalog.asked.lock().unwrap().clone();
-    let all = asked.len();
-    asked.sort();
-    asked.dedup();
-    // `liked` is asked for as the song that plays and as one of the library.
-    assert_eq!(asked.len(), all - 1);
+    let once = |mut asked: Vec<String>| {
+        let all = asked.len();
+        asked.sort();
+        asked.dedup();
+        assert_eq!(asked.len(), all);
+    };
+    once(car.catalog.asked.lock().unwrap().clone());
+    once(car.catalog.learned.lock().unwrap().concat());
     car.stop.trigger();
 }
 
@@ -234,6 +241,77 @@ async fn an_empty_answer_is_no_plus_and_the_music_loads_first() {
     car.catalog.empty.store(false, Ordering::SeqCst);
     assert_eq!(car.after(40).await, Some(true));
     assert!(car.catalog.most.load(Ordering::SeqCst) <= FEW_BESIDE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_that_is_not_loaded_yet_comes_before_the_library() {
+    let songs = |catalog: &mut FakeCatalog| {
+        catalog.songs = (0..200).map(|n| song(&format!("m{n}"))).collect();
+    };
+    let car = Car::with(songs).await;
+    // The player has nothing yet.
+    assert_eq!(car.local.stock().playing, None);
+    car.start("not");
+    car.after(9).await;
+    assert_eq!(car.catalog.most.load(Ordering::SeqCst), FEW_BESIDE);
+    let whole = Loaded {
+        whole: true,
+        ..Loaded::default()
+    };
+    car.local.stock.lock().unwrap().playing = Some(whole);
+    assert_eq!(car.after(15).await, Some(false));
+    assert_eq!(car.catalog.most.load(Ordering::SeqCst), FEW);
+}
+
+#[tokio::test(start_paused = true)]
+async fn songs_that_spotify_has_no_record_of_hold_up_nothing() {
+    let many: Vec<_> = (0..60).map(|n| song(&format!("gone{n}"))).collect();
+    let car = Car::with(|catalog| {
+        catalog.songs.extend(many.clone());
+        catalog.lost = many;
+    })
+    .await;
+    car.local.stock.lock().unwrap().playing = Some(Loaded {
+        whole: true,
+        ..Loaded::default()
+    });
+    car.start("not");
+    assert_eq!(car.after(12).await, Some(false));
+    let asked = car.catalog.learned.lock().unwrap().len();
+    assert!(asked <= 5, "{asked}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_is_sent_although_the_library_does_not_come() {
+    let car = Car::new(false).await;
+    car.catalog.slow.store(600, Ordering::SeqCst);
+    car.start("not");
+    car.after(3).await;
+    // Taking back needs to know what is there.
+    assert!(car.player.set_liked(false).await.is_err());
+    assert!(car.changes().is_empty());
+    let at = tokio::time::Instant::now();
+    car.player.set_liked(true).await.unwrap();
+    assert!(at.elapsed() <= BEFORE_LIKE);
+    assert_eq!(car.changes(), [format!("{} true", song("not"))]);
+    assert_eq!(car.sign(), Some(true), "what Spotify took is known");
+    // With a library that was read before, what is in that can go.
+    car.catalog.slow.store(0, Ordering::SeqCst);
+    assert_eq!(car.after(60).await, Some(true));
+    car.catalog.slow.store(600, Ordering::SeqCst);
+    car.player.set_liked(false).await.unwrap();
+    assert_eq!(car.sign(), Some(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_library_that_is_too_large_says_nothing_about_other_songs() {
+    let car = Car::with(|catalog| catalog.cut = true).await;
+    car.start("same");
+    assert_eq!(car.after(5).await, Some(true));
+    car.start("not");
+    assert_eq!(car.after(60).await, None);
+    car.player.set_liked(true).await.unwrap();
+    assert_eq!(car.after(60).await, Some(true));
 }
 
 #[test]

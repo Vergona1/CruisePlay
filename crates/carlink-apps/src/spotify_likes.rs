@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use carlink_core::fsutil;
 use serde::{Deserialize, Serialize};
 
-use crate::spotify_pages::{Kept, TrackRecord, songs};
+use crate::spotify_pages::{Kept, SavedItems, TrackRecord, songs};
 
 /// Records of songs that play or come next, in memory.
 const RECORDS: usize = 64;
@@ -25,10 +25,13 @@ const RECORDS_FOR: Duration = Duration::from_secs(12 * 60 * 60);
 /// The largest file that is read.
 const MAX_FILE: usize = 4 * 1024 * 1024;
 
-/// A song without an answer this often is left alone until the next start.
+/// When Spotify had no record of a song this often, that is remembered.
 const TRIES: u8 = 2;
+/// For this long. Songs that Spotify took off its lists would be asked for at every start.
+const NONE_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// While the recordings are first learned, the file is written after this many.
+/// While the recordings are first learned, the file is written after this many, and later
+/// when half of them are new: a large library is not written again and again.
 const WRITE_AFTER: usize = 250;
 /// Otherwise not more often than this: each write wears the SD card.
 const WRITE_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -84,17 +87,26 @@ struct Stored {
     account: String,
     /// The ISRC of each liked song; empty for a song without one.
     songs: HashMap<String, String>,
+    /// Liked songs that Spotify has no record of, and when it said so (Unix seconds).
+    #[serde(default)]
+    none: HashMap<String, u64>,
 }
 
 struct State {
     account: String,
     /// The liked songs, once they were read.
     saved: Option<HashSet<String>>,
+    /// There are no more than these.
+    whole: bool,
+    /// Counts the changes: a library that was asked for before one of them is too old.
+    changes: u64,
     recordings: HashMap<String, String>,
+    /// Liked songs that Spotify has no record of.
+    none: HashMap<String, u64>,
     /// How often a song was asked for in vain.
     tries: HashMap<String, u8>,
     records: Kept<TrackRecord>,
-    /// Without the library: what the Web API said about a song.
+    /// Where the library does not tell: what Spotify said about a song.
     told: Kept<bool>,
     /// Changes that are on their way to Spotify, each with its number.
     wishes: HashMap<String, (bool, u64)>,
@@ -110,7 +122,10 @@ impl Default for State {
         Self {
             account: String::new(),
             saved: None,
+            whole: false,
+            changes: 0,
             recordings: HashMap::new(),
+            none: HashMap::new(),
             tries: HashMap::new(),
             records: Kept::new(RECORDS, RECORDS_FOR),
             told: Kept::new(RECORDS, RECORDS_FOR),
@@ -125,10 +140,10 @@ impl Default for State {
 impl State {
     /// Liked songs whose recording is not known and can still be asked for.
     fn missing(&self) -> impl Iterator<Item = &String> {
-        self.saved.iter().flatten().filter(|uri| {
-            !self.recordings.contains_key(*uri)
-                && self.tries.get(*uri).is_none_or(|tries| *tries < TRIES)
-        })
+        self.saved
+            .iter()
+            .flatten()
+            .filter(|uri| !self.recordings.contains_key(*uri) && !self.none.contains_key(*uri))
     }
 
     /// The songs of the library that are this one, the surest first.
@@ -161,7 +176,7 @@ impl State {
             return Verdict::Liked(*how);
         }
         let record = self.records.get(uri).map(|record| record.isrc.is_some());
-        match record.filter(|_| self.saved.is_some()) {
+        match record.filter(|_| self.saved.is_some() && self.whole) {
             None => match self.told.get(uri) {
                 Some(true) => Verdict::Liked(How::Direct),
                 Some(false) => Verdict::NotLiked,
@@ -177,6 +192,7 @@ impl State {
         let isrc = isrc.unwrap_or_default();
         if self.recordings.get(uri).map(String::as_str) != Some(isrc) {
             self.recordings.insert(uri.into(), isrc.into());
+            self.none.remove(uri);
             self.unwritten += 1;
         }
     }
@@ -223,17 +239,26 @@ impl std::fmt::Debug for Likes {
     }
 }
 
+fn unix_s() -> u64 {
+    carlink_core::time::unix_ms() / 1000
+}
+
 /// Reads what the last drives learned. A file that is damaged or of another account counts
 /// as none: everything in it can be asked for again.
-fn read(file: &Path, account: &str) -> HashMap<String, String> {
+fn read(file: &Path, account: &str) -> Stored {
     let bytes = fsutil::read_optional(file).ok().flatten();
     let stored = bytes
         .filter(|bytes| bytes.len() <= MAX_FILE)
         .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok());
-    stored
+    let mut stored = stored
         .filter(|stored| stored.account == account)
-        .map(|stored| stored.songs)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // The clock may have been wrong on one of the days.
+    let now = unix_s();
+    stored
+        .none
+        .retain(|_, at| now.abs_diff(*at) < NONE_FOR.as_secs());
+    stored
 }
 
 /// The account in the file: nobody can read its name there.
@@ -268,7 +293,7 @@ impl Likes {
                     .await
                     .unwrap_or_default()
             }
-            None => HashMap::new(),
+            None => Stored::default(),
         };
         let mut state = self.lock();
         if state.account != account {
@@ -277,20 +302,34 @@ impl Likes {
             let wishes = std::mem::take(&mut state.wishes);
             *state = State {
                 account: account.into(),
-                recordings: known,
+                recordings: known.songs,
+                none: known.none,
+                // Not from the start: what is on its way for the last account is too old.
+                changes: state.changes + 1,
                 wishes: if first { wishes } else { HashMap::new() },
                 ..State::default()
             };
         }
     }
 
-    /// The library as Spotify has it now. `true` when it is another one than before.
-    pub fn library(&self, uris: &[String]) -> bool {
-        let saved: HashSet<String> = songs(uris).into_iter().collect();
+    /// To be read before the library is asked for, see [`Self::library`].
+    pub fn changes(&self) -> u64 {
+        self.lock().changes
+    }
+
+    /// The library as Spotify has it now: `true` when it is another one than before. `None`
+    /// when something changed since `asked`: then it may be older than that change, and has
+    /// to be asked for again.
+    pub fn library(&self, items: &SavedItems, asked: u64) -> Option<bool> {
+        let saved: HashSet<String> = songs(&items.uris).into_iter().collect();
         let mut state = self.lock();
+        if state.changes != asked {
+            return None;
+        }
         let before = state.saved.replace(saved);
+        state.whole = items.whole;
         state.told = Kept::new(RECORDS, RECORDS_FOR);
-        before.is_some() && before != state.saved
+        Some(before.is_some() && before != state.saved)
     }
 
     /// The record of a song that plays or comes next.
@@ -309,28 +348,32 @@ impl Likes {
         state.missing().take(most).cloned().collect()
     }
 
-    /// The answer for some of the [`Self::missing`] songs.
-    pub fn found(&self, asked: &[String], tracks: &[TrackRecord]) {
+    /// The answer for some of the [`Self::missing`] songs. When it is `sure`, Spotify has no
+    /// record of those that are not in it; otherwise nothing is known about them.
+    pub fn found(&self, asked: &[String], tracks: &[TrackRecord], sure: bool) {
         let mut state = self.lock();
         for track in tracks {
             state.remember(&track.uri, track.isrc.as_deref());
         }
-        for uri in asked {
-            if !state.recordings.contains_key(uri) {
-                *state.tries.entry(uri.clone()).or_default() += 1;
+        for uri in asked.iter().filter(|_| sure) {
+            if state.recordings.contains_key(uri) {
+                continue;
+            }
+            let tries = state.tries.entry(uri.clone()).or_default();
+            *tries += 1;
+            if *tries >= TRIES {
+                state.tries.remove(uri);
+                state.none.insert(uri.clone(), unix_s());
+                state.unwritten += 1;
             }
         }
     }
 
-    /// The Web API told about one song, or took a change of it.
+    /// Spotify took a change, or told about this one song.
     pub fn told(&self, uri: &str, liked: bool) {
-        self.changed(uri, liked);
-        self.lock().told.put(uri, liked);
-    }
-
-    /// Spotify took a change.
-    pub fn changed(&self, uri: &str, liked: bool) {
         let mut state = self.lock();
+        state.changes += 1;
+        state.told.put(uri, liked);
         let isrc = state.records.get(uri).map(|record| record.isrc.clone());
         match &mut state.saved {
             Some(saved) if liked => {
@@ -383,17 +426,19 @@ impl Likes {
         let Some(file) = self.file.clone() else {
             return;
         };
-        let bytes = {
+        let stored = {
             let mut state = self.lock();
             let learning = state.missing().next().is_some();
             let rested = state.written.is_none_or(|at| at.elapsed() >= WRITE_EVERY);
             // The last ones of many are written at once: the drive may end soon.
             let ended = std::mem::replace(&mut state.learning, learning) && !learning;
-            let due = state.unwritten >= WRITE_AFTER
-                || (state.unwritten > 0 && !learning && (rested || ended));
+            let many = WRITE_AFTER.max(state.recordings.len() / 2);
+            let due =
+                state.unwritten >= many || (state.unwritten > 0 && !learning && (rested || ended));
             let State {
                 saved: Some(saved),
                 recordings,
+                none,
                 ..
             } = &mut *state
             else {
@@ -404,16 +449,21 @@ impl Likes {
             }
             // What is not liked any more would only take room.
             recordings.retain(|uri, _| saved.contains(uri));
+            none.retain(|uri, _| saved.contains(uri));
             let stored = Stored {
                 account: mark(&state.account),
                 songs: state.recordings.clone(),
+                none: state.none.clone(),
             };
             (state.unwritten, state.written) = (0, Some(Instant::now()));
-            serde_json::to_vec(&stored).unwrap_or_default()
+            stored
         };
-        let written =
-            tokio::task::spawn_blocking(move || fsutil::write_atomic_private(&file, &bytes));
-        if !matches!(written.await, Ok(Ok(()))) {
+        // Not under the lock: a song that starts waits for that.
+        let written = tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec(&stored).unwrap_or_default();
+            fsutil::write_atomic_private(&file, &bytes).is_ok()
+        });
+        if !matches!(written.await, Ok(true)) {
             tracing::debug!("the recordings of the liked songs could not be stored");
             // Tried again when it is time.
             self.lock().unwritten += 1;
@@ -447,7 +497,9 @@ mod tests {
     fn library(likes: &Likes, names: &[&str]) -> bool {
         let mut all: Vec<_> = names.iter().map(|n| uri("track", n)).collect();
         all.push(uri("album", "w"));
-        likes.library(&all)
+        let whole = true;
+        let items = SavedItems { uris: all, whole };
+        likes.library(&items, likes.changes()).unwrap()
     }
 
     #[test]
@@ -471,9 +523,10 @@ mod tests {
         likes.found(
             &asked[..0],
             &[record("a", &[], None), record("b", &[], Some("TWO"))],
+            true,
         );
         assert_eq!(of("s"), Verdict::Unknown);
-        likes.found(&[], &[record("c", &[], Some("ONE"))]);
+        likes.found(&[], &[record("c", &[], Some("ONE"))], true);
         assert_eq!(of("s"), Verdict::Liked(How::SameRecording));
         assert_eq!(likes.matches(&uri("track", "s")), [uri("track", "c")]);
         assert_eq!(likes.counts(), (3, 3));
@@ -488,9 +541,13 @@ mod tests {
         let likes = Likes::default();
         library(&likes, &["a"]);
         likes.learn(&record("s", &[], Some("ONE")));
+        // Something was wrong with these answers: they do not count.
+        for _ in 0..5 {
+            likes.found(&likes.missing(10), &[], false);
+        }
         for _ in 0..TRIES {
             assert_eq!(likes.verdict(&uri("track", "s")), Verdict::Unknown);
-            likes.found(&likes.missing(10), &[]);
+            likes.found(&likes.missing(10), &[], true);
         }
         assert_eq!(likes.verdict(&uri("track", "s")), Verdict::NotLiked);
     }
@@ -509,7 +566,7 @@ mod tests {
         assert_eq!(likes.shown(&a), Some(false));
         drop(second);
         let third = likes.wish(&a, true);
-        likes.changed(&a, true);
+        likes.told(&a, true);
         drop(third);
         assert_eq!(likes.shown(&a), Some(true));
         assert_eq!(likes.verdict(&a), Verdict::Liked(How::Direct));
@@ -544,6 +601,89 @@ mod tests {
         assert_eq!(likes.shown(&a), Some(false));
     }
 
+    #[test]
+    fn a_library_from_before_a_change_is_too_old() {
+        let likes = Likes::default();
+        library(&likes, &["b"]);
+        let a = uri("track", "a");
+        let (asked, old) = (likes.changes(), [uri("track", "b")].to_vec());
+        likes.told(&a, true);
+        let whole = true;
+        let old = SavedItems { uris: old, whole };
+        assert_eq!(likes.library(&old, asked), None);
+        assert_eq!(likes.shown(&a), Some(true));
+        // Asked again, it counts.
+        assert_eq!(likes.library(&old, likes.changes()), Some(true));
+        assert_eq!(likes.verdict(&a), Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_library_that_is_cut_off_says_nothing_about_other_songs() {
+        let likes = Likes::default();
+        let (a, b) = (uri("track", "a"), uri("track", "b"));
+        let (uris, whole) = (vec![a.clone()], false);
+        likes.library(&SavedItems { uris, whole }, likes.changes());
+        likes.learn(&record("b", &[], None));
+        assert_eq!(likes.shown(&a), Some(true));
+        assert_eq!(likes.shown(&b), None);
+        likes.told(&b, false);
+        assert_eq!(likes.shown(&b), Some(false));
+    }
+
+    #[tokio::test]
+    async fn a_song_without_a_record_is_asked_for_again_only_after_weeks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("likes.json");
+        let missing = async || {
+            let likes = Likes::new(file.clone());
+            likes.of("me").await;
+            library(&likes, &["a", "lost"]);
+            (likes.missing(10), likes)
+        };
+        let (asked, likes) = missing().await;
+        assert_eq!(asked.len(), 2);
+        for _ in 0..TRIES {
+            likes.found(&likes.missing(10), &[record("a", &[], None)], true);
+        }
+        likes.write().await;
+        assert!(missing().await.0.is_empty());
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut stored: Stored = serde_json::from_str(&text).unwrap();
+        for at in stored.none.values_mut() {
+            *at -= NONE_FOR.as_secs() + 1;
+        }
+        std::fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
+        assert_eq!(missing().await.0, [uri("track", "lost")]);
+        // A file from before there were such songs.
+        let mut old = serde_json::to_value(&stored).unwrap();
+        old.as_object_mut().unwrap().remove("none");
+        std::fs::write(&file, old.to_string()).unwrap();
+        assert_eq!(missing().await.0, [uri("track", "lost")]);
+    }
+
+    #[tokio::test]
+    async fn a_large_library_is_not_written_again_and_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("likes.json");
+        let likes = Likes::new(file.clone());
+        likes.of("me").await;
+        let names: Vec<String> = (0..5000).map(|n| format!("n{n}")).collect();
+        let all: Vec<&str> = names.iter().map(String::as_str).collect();
+        library(&likes, &all);
+        let (mut writes, mut bytes) = (0, 0);
+        for some in all.chunks(50) {
+            let records: Vec<_> = some.iter().map(|n| record(n, &[], Some("ONE"))).collect();
+            likes.found(&[], &records, true);
+            likes.write().await;
+            if let Ok(about) = std::fs::metadata(&file) {
+                (writes, bytes) = (writes + 1, bytes + about.len());
+                std::fs::remove_file(&file).unwrap();
+            }
+        }
+        assert!((3..=7).contains(&writes), "{writes}");
+        assert!(bytes < 3 * 5000 * 60, "{bytes}");
+    }
+
     #[tokio::test]
     async fn the_recordings_are_kept_for_the_same_account_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -551,16 +691,20 @@ mod tests {
         let likes = Likes::new(file.clone());
         likes.of("me").await;
         library(&likes, &["a", "b"]);
-        likes.found(&[], &[record("a", &[], Some("ONE"))]);
+        likes.found(&[], &[record("a", &[], Some("ONE"))], true);
         likes.write().await;
         assert!(!file.exists(), "one more is on its way");
-        likes.found(&[], &[record("b", &[], None), record("old", &[], None)]);
+        likes.found(
+            &[],
+            &[record("b", &[], None), record("old", &[], None)],
+            true,
+        );
         likes.write().await;
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("\"me\"") && !text.contains(&uri("track", "old")));
         // One new like does not write the file again at once.
         library(&likes, &["a", "b", "c"]);
-        likes.found(&[], &[record("c", &[], None)]);
+        likes.found(&[], &[record("c", &[], None)], true);
         likes.write().await;
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 
@@ -574,9 +718,9 @@ mod tests {
         assert_eq!(missing("you").await, 3);
         // The last ones of many do not wait.
         library(&likes, &["a", "b", "c", "d", "e"]);
-        likes.found(&[], &[record("d", &[], None)]);
+        likes.found(&[], &[record("d", &[], None)], true);
         likes.write().await;
-        likes.found(&[], &[record("e", &[], None)]);
+        likes.found(&[], &[record("e", &[], None)], true);
         likes.write().await;
         assert_eq!(missing("me").await, 0);
         // Cut off or full of zeros: as if there was none.

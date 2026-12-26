@@ -9,8 +9,6 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use carlink_core::apps::MusicPage;
@@ -33,9 +31,14 @@ use tokio::task::JoinHandle;
 
 use crate::spotify_pages::{
     AlbumRecord, ArtistRecord, ArtistRef, Catalog, ContextRecord, ITEM_COVER, ListRecord,
-    TrackRecord, best_picture, picture_url, plain_uri, played_lists,
+    SavedItems, TrackRecord, best_picture, picture_url, plain_uri, played_lists,
 };
 use crate::spotify_pictures::picture_address;
+
+mod library;
+
+pub(crate) use library::Saved;
+use library::{Part, Source};
 
 /// Records in one request.
 const BATCH: usize = 50;
@@ -50,15 +53,8 @@ const LIBRARY_TYPE: &str = "application/vnd.collection-v2.spotify.proto";
 const SAVED: &str = "collection";
 /// The set with the followed artists.
 const FOLLOWED: &str = "artist";
-/// Entries in one page of the library, and the most that are read.
+/// Entries in one page of the library.
 const LIBRARY_PAGE: i32 = 300;
-const MAX_LIBRARY: usize = 20_000;
-/// How long the liked songs count as known. After that only what changed is asked for.
-const LIBRARY_FRESH: Duration = Duration::from_secs(30);
-/// How long they still serve when Spotify does not say what changed.
-const LIBRARY_AGE: Duration = Duration::from_secs(10 * 60);
-/// How often all of them are read again when Spotify cannot tell only the changes.
-const LIBRARY_AGAIN: Duration = Duration::from_secs(3 * 60);
 /// Lists asked for that were played last.
 const MAX_PLAYED: usize = 30;
 
@@ -70,65 +66,8 @@ pub(crate) struct SessionCatalog {
     saved: Arc<Saved>,
 }
 
-/// The liked songs and saved albums that were read, for one session after the other.
-#[derive(Debug, Default)]
-pub(crate) struct Saved {
-    library: tokio::sync::Mutex<Option<Library>>,
-    /// Counts the changes that Spotify did not confirm. They may have come through.
-    open: AtomicU64,
-}
-
-/// A change on its way to Spotify. Dropped without an answer, it counts as open.
-struct Sending<'a>(Option<&'a AtomicU64>);
-
-impl Drop for Sending<'_> {
-    fn drop(&mut self) {
-        if let Some(open) = self.0 {
-            open.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-}
-
-/// What was read of the library.
-#[derive(Debug)]
-pub(crate) struct Library {
-    account: String,
-    /// When all of it, and when only the changes were asked for.
-    read: Instant,
-    asked: Instant,
-    /// [`Saved::open`] when Spotify was asked last.
-    open: u64,
-    /// Where the next changes begin; empty when Spotify gave no mark.
-    mark: String,
-    /// When each was added, and its URI. The last one first.
-    entries: Vec<(i64, String)>,
-}
-
-impl Library {
-    fn uris(&self) -> Vec<String> {
-        self.entries.iter().map(|(_, uri)| uri.clone()).collect()
-    }
-
-    /// It can serve without a question that was asked less than `limit` ago. After a change
-    /// without an answer it cannot: only Spotify knows whether that came through.
-    fn serves(&self, since: Instant, limit: Duration, open: u64) -> bool {
-        self.open == open && since.elapsed() < limit
-    }
-
-    /// Takes in changes in their order.
-    fn change(&mut self, changes: Vec<Entry>) {
-        for new in changes {
-            self.entries.retain(|(_, uri)| *uri != new.uri);
-            if !new.gone {
-                let at = self.entries.partition_point(|(at, _)| *at > new.at);
-                self.entries.insert(at, (new.at, new.uri));
-            }
-        }
-    }
-}
-
 /// One line of the library.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Entry {
     at: i64,
     uri: String,
@@ -145,6 +84,13 @@ struct Answer {
     mark: String,
     /// The changes since the mark are all here.
     possible: bool,
+}
+
+impl Answer {
+    /// Not even a library without songs answers like this: it still has a mark.
+    fn is_nothing(&self) -> bool {
+        self.entries.is_empty() && self.next.is_empty() && self.mark.is_empty()
+    }
 }
 
 /// A request that ends when nobody waits for it any more.
@@ -196,48 +142,6 @@ impl SessionCatalog {
         }
     }
 
-    /// A set of the library, the last addition first, and where later changes begin.
-    async fn library(&self, set: &'static str) -> ServiceResult<(Vec<(i64, String)>, String)> {
-        let session = self.session.clone();
-        self.ask(async move {
-            let who = session.username();
-            let mut found: Vec<(i64, String)> = Vec::new();
-            let mut next = String::new();
-            // Of the first page: what changes while the others are read comes again.
-            let mut mark = None;
-            loop {
-                let asked = library_page(&who, set, &next)?;
-                let path = "/collection/v2/paging";
-                let answer = read_library(&send_library(&session, path, &asked).await?, false)?;
-                next = answer.next;
-                mark.get_or_insert(answer.mark);
-                let there = answer.entries.into_iter().filter(|entry| !entry.gone);
-                found.extend(there.map(|entry| (entry.at, entry.uri)));
-                if next.is_empty() || found.len() >= MAX_LIBRARY {
-                    break;
-                }
-            }
-            found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-            Ok((found, mark.unwrap_or_default()))
-        })
-        .await
-    }
-
-    /// What changed in the liked songs and saved albums since a mark.
-    async fn changes(&self, mark: String) -> ServiceResult<Answer> {
-        let session = self.session.clone();
-        self.ask(async move {
-            let asked = library_since(&session.username(), SAVED, &mark)?;
-            match send_library(&session, "/collection/v2/delta", &asked).await {
-                // It answers, but not this question: then all of it has to be read.
-                Err(e) if is_refusal(&e) => Ok(Answer::default()),
-                Err(e) => Err(e),
-                Ok(answer) => Ok(read_library(&answer, true).unwrap_or_default()),
-            }
-        })
-        .await
-    }
-
     async fn ask<T: Send + 'static>(
         &self,
         work: impl Future<Output = Result<T, Error>> + Send + 'static,
@@ -269,50 +173,95 @@ impl SessionCatalog {
                     .buffered(SIDE_BY_SIDE)
                     .collect()
                     .await;
-                let mut found = Vec::new();
-                let mut failed = None;
-                for answer in answers {
-                    match answer {
-                        Ok(some) => found.extend(some),
-                        Err(e) => failed = Some(e),
-                    }
-                }
-                match failed {
-                    Some(e) if found.is_empty() => Err(e),
-                    _ => Ok(found),
-                }
+                joined(answers)
             })
             .await?;
-        Ok(raw
-            .into_iter()
-            .filter_map(|(uri, bytes)| Some((uri, M::parse_from_bytes(&bytes).ok()?)))
-            .collect())
+        Ok(parsed(raw))
     }
 }
 
-/// Many records in one request, or one by one when Spotify refuses that.
+/// The library, asked through the session.
+#[async_trait]
+impl Source for SessionCatalog {
+    async fn page(&self, set: &'static str, next: &str) -> ServiceResult<Option<Answer>> {
+        let session = self.session.clone();
+        let next = next.to_string();
+        self.ask(async move {
+            let asked = library_page(&session.username(), set, &next)?;
+            match send_library(&session, "/collection/v2/paging", &asked).await {
+                Err(e) if is_refusal(&e) => Ok(None),
+                Err(e) => Err(e),
+                Ok(answer) => read_library(&answer, false).map(Some),
+            }
+        })
+        .await
+    }
+
+    async fn changes(&self, mark: &str) -> ServiceResult<Answer> {
+        let session = self.session.clone();
+        let mark = mark.to_string();
+        self.ask(async move {
+            let asked = library_since(&session.username(), SAVED, &mark)?;
+            match send_library(&session, "/collection/v2/delta", &asked).await {
+                // It answers, but not this question: then all of it has to be read.
+                Err(e) if is_refusal(&e) => Ok(Answer::default()),
+                Err(e) => Err(e),
+                Ok(answer) => Ok(read_library(&answer, true).unwrap_or_default()),
+            }
+        })
+        .await
+    }
+}
+
+/// The records that can be read.
+fn parsed<M: Message>(raw: Vec<(String, Vec<u8>)>) -> Vec<(String, M)> {
+    raw.into_iter()
+        .filter_map(|(uri, bytes)| Some((uri, M::parse_from_bytes(&bytes).ok()?)))
+        .collect()
+}
+
+/// Many records in one request, or one by one when Spotify refuses that or gives none.
 async fn batch(
     session: Session,
     kind: ExtensionKind,
     uris: Vec<String>,
 ) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let together = request(&session, kind, &uris).await;
-    let alone = match &together {
-        Ok(found) => found.is_empty(),
-        Err(e) => !matches!(
-            e.kind,
-            ErrorKind::Unavailable | ErrorKind::DeadlineExceeded | ErrorKind::ResourceExhausted
-        ),
-    };
-    if !alone || uris.len() < 2 {
+    if uris.len() < 2 || !one_by_one(&together) {
         return together;
     }
     let single = uris.into_iter().map(|uri| {
         let session = session.clone();
-        async move { request(&session, kind, &[uri]).await.unwrap_or_default() }
+        async move { request(&session, kind, &[uri]).await }
     });
-    let found: Vec<_> = stream::iter(single).buffered(SIDE_BY_SIDE).collect().await;
-    Ok(found.into_iter().flatten().collect())
+    let answers = stream::iter(single).buffered(SIDE_BY_SIDE).collect().await;
+    joined(answers)
+}
+
+/// Whether it is worth asking for each record alone. A connection that fails would only fail
+/// many times, and each request counts towards the limit that the music shares.
+fn one_by_one<T>(together: &Result<Vec<T>, Error>) -> bool {
+    match together {
+        Ok(found) => found.is_empty(),
+        Err(e) => is_refusal(e),
+    }
+}
+
+/// What several requests found. An error only when nothing was found and one of them failed.
+fn joined<T>(answers: Vec<Result<Vec<T>, Error>>) -> Result<Vec<T>, Error> {
+    let mut found = Vec::new();
+    let mut failed = None;
+    for answer in answers {
+        match answer {
+            Ok(some) => found.extend(some),
+            Err(e) if e.kind == ErrorKind::NotFound => {}
+            Err(e) => failed = Some(e),
+        }
+    }
+    match failed {
+        Some(e) if found.is_empty() => Err(e),
+        _ => Ok(found),
+    }
 }
 
 async fn request(
@@ -669,6 +618,14 @@ impl Catalog for SessionCatalog {
         Ok(found.into_iter().map(|(uri, t)| track(uri, &t)).collect())
     }
 
+    async fn recordings(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>> {
+        let session = self.session.clone();
+        let uris = uris.to_vec();
+        let raw = self.ask(async move { request(&session, ExtensionKind::TRACK_V4, &uris).await });
+        let found = parsed(raw.await?).into_iter();
+        Ok(found.map(|(uri, t)| track(uri, &t)).collect())
+    }
+
     async fn albums(&self, uris: &[String]) -> ServiceResult<Vec<AlbumRecord>> {
         let found = self.records(ExtensionKind::ALBUM_V4, uris).await?;
         Ok(found.into_iter().map(|(uri, a)| album(uri, &a)).collect())
@@ -681,69 +638,20 @@ impl Catalog for SessionCatalog {
         Ok(found.into_iter().map(read).collect())
     }
 
-    async fn saved(&self) -> ServiceResult<Vec<String>> {
-        // Held while asking, so that several at once ask only one time.
-        let mut kept = self.saved.library.lock().await;
-        let open = self.saved.open.load(Ordering::SeqCst);
-        let account = self.account();
-        if let Some(known) = kept.as_mut().filter(|known| known.account == account) {
-            if known.serves(known.asked, LIBRARY_FRESH, open) {
-                return Ok(known.uris());
-            }
-            if !known.mark.is_empty() {
-                match self.changes(known.mark.clone()).await {
-                    Ok(answer) if answer.possible => {
-                        known.change(answer.entries);
-                        if !answer.mark.is_empty() {
-                            known.mark = answer.mark;
-                        }
-                        (known.asked, known.open) = (Instant::now(), open);
-                        return Ok(known.uris());
-                    }
-                    // A full read would fail as well.
-                    Err(_) if known.serves(known.asked, LIBRARY_AGE, open) => {
-                        return Ok(known.uris());
-                    }
-                    _ => {
-                        tracing::debug!("Spotify does not tell what changed in the library");
-                        known.mark.clear();
-                    }
-                }
-            }
-            if known.serves(known.read, LIBRARY_AGAIN, open) {
-                return Ok(known.uris());
-            }
-        }
-        let asked = Instant::now();
-        let (entries, mark) = match self.library(SAVED).await {
-            Ok(all) => all,
-            Err(e) => {
-                let known = kept.as_ref().filter(|known| {
-                    known.account == account && known.serves(known.asked, LIBRARY_AGE, open)
-                });
-                return known.map(Library::uris).ok_or(e);
-            }
-        };
-        let library = kept.insert(Library {
-            account,
-            read: asked,
-            asked,
-            open,
-            mark,
-            entries,
-        });
-        Ok(library.uris())
+    async fn saved(&self) -> ServiceResult<SavedItems> {
+        self.saved.items(&self.account(), self).await
     }
 
     async fn followed(&self) -> ServiceResult<Vec<String>> {
-        let (entries, _) = self.library(FOLLOWED).await?;
-        Ok(entries.into_iter().map(|(_, uri)| uri).collect())
+        let mut all = Part::new(0);
+        all.go_on(self, FOLLOWED).await?;
+        Ok(all.uris())
     }
 
     async fn save(&self, uri: &str, on: bool) -> ServiceResult<()> {
         let session = self.session.clone();
         let asked = uri.to_string();
-        let mut sending = Sending(Some(&self.saved.open));
+        let sending = self.saved.sending();
         self.ask(async move {
             let now = carlink_core::time::unix_ms();
             let unix_s = i32::try_from(now / 1000).unwrap_or(i32::MAX);
@@ -754,12 +662,9 @@ impl Catalog for SessionCatalog {
                 .map(drop)
         })
         .await?;
-        if let Some(library) = self.saved.library.lock().await.as_mut() {
-            let at = i64::try_from(carlink_core::time::unix_ms() / 1000).unwrap_or(i64::MAX);
-            let (uri, gone) = (uri.to_string(), !on);
-            library.change(vec![Entry { at, uri, gone }]);
-        }
-        sending.0 = None;
+        let at = i64::try_from(carlink_core::time::unix_ms() / 1000).unwrap_or(i64::MAX);
+        let (uri, gone) = (uri.to_string(), !on);
+        sending.done(self.account(), Entry { at, uri, gone });
         Ok(())
     }
 
@@ -907,6 +812,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_refusal_is_asked_again_one_by_one() {
+        let failed = |kind| Err::<Vec<u8>, _>(Error::new(kind, "x"));
+        assert!(one_by_one(&Ok(Vec::<u8>::new())) && !one_by_one(&Ok(vec![1])));
+        assert!(one_by_one(&failed(ErrorKind::InvalidArgument)));
+        for kind in [
+            ErrorKind::Unknown,
+            ErrorKind::Aborted,
+            ErrorKind::Unavailable,
+            ErrorKind::ResourceExhausted,
+        ] {
+            assert!(!one_by_one(&failed(kind)), "{kind:?}");
+        }
+        // Failed requests are no answer; what came is still worth showing.
+        let gone = || failed(ErrorKind::NotFound);
+        assert!(joined(vec![gone(), failed(ErrorKind::Unknown)]).is_err());
+        assert!(joined(vec![gone(), gone()]).unwrap().is_empty());
+        assert_eq!(
+            joined(vec![failed(ErrorKind::Unknown), Ok(vec![1])]).unwrap(),
+            [1]
+        );
+    }
+
+    #[test]
     fn a_context_is_read() {
         let mut named = ContextTrack::new();
         named.set_uri("spotify:track:x".into());
@@ -952,6 +880,7 @@ mod tests {
         assert_eq!((read.next.as_str(), read.mark.as_str()), ("more", "mark"));
         assert_eq!(read.entries, [line(a, 5, false), line(b, 6, true)]);
         assert!(read_library(&page[..7], false).is_err());
+        assert!(!read.is_nothing() && read_library(&[], false).unwrap().is_nothing());
 
         // Only what changed.
         let delta = message(|out| {
@@ -964,31 +893,7 @@ mod tests {
         let read = read_library(&delta, true).unwrap();
         assert!(read.possible && read.next.is_empty());
         assert_eq!(read.mark, "later");
-        let mut library = Library {
-            account: "me".into(),
-            read: Instant::now(),
-            asked: Instant::now(),
-            open: 0,
-            mark: "mark".into(),
-            entries: vec![
-                (9, "spotify:track:c".into()),
-                (5, a.into()),
-                (4, "d".into()),
-            ],
-        };
-        library.change(read.entries);
-        assert_eq!(library.uris(), ["spotify:track:c", b, "d"]);
-        library.change(vec![line("d", 10, false)]);
-        assert_eq!(library.uris(), ["d", "spotify:track:c", b]);
-        // After a change without an answer, what is kept does not count until it is asked for.
-        let open = AtomicU64::new(0);
-        let serves = || library.serves(library.asked, LIBRARY_FRESH, open.load(Ordering::SeqCst));
-        let mut first = Sending(Some(&open));
-        first.0 = None;
-        drop(first);
-        assert!(serves());
-        drop(Sending(Some(&open)));
-        assert!(!serves());
+        assert_eq!(read.entries, [line(a, 7, true), line(b, 8, false)]);
         let asked = library_since("me", SAVED, "mark").unwrap();
         assert_eq!(asked, b"\x0a\x02me\x12\x0acollection\x1a\x04mark");
 
@@ -1015,7 +920,10 @@ mod tests {
         session.connect(credentials, false).await.unwrap();
         let from = SessionCatalog::new(session, Arc::default());
         let count = |r: ServiceResult<Vec<String>>| r.map(|v| v.len());
-        println!("saved {:?}", count(from.saved().await));
+        println!(
+            "saved {:?}",
+            from.saved().await.map(|s| (s.uris.len(), s.whole))
+        );
         println!("followed {:?}", count(from.followed().await));
         println!("played {:?}", from.played().await);
         let formats = from.lists().await.map(|l| {
@@ -1031,7 +939,7 @@ mod tests {
         ];
         let mut deeper = 0;
         while let Some(uri) = todo.pop() {
-            let at = Instant::now();
+            let at = std::time::Instant::now();
             let page = match pages.browse(&from, &uri).await {
                 Ok(page) => page,
                 Err(e) => {

@@ -14,6 +14,9 @@ use crate::spotify_likes::{Verdict, Wish};
 const LOOKUP: Duration = Duration::from_secs(8);
 /// Longest wait for each step of a change.
 const CHANGE: Duration = Duration::from_secs(10);
+/// Longest look whether a song is liked already, before it is liked: saving it twice does
+/// no harm, losing the tap does.
+const BEFORE_LIKE: Duration = Duration::from_secs(4);
 
 /// The library is looked at again this often: a like made on the phone is to be seen soon.
 const AGAIN: Duration = Duration::from_secs(45);
@@ -22,11 +25,14 @@ const AGAIN_PAUSED: Duration = Duration::from_secs(5 * 60);
 /// How often it is looked whether the player is connected. Asks nobody.
 const CONNECTED: Duration = Duration::from_secs(2);
 
-/// Recordings of liked songs asked for at once, and the pause after them.
+/// Recordings asked for at once, and the pause after them. One of them is the song that
+/// plays: it has a record, so an answer without that one is not believed.
 const FEW: usize = 50;
 const PAUSE: Duration = Duration::from_secs(2);
-/// The same while the song that plays is still loading: the music comes first.
+/// The same while the player still loads the song: the music comes first.
 const FEW_BESIDE: usize = 12;
+/// And when there was no answer before.
+const FEWEST: usize = 4;
 
 /// Songs that come next whose records are asked for with the one that plays.
 const NEXT: usize = 6;
@@ -162,7 +168,7 @@ impl SpotifyPlayer {
         }
         self.show_like();
         let (library, record) = tokio::join!(
-            // All of it is several pages: a slow connection gets longer each time.
+            // All of it is several pages. The next look goes on after those that came.
             self.read_library(catalog.as_ref(), LOOKUP * (1 + tries.min(3))),
             self.read_records(catalog.as_ref(), song),
         );
@@ -170,21 +176,22 @@ impl SpotifyPlayer {
             return Next::Failed;
         }
         // A slow connection brings fewer in time.
-        let playing = self.local.get().and_then(|player| player.stock().playing);
-        let few = match playing {
-            Some(song) if !song.whole => FEW_BESIDE,
-            _ => FEW,
-        };
-        let missing = self.likes.missing(few >> tries.min(3));
+        let few = (self.few(song) >> tries.min(3)).max(FEWEST);
+        let missing = self.likes.missing(few - 1);
         if !missing.is_empty() {
-            let Ok(found) = in_time(LOOKUP * 2, catalog.tracks(&missing)).await else {
+            let mut asked = missing.clone();
+            if !missing.contains(&song.uri) {
+                asked.push(song.uri.clone());
+            }
+            let Ok(mut found) = in_time(LOOKUP * 2, catalog.recordings(&asked)).await else {
                 return Next::Failed;
             };
-            // Nothing at all is rather a fault than an answer. It is believed when it stays.
-            if found.is_empty() && tries < 3 {
+            let sure = found.iter().any(|record| record.uri == song.uri);
+            if !sure && found.is_empty() {
                 return Next::Failed;
             }
-            self.likes.found(&missing, &found);
+            found.retain(|record| missing.contains(&record.uri));
+            self.likes.found(&missing, &found, sure);
             self.show_like();
         }
         self.likes.write().await;
@@ -198,12 +205,47 @@ impl SpotifyPlayer {
         Next::After(PAUSE)
     }
 
+    /// How many recordings can be asked for beside the music.
+    fn few(&self, song: &Current) -> usize {
+        let Some(player) = self.local.get().filter(|_| song.here) else {
+            return FEW;
+        };
+        // Without a song the player loads one that was not loaded ahead: somebody waits.
+        match player.stock().playing {
+            Some(song) if song.whole => FEW,
+            _ => FEW_BESIDE,
+        }
+    }
+
     async fn read_library(&self, catalog: &dyn Catalog, limit: Duration) -> ServiceResult<()> {
-        let uris = in_time(limit, catalog.saved()).await?;
-        if self.likes.library(&uris) {
+        let read = async {
+            loop {
+                let asked = self.likes.changes();
+                let saved = catalog.saved().await?;
+                // Otherwise a change came in between, and this is from before it.
+                if let Some(news) = self.likes.library(&saved, asked) {
+                    return Ok(news);
+                }
+            }
+        };
+        if in_time(limit, read).await? {
             self.pages.library_changed();
         }
         self.show_like();
+        Ok(())
+    }
+
+    async fn read_record(
+        &self,
+        catalog: &dyn Catalog,
+        uri: &str,
+        limit: Duration,
+    ) -> ServiceResult<()> {
+        if self.likes.record(uri).is_none() {
+            let asked = [uri.to_string()];
+            let found = in_time(limit, catalog.tracks(&asked)).await?;
+            found.iter().for_each(|record| self.likes.learn(record));
+        }
         Ok(())
     }
 
@@ -341,14 +383,15 @@ impl SpotifyPlayer {
         if wish.is_over() {
             return Ok(());
         }
+        let mut known = Ok(());
         if let Some(catalog) = catalog {
             self.likes.of(&catalog.account()).await;
-            self.read_library(catalog, CHANGE).await?;
-            if self.likes.record(uri).is_none() {
-                let asked = [uri.to_string()];
-                let found = in_time(CHANGE, catalog.tracks(&asked)).await?;
-                found.iter().for_each(|record| self.likes.learn(record));
-            }
+            let limit = if liked { BEFORE_LIKE } else { CHANGE };
+            let (library, record) = tokio::join!(
+                self.read_library(catalog, limit),
+                self.read_record(catalog, uri, limit),
+            );
+            known = library.and(record);
         }
         let there = self.likes.matches(uri);
         let change = match (liked, there.is_empty()) {
@@ -358,6 +401,7 @@ impl SpotifyPlayer {
             // What is really in the library, not what plays.
             (false, false) => there,
             (false, true) if catalog.is_none() => vec![uri.to_string()],
+            (false, true) if known.is_err() => return known,
             (false, true) if self.likes.verdict(uri) == Verdict::Unknown => {
                 return Err(ServiceError::unavailable(NOT_KNOWN_YET));
             }
@@ -376,10 +420,7 @@ impl SpotifyPlayer {
                     in_time(CHANGE, self.api(method, "/me/library", &asked, None)).await?;
                 }
             }
-            match catalog {
-                Some(_) => self.likes.changed(song, liked),
-                None => self.likes.told(song, liked),
-            }
+            self.likes.told(song, liked);
             self.pages.library_changed();
         }
         Ok(())

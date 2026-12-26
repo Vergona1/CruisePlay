@@ -163,6 +163,15 @@ pub struct ContextRecord {
     pub more: bool,
 }
 
+/// The liked songs and saved albums.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedItems {
+    /// Their URIs, the last one first.
+    pub uris: Vec<String>,
+    /// There are no more than these. A very large library is not read to its end.
+    pub whole: bool,
+}
+
 /// What the player's connection to Spotify can look up. Lists of records may
 /// come back shorter and in another order than asked for.
 #[async_trait]
@@ -179,12 +188,15 @@ pub trait Catalog: Send + Sync {
     async fn radio(&self, seed: &str) -> ServiceResult<Value>;
     /// Songs.
     async fn tracks(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>>;
+    /// Songs, in a single request that is not repeated in parts. A song that is missing in
+    /// the answer was asked for and got none; a request that failed is an error.
+    async fn recordings(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>>;
     /// Albums.
     async fn albums(&self, uris: &[String]) -> ServiceResult<Vec<AlbumRecord>>;
     /// Artists.
     async fn artists(&self, uris: &[String]) -> ServiceResult<Vec<ArtistRecord>>;
-    /// URIs of the liked songs and saved albums, the last one first.
-    async fn saved(&self) -> ServiceResult<Vec<String>>;
+    /// The liked songs and saved albums.
+    async fn saved(&self) -> ServiceResult<SavedItems>;
     /// URIs of the followed artists, the last one first.
     async fn followed(&self) -> ServiceResult<Vec<String>>;
     /// URIs of the lists, albums and artists played last on any device, the last
@@ -543,7 +555,7 @@ async fn library_page(from: &dyn Catalog, clock: &Clock) -> MusicPage {
         named(from, clock, &uris).await
     };
     let saved = async {
-        let saved = clock.want(from.saved()).await;
+        let saved = clock.want(from.saved()).await.uris;
         let liked = songs(&saved).len();
         let albums = saved.iter().filter_map(|u| of_kind(u, MusicKind::Album));
         let albums: Vec<_> = albums.take(MAX_TRACKS).collect();
@@ -685,7 +697,7 @@ fn gone() -> ServiceError {
 async fn liked_page(from: &dyn Catalog, clock: &Clock) -> ServiceResult<MusicPage> {
     let mut more = false;
     let mut uris = match clock.need(from.saved()).await {
-        Ok(saved) => songs(&saved),
+        Ok(saved) => songs(&saved.uris),
         Err(_) => Vec::new(),
     };
     if uris.is_empty() {
@@ -1254,7 +1266,7 @@ pub fn web_artist(v: &Value, uri: &str, albums: &Value, top: &Value) -> Option<M
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 
     /// A URI of a kind with a readable end.
     pub(crate) fn uri(kind: &str, name: &str) -> String {
@@ -1295,6 +1307,14 @@ pub(crate) mod fake {
         pub(crate) closed: bool,
         /// Songs whose records were asked for.
         pub(crate) asked: Mutex<Vec<String>>,
+        /// Each request for recordings.
+        pub(crate) learned: Mutex<Vec<Vec<String>>>,
+        /// Songs that Spotify has no record of.
+        pub(crate) lost: Vec<String>,
+        /// The library is not read to its end.
+        pub(crate) cut: bool,
+        /// Seconds until the library is there.
+        pub(crate) slow: AtomicU64,
     }
 
     impl FakeCatalog {
@@ -1303,6 +1323,32 @@ pub(crate) mod fake {
                 return Err(ServiceError::unavailable("Spotify did not answer"));
             }
             Ok(())
+        }
+
+        fn records(&self, uris: &[String]) -> Vec<TrackRecord> {
+            if self.empty.load(Ordering::SeqCst) && uris.len() > 1 {
+                return Vec::new();
+            }
+            let release = |uri: &String| self.releases.get(uri).cloned().unwrap_or_default();
+            // The other way round, to see that the order is put right.
+            uris.iter()
+                .rev()
+                .filter(|uri| !self.lost.contains(uri))
+                .map(|u| TrackRecord {
+                    uri: u.clone(),
+                    title: format!("Song {}", &u[u.len() - 2..]),
+                    artists: vec![artist("Tom")],
+                    album: Some(AlbumRecord {
+                        uri: uri("album", "wild"),
+                        title: "Wildflowers".into(),
+                        image: Some("https://i.scdn.co/image/w".into()),
+                        ..AlbumRecord::default()
+                    }),
+                    duration_ms: Some(1000),
+                    alternatives: release(u).0,
+                    isrc: Some(release(u).1.to_string()).filter(|isrc| !isrc.is_empty()),
+                })
+                .collect()
         }
     }
 
@@ -1346,31 +1392,15 @@ pub(crate) mod fake {
                 std::future::pending::<()>().await;
             }
             self.up()?;
-            self.most.fetch_max(uris.len(), Ordering::SeqCst);
-            if self.empty.load(Ordering::SeqCst) && uris.len() > 1 {
-                return Ok(Vec::new());
-            }
             self.asked.lock().unwrap().extend_from_slice(uris);
-            let release = |uri: &String| self.releases.get(uri).cloned().unwrap_or_default();
-            // The other way round, to see that the order is put right.
-            Ok(uris
-                .iter()
-                .rev()
-                .map(|u| TrackRecord {
-                    uri: u.clone(),
-                    title: format!("Song {}", &u[u.len() - 2..]),
-                    artists: vec![artist("Tom")],
-                    album: Some(AlbumRecord {
-                        uri: uri("album", "wild"),
-                        title: "Wildflowers".into(),
-                        image: Some("https://i.scdn.co/image/w".into()),
-                        ..AlbumRecord::default()
-                    }),
-                    duration_ms: Some(1000),
-                    alternatives: release(u).0,
-                    isrc: Some(release(u).1.to_string()).filter(|isrc| !isrc.is_empty()),
-                })
-                .collect())
+            Ok(self.records(uris))
+        }
+
+        async fn recordings(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>> {
+            self.up()?;
+            self.most.fetch_max(uris.len(), Ordering::SeqCst);
+            self.learned.lock().unwrap().push(uris.to_vec());
+            Ok(self.records(uris))
         }
 
         async fn albums(&self, uris: &[String]) -> ServiceResult<Vec<AlbumRecord>> {
@@ -1388,7 +1418,7 @@ pub(crate) mod fake {
                 .collect())
         }
 
-        async fn saved(&self) -> ServiceResult<Vec<String>> {
+        async fn saved(&self) -> ServiceResult<SavedItems> {
             self.up()?;
             let mut saved = self.songs.clone();
             for change in self.changes.lock().unwrap().iter() {
@@ -1399,7 +1429,12 @@ pub(crate) mod fake {
                 }
             }
             saved.push(uri("album", "wild"));
-            Ok(saved)
+            // As it was when it was asked for.
+            tokio::time::sleep(Duration::from_secs(self.slow.load(Ordering::SeqCst))).await;
+            Ok(SavedItems {
+                uris: saved,
+                whole: !self.cut,
+            })
         }
 
         async fn followed(&self) -> ServiceResult<Vec<String>> {
