@@ -614,6 +614,15 @@ in, the owner gets the toast "Spotify is not signed in: open Settings".
 Scopes: the spec list plus `user-library-modify`, which the like action needs
 (the owner grants it once, when signing in again).
 
+**Liked songs.** `spotify_likes.rs` knows which songs are liked, `spotify/like.rs` asks and changes.
+A song is liked when it, another release named in its record, or a song with the same ISRC is in the
+library; `NowPlaying::liked` is `None` while that is not known, never `false`. What changed in the
+library is asked for every 45 s while a song plays. The ISRCs of the liked songs are asked for once,
+50 at a time, and kept in `<data_dir>/spotify/liked_recordings.json` (URIs and ISRCs, mode 0600).
+It can be deleted at any time. Taking a like back removes the releases that are in the library. The log says
+at info how a like was found: `direct`, `other release`, `same recording` or `not found`,
+without the song.
+
 **Connect device (the player on the Pi).** With `apps.spotify.enabled` and
 `connect_device` on, and the crate built with `--features librespot`, a
 Spotify Connect device named `device_name` (type automobile) runs inside the
@@ -729,8 +738,11 @@ less than 5 s remain); the daemon waits 20 s for it.
 - `find_fuel` with a destination samples the straight line between the car and
   the destination (up to 4 search centres within the driving range), not the
   real route geometry.
-- `set_liked` uses the `/me/library` endpoint. UNCONFIRMED for the current Web
-  API; check it against the live service.
+- Without the built-in player, `set_liked` and the sign for a like use `/me/library` and
+  `/me/library/contains` of the Web API. UNCONFIRMED for the current Web API; check it against
+  the live service. A like that is there as another release is not found that way.
+- The changes of the library (`/collection/v2/delta`) were never asked of the real Spotify. When it
+  does not answer that, all of the library is read again, every 3 minutes at most.
 - Nothing here has run on the Pi. UNCONFIRMED there: the window `app_id`s, that
   labwc raises on `activate`, the `appops` / `settings` / `am` commands for the
   location app, and switching between the two mock GPS routes.

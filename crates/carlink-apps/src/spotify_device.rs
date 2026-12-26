@@ -69,6 +69,11 @@ pub fn web_client_id_file(cfg: &Config) -> PathBuf {
     state_dir(cfg).join("web_client_id")
 }
 
+/// The recordings of the liked songs, inside [`state_dir`]: only their numbers.
+pub fn liked_recordings_file(cfg: &Config) -> PathBuf {
+    state_dir(cfg).join("liked_recordings.json")
+}
+
 /// There while a new sign-in is tried and not known to work, inside
 /// [`state_dir`]. librespot ends the process for an account without Premium;
 /// the next start finds this file and can say what happened.

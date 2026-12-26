@@ -66,6 +66,7 @@ pub mod spotify;
 #[cfg(feature = "librespot")]
 mod spotify_catalog;
 pub mod spotify_device;
+pub mod spotify_likes;
 pub mod spotify_local;
 pub mod spotify_pages;
 pub mod spotify_pictures;
@@ -457,6 +458,12 @@ pub async fn start(
     }
 
     spotify::spawn_poller(spotify.clone(), shutdown.clone());
+    {
+        let (player, events, stop) = (spotify.clone(), deps.events.clone(), shutdown.clone());
+        tokio::spawn(keep_running("liked songs", shutdown.clone(), move || {
+            spotify::like::follow(player.clone(), events.subscribe(), stop.clone())
+        }));
+    }
     navigation::spawn_arrival_watch(nav.clone(), deps.vehicle.clone(), shutdown.clone());
     let wishes = Wishes::default();
     {
