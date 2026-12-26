@@ -515,11 +515,13 @@ mod screens {
                         part.push(mesh.vertices[0].color);
                     }
                     assert_eq!(behind_bar, beside, "{size:?} {name}");
-                    // The player has a colour of its cover instead.
-                    let curves = if name == "player" { 0 } else { 4 };
+                    // The player has a colour of its cover instead, and the dish its own ground.
+                    let plain = name == "player" || name.starts_with("starlink");
+                    let curves = if plain { 0 } else { 4 };
                     assert_eq!(beside.len(), curves, "{size:?} {name}");
                     let share = match name {
                         "player" | "home" => continue,
+                        name if name.starts_with("starlink") => continue,
                         "call"
                         | "call with keys"
                         | "two calls"

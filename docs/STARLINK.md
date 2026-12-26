@@ -110,7 +110,9 @@ Which way the map lies when the top is the earth's (1):
 paused ones get 2, with the *bottom* in the direction the dish looks to. We have not seen such a map. The one in the
 truck is likely of this kind, so the page has to look right without a compass on the map.
 
-To the shell the map goes with 16 values for each cell, as runs of letters.
+To the shell the map goes with 16 values for each cell, as runs of letters. The shell makes a picture of it for the dome on
+the page, once for each new map and once more for day or night. It does that beside the drawing, so a new map holds
+up no picture (CODE), and it forgets the picture together with the map.
 
 ### Compare with a real dish
 

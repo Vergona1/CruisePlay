@@ -54,6 +54,8 @@ pub const OPENING_MS: f32 = 133.0;
 
 /// The scale of a graph that got another end.
 pub const LEVEL_MS: f32 = 233.0;
+/// The needle of a gauge on its way to a new number.
+pub const NEEDLE_MS: f32 = 300.0;
 
 /// The spokes of the sign that something takes a while, and how long each of them is
 /// the brightest, ms: once around in a second.
@@ -617,14 +619,39 @@ impl Motion {
     /// The upper end of the scale of a graph, on its way to `to`. One that was not in the
     /// picture before is at once there.
     pub(crate) fn level(&mut self, name: &'static str, to: f32) -> f32 {
+        self.glide(name, to, LEVEL_MS)
+    }
+
+    /// The same for the needle of a gauge.
+    pub(crate) fn needle(&mut self, name: &'static str, to: f32) -> f32 {
+        self.glide(name, to, NEEDLE_MS)
+    }
+
+    /// The same for a direction in degrees: it goes the short way round, and so may end
+    /// below 0 or above 360.
+    pub(crate) fn bearing(&mut self, name: &'static str, to: f32) -> f32 {
+        let from = self.levels.get(name).map_or(to, |(level, _)| level.to);
+        let by = (to - from + 180.0).rem_euclid(360.0) - 180.0;
+        self.glide(name, from + by, NEEDLE_MS)
+    }
+
+    /// Everything of ours is at its end at once.
+    pub(crate) fn rests(&self) -> bool {
+        self.instant || self.reduced
+    }
+
+    fn glide(&mut self, name: &'static str, to: f32, ms: f32) -> f32 {
+        if !to.is_finite() {
+            return to;
+        }
         let (now, frame) = (self.now, self.frame);
-        let at_once = self.instant || self.reduced;
+        let at_once = self.rests();
         let (level, seen) = self.levels.entry(name).or_insert((Glide::rest(to), frame));
         if at_once || *seen + 1 < frame {
             *level = Glide::rest(to);
         }
         *seen = frame;
-        level.aim(to, LEVEL_MS, now);
+        level.aim(to, ms, now);
         let level = *level;
         self.watch(level)
     }
@@ -835,7 +862,7 @@ fn fade(shape: &mut Shape, share: f32) {
 mod tests {
     use super::*;
 
-    const EVERY: [f32; 11] = [
+    const EVERY: [f32; 13] = [
         DEEPER_MS,
         BACK_MS,
         TAB_MS,
@@ -847,6 +874,8 @@ mod tests {
         COVER_MS,
         PILL_MS,
         OPENING_MS,
+        LEVEL_MS,
+        NEEDLE_MS,
     ];
 
     #[test]

@@ -133,6 +133,8 @@ pub enum IconKind {
     Smartphone,
     /// Triangle with an exclamation mark.
     Warning,
+    /// An "i" in a ring: something to know, and nothing wrong.
+    Note,
     /// Lines with a play triangle: what plays next.
     Queue,
     /// An arrow that bounces off: a missed call.
@@ -206,6 +208,7 @@ impl IconKind {
         Self::Artist,
         Self::Smartphone,
         Self::Warning,
+        Self::Note,
         Self::Queue,
         Self::Missed,
         Self::CallIn,
@@ -273,6 +276,7 @@ impl IconKind {
             Self::Refresh => "refresh",
             Self::Smartphone => "smartphone",
             Self::Warning => "warning",
+            Self::Note => "note",
             Self::Queue => "queue",
             Self::Missed => "missed call",
             Self::CallIn => "incoming call",
@@ -1004,6 +1008,10 @@ fn sign(kind: IconKind) -> Drawing {
             .outline(2.0, &[(12.0, 2.0), (22.6, 20.4), (1.4, 20.4)])
             .line(&[(12.0, 9.4), (12.0, 13.2)])
             .disc(12.0, 16.8, 1.25),
+        IconKind::Note => d
+            .ring(MID, MID, 8.6)
+            .line(&[(MID, 11.4), (MID, 16.6)])
+            .disc(MID, 7.8, 1.4),
         IconKind::Queue => d
             .area(0.9, &[(2.0, 1.9), (9.4, 6.0), (2.0, 10.1)])
             .line(&[(12.6, 6.0), (21.0, 6.0)])
@@ -1818,7 +1826,7 @@ mod tests {
         labels.sort_unstable();
         labels.dedup();
         assert_eq!(labels.len(), total);
-        assert_eq!(total, 62);
+        assert_eq!(total, 63);
     }
 
     /// The apps with a tile of our own drawing.

@@ -1,28 +1,32 @@
-//! The second view of the Starlink page: power, direction, and all the other numbers and
-//! warnings. The wide picture has a third column and says more.
+//! The second view of the Starlink page: instruments for power, direction and signal, and
+//! all the other numbers and warnings below them in columns.
+
+use egui::Color32;
 
 use carlink_core::{DishContact, DishSignal, DishUpdate, StarlinkHistory, StarlinkStatus};
-use egui::{Align2, Color32, Rect, Shape, Stroke, pos2, vec2};
 
-use super::sky::{compass_point, letters, percent, share_told};
+use super::gauges::{self, whole_turn};
+use super::graph::{self, Look, Plot};
+use super::ink::{HEAD, Page, Side, TIGHT, WORDS};
+use super::sky::{compass_point, percent, share_told};
 use super::{
-    FOOT, NOTHING, PAD, StarlinkView, alert_sign, card, counted, graph, is_lossy, is_mere_news,
-    mbps, number, plural, runs_for, sorted, warning_words,
+    NOTHING, StarlinkView, counted, is_lossy, is_mere_news, mbps, plural, runs_for, sorted,
+    warning_words,
 };
 use crate::icons::IconKind;
 use crate::motion::Motion;
-use crate::screen::grid::{Pen, area, around};
-use crate::sizes::{BODY, CONTROL, WIDE_FROM, frame};
-use crate::ui::search::rows;
+use crate::screen::grid::area;
+use crate::sizes::frame;
 
-/// From one line of a list to the next, in the small picture and in the wide one.
-const LINE: [f32; 2] = [48.0, 50.0];
-/// The same between two warnings.
-const WARNING: f32 = 46.0;
-/// Above and below the lines of a card.
-const EDGE: f32 = 14.0;
-/// A dial of the direction: from edge to edge.
-const DIAL: f32 = 206.0;
+/// From one line of a column to the next.
+const LINE: f32 = 50.0;
+/// The same in the small picture, and between two warnings there.
+const LINE_SMALL: f32 = 45.0;
+const WARNING_SMALL: f32 = 46.0;
+/// The width of the list there.
+const LIST: f32 = 540.0;
+/// A line of letters is this much below the middle of a sign beside it.
+const SIGN_UP: f32 = 12.0;
 /// The dish need not be turned for less than this, degrees.
 const WELL: f32 = 5.0;
 /// Its direction is known well enough to say how far it has to be turned.
@@ -59,59 +63,246 @@ fn line_or_bad(name: &'static str, value: String, bad: bool) -> Line {
 
 /// Draws the view.
 pub(super) fn draw(
-    pen: &Pen<'_>,
+    page: &Page<'_>,
     view: &mut StarlinkView,
     motion: &mut Motion,
     status: &StarlinkStatus,
     history: &StarlinkHistory,
 ) {
-    let (left, end, gap) = (frame::LEFT, rows::right(&pen.g), frame::TILE_GAP);
-    let (top, high) = (frame::TOP, FOOT - frame::TOP);
-    let wide = pen.g.width >= WIDE_FROM;
-    let columns = if wide { 3.0 } else { 2.0 };
-    let each = (end - left - gap * (columns - 1.0)) / columns;
-    let half = (high - gap) / 2.0;
-    let column = |n: f32| left + (each + gap) * n;
-
-    power(pen, area(left, top, each, half), view, motion, history);
-    let used = used_lines(history);
-    let below = area(left, top + half + gap, each, half);
-    if wide {
-        let mut lines = used;
-        lines.push(line("Dropouts", known(history.breaks, |n| n.to_string())));
-        lines.push(lost_now(status));
-        list(pen, below, Some("Last 15 minutes"), &lines, None);
-        aim(pen, area(column(1.0), top, each, high), true, true, status);
-        let mut lines = dish_lines(status);
-        lines.splice(2..2, sky_lines(status));
-        let tall = LINE[1] * lines.len() as f32 + EDGE * 2.0;
-        let r = area(column(2.0), top, each, tall);
-        list(pen, r, None, &lines, None);
-        let y = r.bottom() + gap;
-        warnings(pen, area(r.left(), y, each, FOOT - y), view, status);
+    if page.wide {
+        wide(page, view, motion, status, history);
     } else {
-        aim(pen, below, false, view.more_lines, status);
-        let mut lines = used;
-        for line in &mut lines {
-            line.name = match line.name {
-                "Downloaded" => "Downloaded, 15 min",
-                "Uploaded" => "Uploaded, 15 min",
-                _ => "Offline, 15 min",
-            };
-        }
-        lines.push(lost_now(status));
-        lines.extend(dish_lines(status));
-        // All that the wide picture has, on two sides of one card. How often the internet
-        // was gone is on the first view.
-        let mut others = lines.split_off(SIDE);
-        others.extend(sky_lines(status));
-        others.extend(aim_lines(status));
-        let tall = LINE[0] * (SIDE + 1) as f32 + EDGE * 2.0;
-        let r = area(column(1.0), top, each, tall);
-        two_sides(pen, r, view, [&lines, &others]);
-        let y = r.bottom() + gap;
-        warnings(pen, area(r.left(), y, each, FOOT - y), view, status);
+        small(page, view, motion, status, history);
     }
+}
+
+/// Four instruments in a row, and four columns below them.
+fn wide(
+    page: &Page<'_>,
+    view: &mut StarlinkView,
+    motion: &mut Motion,
+    status: &StarlinkStatus,
+    history: &StarlinkHistory,
+) {
+    const TITLE: f32 = 164.0;
+    let (p, left, end) = (&page.pen.p, frame::LEFT, page.end);
+    let dim = p.text_dim;
+    let (cy, radius) = (330.0, 124.0);
+    let peak = graph::peak(&history.watts);
+
+    let cx = left + 132.0;
+    page.put([cx, TITLE], Side::Middle, "Power", WORDS, dim);
+    let at = [cx, cy, radius];
+    view.dials.power(page, motion, at, history.watts_now, peak);
+    let (x, right) = (504.0, 864.0);
+    page.put([x, TITLE], Side::Left, &peak_words(peak), WORDS, dim);
+    page.put([right, TITLE], Side::Right, "15 min", WORDS, dim);
+    let plot = area(x, 200.0, right - x, 212.0);
+    view.graphs[3].draw(page, motion, plot, history, &power_plot(history));
+    let [used, day] = energy_words(history);
+    for (y, name, value) in [(470.0, "Used", used), (516.0, "In a day", day)] {
+        let wide = page.put([x, y], Side::Left, name, WORDS, dim);
+        page.cut(
+            [right, y],
+            Side::Right,
+            &value,
+            told(page, &value),
+            right - x - wide - 16.0,
+        );
+    }
+
+    // The words below name the best aim, so its marks are always there.
+    let aim = &status.aim;
+    let at = [1089.0, cy, radius];
+    view.dials
+        .compass(page, motion, at, status, aim.wanted_azimuth);
+    let (at, number) = ([1364.0, 392.0, 170.0], [1442.0, 454.0]);
+    let best = aim.wanted_elevation;
+    view.dials.height(page, motion, at, number, status, best);
+    let middle = 1244.0;
+    say_advice(page, [middle, TITLE], &advice(status));
+    if let Some(best) = best_words(status) {
+        let words = format!("Best {best}");
+        let half = page.width(&words, WORDS) / 2.0;
+        best_sign(page, middle - half - 6.0, 516.0);
+        page.put([middle + 20.0, 516.0], Side::Middle, &words, WORDS, dim);
+    }
+
+    let cx = end - 132.0;
+    page.put([cx, TITLE], Side::Middle, "Signal", WORDS, dim);
+    let at = [cx, cy, radius];
+    let word = signal_word(status);
+    view.dials.signal(page, motion, at, status.signal_pct, word);
+
+    let mut lines = used_lines(history);
+    lines.push(lost_now(status));
+    column(page, [left, 370.0], "Last 15 minutes", &lines);
+    let [.., tilt, accuracy, turned] = aim_lines(status);
+    let mut lines = Vec::from(sky_lines(status));
+    lines.extend([tilt, accuracy]);
+    column(page, [570.0, 390.0], "Sky and aim", &lines);
+    let mut lines = dish_lines(status);
+    lines.push(turned);
+    column(page, [992.0, 440.0], "Dish", &lines);
+    warnings(page, view, status);
+}
+
+/// The same with a list of two sides in place of the columns.
+fn small(
+    page: &Page<'_>,
+    view: &mut StarlinkView,
+    motion: &mut Motion,
+    status: &StarlinkStatus,
+    history: &StarlinkHistory,
+) {
+    const TITLE: f32 = 158.0;
+    let (p, left, end) = (&page.pen.p, frame::LEFT, page.end);
+    let dim = p.text_dim;
+    let (cy, radius) = (306.0, 112.0);
+    let peak = graph::peak(&history.watts);
+    // On a wider picture the dials of the direction stay in the middle.
+    let aside = ((left + end) / 2.0 - 735.0).max(0.0);
+
+    let cx = left + 121.0;
+    page.put([cx, TITLE], Side::Middle, "Power", WORDS, dim);
+    let at = [cx, cy, radius];
+    view.dials.power(page, motion, at, history.watts_now, peak);
+    let cx = end - 121.0;
+    page.put([cx, TITLE], Side::Middle, "Signal", WORDS, dim);
+    let at = [cx, cy, radius];
+    let word = signal_word(status);
+    view.dials.signal(page, motion, at, status.signal_pct, word);
+    // The marks for the best aim come only with words that say what they are.
+    let (aim, advice) = (&status.aim, advice(status));
+    let marks = view.more_lines || matches!(advice, Advice::Turn(..));
+    let at = [588.0 + aside, cy, radius];
+    let best = aim.wanted_azimuth.filter(|_| marks);
+    view.dials.compass(page, motion, at, status, best);
+    let (at, number) = ([822.0 + aside, 364.0, 150.0], [882.0 + aside, 424.0]);
+    let best = aim.wanted_elevation.filter(|_| marks);
+    view.dials.height(page, motion, at, number, status, best);
+    say_advice(page, [735.0 + aside, TITLE], &advice);
+
+    // It ends as far from the list as that is from it on the narrowest picture.
+    let right = end - LIST - 54.0;
+    page.put([left, 478.0], Side::Left, &peak_words(peak), WORDS, dim);
+    page.put([right, 478.0], Side::Right, "15 min", WORDS, dim);
+    let plot = area(left, 496.0, right - left, 84.0);
+    view.graphs[3].draw(page, motion, plot, history, &power_plot(history));
+    let ([used, day], y) = (energy_words(history), 630.0);
+    let wide = page.put([left, y], Side::Left, "Used", WORDS, dim);
+    page.put(
+        [left + wide + 12.0, y],
+        Side::Left,
+        &used,
+        WORDS,
+        told(page, &used),
+    );
+    let day_wide = page.put([right, y], Side::Right, &day, WORDS, told(page, &day));
+    // The words before it stand still while its figures change.
+    let wide = day_wide.max(page.width("4.4 kWh", WORDS));
+    page.put(
+        [right - wide - 12.0, y],
+        Side::Right,
+        "In a day",
+        WORDS,
+        dim,
+    );
+    page.hairline(left, right, 648.0);
+    warnings_small(page, view, status);
+    two_sides(page, view, status, history);
+}
+
+/// A list on two sides, with all that the columns of the wide picture have. A tap turns it.
+fn two_sides(
+    page: &Page<'_>,
+    view: &mut StarlinkView,
+    status: &StarlinkStatus,
+    history: &StarlinkHistory,
+) {
+    const TOP: f32 = 478.0;
+    let (x, end) = (page.end - LIST, page.end);
+    let mut lines = used_lines(history);
+    for line in &mut lines {
+        // Here nothing above them says for how long.
+        line.name = match line.name {
+            "Downloaded" => "Downloaded, 15 min",
+            "Uploaded" => "Uploaded, 15 min",
+            "Offline" => "Offline, 15 min",
+            _ => "Dropouts, 15 min",
+        };
+    }
+    lines.push(lost_now(status));
+    lines.extend(dish_lines(status));
+    let mut others = lines.split_off(SIDE);
+    others.extend(sky_lines(status));
+    others.extend(aim_lines(status));
+
+    let whole = area(x, 440.0, end - x, 410.0);
+    let response = page.pen.hit(whole, "more lines");
+    if response.clicked() {
+        view.more_lines = !view.more_lines;
+    }
+    page.pen
+        .press(whole.expand2([12.0, 0.0].into()), 22.0, &response);
+    let side = if view.more_lines { &others } else { &lines };
+    for (n, line) in side.iter().enumerate() {
+        line.draw(page, x, end, TOP + LINE_SMALL * n as f32);
+    }
+    page.hairline(x, end, TOP + LINE_SMALL * (SIDE - 1) as f32 + 16.0);
+    let y = TOP + LINE_SMALL * SIDE as f32 + 10.0;
+    let words = ["Sky, aim and more", "Back to the first"][usize::from(view.more_lines)];
+    page.put([x, y], Side::Left, words, WORDS, page.pen.p.text);
+    page.chevron(end - 8.0, y - SIGN_UP);
+}
+
+/// The most that it took in the shown time.
+fn peak_words(peak: Option<f32>) -> String {
+    format!("Peak {}", known(peak, |watts| format!("{watts:.0} W")))
+}
+
+fn power_plot(history: &StarlinkHistory) -> Plot<'_> {
+    Plot {
+        name: "power",
+        look: Look::Columns,
+        values: &history.watts,
+        least: 50.0,
+        lost: false,
+    }
+}
+
+/// What it used in the shown time, and what that would be in a day.
+fn energy_words(history: &StarlinkHistory) -> [String; 2] {
+    [
+        known(history.energy_wh, |wh| format!("{} Wh", mbps(wh))),
+        known(per_day(history), |kwh| format!("{} kWh", mbps(kwh))),
+    ]
+}
+
+/// The colour of a value: one that was not told is as pale as its name.
+fn told(page: &Page<'_>, value: &str) -> Color32 {
+    if value == NOTHING {
+        page.pen.p.text_dim
+    } else {
+        page.pen.p.text
+    }
+}
+
+/// A name and a line, and its lines below.
+fn column(page: &Page<'_>, [x, wide]: [f32; 2], title: &str, lines: &[Line]) {
+    head(page, [x, wide], title);
+    for (n, line) in lines.iter().enumerate() {
+        line.draw(page, x, x + wide, first_line(n));
+    }
+}
+
+fn head(page: &Page<'_>, [x, wide]: [f32; 2], title: &str) {
+    page.put([x, 572.0], Side::Left, title, HEAD, page.pen.p.text);
+    page.hairline(x, x + wide, 588.0);
+}
+
+fn first_line(n: usize) -> f32 {
+    628.0 + LINE * n as f32
 }
 
 fn known<T>(value: Option<T>, words: impl Fn(T) -> String) -> String {
@@ -148,6 +339,7 @@ fn used_lines(history: &StarlinkHistory) -> Vec<Line> {
         line("Downloaded", known(history.down_bytes, bytes)),
         line("Uploaded", known(history.up_bytes, bytes)),
         line("Offline", known(history.lost_s, seconds)),
+        line("Dropouts", known(history.breaks, |n| n.to_string())),
     ]
 }
 
@@ -164,27 +356,21 @@ fn sky_lines(status: &StarlinkStatus) -> [Line; 3] {
     [
         line("View blocked", share(status.obstructed_pct)),
         line("Time blocked", share(status.obstructed_time_pct)),
-        line("Sky watched for", known(watched, runs_for)),
+        line("Sky watched", known(watched, runs_for)),
     ]
 }
 
 /// Where it looks to, beside the dials.
 fn aim_lines(status: &StarlinkStatus) -> [Line; 4] {
     let aim = &status.aim;
-    let best = match (aim.wanted_azimuth, aim.wanted_elevation) {
-        (Some(side), Some(high)) => Some(format!("{}, {}", towards(whole_turn(side)), up(high))),
-        _ => None,
-    };
+    let best = best_words(status);
     let by = |motors| if motors { "By motors" } else { "By hand" }.to_owned();
     [
         Line {
             best: best.is_some(),
             ..line("Best aim", best.unwrap_or(NOTHING.to_owned()))
         },
-        line(
-            "Tilt of the dish",
-            known(aim.tilt, |deg| format!("{deg:.0}°")),
-        ),
+        line("Dish tilt", known(aim.tilt, |deg| format!("{deg:.0}°"))),
         line(
             "Accuracy",
             known(aim.uncertainty, |deg| format!("±{deg:.0}°")),
@@ -193,29 +379,26 @@ fn aim_lines(status: &StarlinkStatus) -> [Line; 4] {
     ]
 }
 
-/// A direction of the compass, and a height above the horizon.
-fn towards(deg: f32) -> String {
-    format!("{} {deg:.0}°", compass_point(deg))
+/// Where it should look to: a direction of the compass, and a height above the horizon.
+fn best_words(status: &StarlinkStatus) -> Option<String> {
+    let aim = &status.aim;
+    let (side, high) = (aim.wanted_azimuth?, aim.wanted_elevation?);
+    let side = whole_turn(side);
+    Some(format!("{} {side:.0}°, {high:.0}° up", compass_point(side)))
 }
 
-fn up(deg: f32) -> String {
-    format!("{deg:.0}° up")
-}
-
-/// What the dish tells about itself.
-fn dish_lines(status: &StarlinkStatus) -> Vec<Line> {
-    let (word, weak) = match status.signal {
+/// A word for the signal, and whether it is bad.
+fn signal_word(status: &StarlinkStatus) -> (&'static str, bool) {
+    match status.signal {
         DishSignal::Good => ("Good", false),
         DishSignal::Weak => ("Weak", true),
         DishSignal::AlwaysWeak => ("Too weak", true),
         DishSignal::Unknown => ("", false),
-    };
-    let signal = match (word, status.signal_pct.map(percent_flat)) {
-        ("", None) => NOTHING.to_owned(),
-        ("", Some(share)) => share,
-        (word, None) => word.to_owned(),
-        (word, Some(share)) => format!("{word}, {share}"),
-    };
+    }
+}
+
+/// What the dish tells about itself.
+fn dish_lines(status: &StarlinkStatus) -> Vec<Line> {
     let lost = status.gps_ok == Some(false);
     let gps = match (status.gps_satellites, status.gps_ok) {
         (Some(n), Some(false)) => format!("Searching, {n} found"),
@@ -232,7 +415,6 @@ fn dish_lines(status: &StarlinkStatus) -> Vec<Line> {
     });
     let failed = status.update == DishUpdate::Failed;
     vec![
-        line_or_bad("Signal", signal, weak),
         line_or_bad("GPS", gps, lost),
         line("Cable", cable),
         line_or_bad("Software", update_words(status), failed),
@@ -261,113 +443,37 @@ fn update_words(status: &StarlinkStatus) -> String {
     }
 }
 
-/// A card with names at the left and values at the right. One that can be tapped keeps the
-/// place of its last line free.
-fn list(
-    pen: &Pen<'_>,
-    r: Rect,
-    title: Option<&str>,
-    lines: &[Line],
-    tapped: Option<&egui::Response>,
-) {
-    let p = &pen.p;
-    card(pen, r);
-    if let Some(response) = tapped {
-        pen.press(r, super::RADIUS, response);
-    }
-    let (x, right) = (r.left() + PAD, r.right() - PAD);
-    let count = lines.len() + usize::from(title.is_some()) + usize::from(tapped.is_some());
-    let each = (r.height() - EDGE * 2.0) / count.max(1) as f32;
-    let mut cy = r.top() + EDGE + each / 2.0;
-    if let Some(title) = title {
-        let room = right - x;
-        pen.bold(x, cy, Align2::LEFT_CENTER, title, BODY, p.text, room);
-        cy += each;
-    }
-    for line in lines {
-        line.draw(pen, x, right, cy);
-        cy += each;
-    }
-}
-
 impl Line {
-    fn draw(&self, pen: &Pen<'_>, x: f32, right: f32, cy: f32) {
-        let p = &pen.p;
-        let said = pen.width(self.name, BODY) + 2.0;
-        let (from, to) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
-        pen.text(x, cy, from, self.name, BODY, p.text_dim, said);
-        let room = right - x - said - 20.0;
-        pen.text(right, cy, to, &self.value, BODY, p.text, room);
-        let before = right - pen.width(&self.value, BODY).min(room);
+    /// The name at the left and the value at the right, with a sign before a bad one.
+    fn draw(&self, page: &Page<'_>, x: f32, right: f32, y: f32) {
+        const APART: f32 = 10.0;
+        let p = &page.pen.p;
+        let value = page.width(&self.value, WORDS);
+        // The sign stands a little closer where it has no room otherwise.
+        let marked = self.bad || self.best;
+        let close = page.width(self.name, WORDS) + APART + 44.0 + value > right - x;
+        let sign = match (marked, close) {
+            (false, _) => 0.0,
+            (true, false) => 44.0,
+            (true, true) => 36.0,
+        };
+        let mut name = self.name;
+        // There are days on which the long name has no room.
+        if name == "Sky watched" && page.width(name, WORDS) + 14.0 + value > right - x {
+            name = "Watched";
+        }
+        let said = page.put([x, y], Side::Left, name, WORDS, p.text_dim);
+        let room = right - x - said - APART - sign;
+        let ink = told(page, &self.value);
+        page.cut([right, y], Side::Right, &self.value, ink, room + 2.0);
+        let before = right - value.min(room);
         if self.bad {
-            pen.icon(IconKind::Warning, before - 28.0, cy, 34.0, p.warning);
+            let (cx, cy) = (before - sign + 16.0, y - SIGN_UP);
+            page.pen.icon(IconKind::Warning, cx, cy, 38.0, p.warning);
         }
         if self.best {
-            best_sign(pen, before - 26.0, cy);
+            best_sign(page, before - sign + 16.0, y);
         }
-    }
-}
-
-/// A card with a list on each of its two sides. A tap turns it over.
-fn two_sides(pen: &Pen<'_>, r: Rect, view: &mut StarlinkView, sides: [&[Line]; 2]) {
-    let p = &pen.p;
-    let response = pen.hit(r, "more lines");
-    if response.clicked() {
-        view.more_lines = !view.more_lines;
-    }
-    list(
-        pen,
-        r,
-        None,
-        sides[usize::from(view.more_lines)],
-        Some(&response),
-    );
-    let cy = r.bottom() - EDGE - LINE[0] / 2.0;
-    let words = ["Sky, aim and more", "Back to the first"][usize::from(view.more_lines)];
-    let x = r.left() + PAD;
-    let room = r.right() - PAD - 40.0 - x;
-    pen.text(x, cy, Align2::LEFT_CENTER, words, BODY, p.text, room);
-    pen.leads_on(r.right() - PAD - 8.0, cy, p.text_dim);
-}
-
-/// How much it takes from the battery.
-fn power(
-    pen: &Pen<'_>,
-    r: Rect,
-    view: &mut StarlinkView,
-    motion: &mut Motion,
-    history: &StarlinkHistory,
-) {
-    let p = &pen.p;
-    card(pen, r);
-    let (x, right) = (r.left() + PAD, r.right() - PAD);
-    let (from, room) = (Align2::LEFT_CENTER, right - x);
-    let (to, half) = (Align2::RIGHT_CENTER, room / 2.0);
-    let now = known(history.watts_now, |w| format!("{:.0}", w.max(0.0)));
-    let used = known(history.energy_wh, mbps);
-    let cy = r.top() + 88.0;
-    // Each number ends where its name ends.
-    let first = x + pen.width("Power now", BODY);
-    for (end, name, value, unit) in [
-        (first, "Power now", now, "W"),
-        (right, "Used, 15 min", used, "Wh"),
-    ] {
-        pen.text(end, r.top() + 38.0, to, name, BODY, p.text_dim, half);
-        let unit = if value == NOTHING { "" } else { unit };
-        number(pen, end, cy, &value, unit);
-    }
-    let plot = area(x, r.top() + 126.0, room, r.height() - 126.0 - 70.0);
-    let line = &history.watts;
-    view.graphs[3].draw(pen, motion, "power", plot, history, line, None, 50.0);
-    // What the height of the curve means, and what the shown time would be in a day.
-    let y = r.bottom() - 36.0;
-    if let Some(most) = graph::peak(line) {
-        let most = format!("Peak {most:.0} W");
-        pen.text(x, y, from, &most, BODY, p.text_dim, half);
-    }
-    if let Some(kwh) = per_day(history) {
-        let day = format!("{} kWh a day", mbps(kwh));
-        pen.text(right, y, to, &day, BODY, p.text_dim, half);
     }
 }
 
@@ -441,245 +547,178 @@ fn turn_words(turn: f32, raise: f32) -> [String; 2] {
     [words(turn, "right", "left"), words(raise, "up", "down")]
 }
 
-/// Where the dish looks to: a compass, and how high above the horizon. `named` says that a
-/// list on the page has the line "Best aim".
-fn aim(pen: &Pen<'_>, r: Rect, wide: bool, named: bool, status: &StarlinkStatus) {
-    let p = &pen.p;
-    card(pen, r);
-    let aim = &status.aim;
-    let advice = advice(status);
-    // The marks for the best aim come only with words that say what they are.
-    let marks = named || matches!(advice, Advice::Turn(..));
-    let (x, right) = (r.left() + PAD, r.right() - PAD);
-    let mid = r.center().x;
-    let across = if wide { 226.0 } else { DIAL };
-    let quarter = across - 16.0;
-    let cx = (x + mid) / 2.0;
-    let cy = r.top() + 24.0 + across / 2.0;
-    compass(pen, cx, cy, across, status, marks);
-    let height_x = (mid + right) / 2.0 - quarter / 2.0;
-    height(pen, height_x, cy + quarter / 2.0, quarter, status, marks);
-
-    let middle = Align2::CENTER_CENTER;
-    let half = mid - x - 6.0;
-    let places = [cx, height_x + quarter / 2.0];
-    let y = r.top() + 24.0 + across + 32.0;
-    let said = [
-        known(aim.azimuth.map(whole_turn), towards),
-        known(aim.elevation, up),
-    ];
-    for (cx, words) in places.into_iter().zip(&said) {
-        pen.bold(cx, y, middle, words, CONTROL, p.text, half);
-    }
-    let y = y + 46.0;
-    let words = match &advice {
-        Advice::None => String::new(),
+/// What to do about the direction, above the dials.
+fn say_advice(page: &Page<'_>, [cx, y]: [f32; 2], advice: &Advice) {
+    let p = &page.pen.p;
+    let words = match advice {
+        Advice::None => return,
         Advice::Well => "Aimed well".to_owned(),
         Advice::Flat => "Lies flat".to_owned(),
         Advice::Unsure(off) => format!("Still finding out, ±{off:.0}°"),
         Advice::Itself => "It turns by itself".to_owned(),
         Advice::Turn(turn, raise) => {
             let [side, raise] = turn_words(*turn, *raise);
-            let both = if side.is_empty() || raise.is_empty() {
-                format!("{side}{raise}")
+            let apart = if side.is_empty() || raise.is_empty() {
+                ""
             } else {
-                format!("{side}, {raise}")
+                ", "
             };
-            format!("Better: {both}")
+            format!("Better: {side}{apart}{raise}")
         }
     };
-    let ink = match advice {
-        Advice::Turn(..) => p.text,
-        _ => p.text_dim,
+    let half = page.width(&words, WORDS) / 2.0;
+    let by = match advice {
+        Advice::Well => {
+            let (cx, cy) = (cx - half - 4.0, y - SIGN_UP);
+            page.pen.icon(IconKind::Check, cx, cy, 38.0, p.ok);
+            22.0
+        }
+        Advice::Turn(..) => {
+            best_sign(page, cx - half - 8.0, y);
+            18.0
+        }
+        _ => 0.0,
     };
-    if matches!(advice, Advice::Turn(..)) {
-        let at = mid + 17.0 - pen.width(&words, BODY) / 2.0;
-        best_sign(pen, at - 26.0, y);
-        pen.text(mid + 17.0, y, middle, &words, BODY, ink, right - x - 34.0);
+    let ink = if by > 0.0 { p.text } else { p.text_dim };
+    page.put([cx + by, y], Side::Middle, &words, WORDS, ink);
+}
+
+/// The green mark of the dials beside the words that say what it is.
+fn best_sign(page: &Page<'_>, cx: f32, y: f32) {
+    let ink = page.pen.p.ok;
+    let r = area(cx - 14.0, y - 15.0, 28.0, 8.0);
+    page.draw(|form| form.slab(r, 0.0, ink));
+}
+
+/// The sign of a warning, or of mere news.
+fn alert_sign(page: &Page<'_>, news: bool, cx: f32, y: f32, side: f32) {
+    let p = &page.pen.p;
+    let (sign, ink) = if news {
+        (IconKind::Note, p.text_dim)
     } else {
-        pen.text(mid, y, middle, &words, BODY, ink, right - x);
-    }
-    if !wide {
+        (IconKind::Warning, p.warning)
+    };
+    page.pen.icon(sign, cx, y - SIGN_UP, side * 1.12, ink);
+}
+
+/// Where the warnings are, and how they are set.
+struct Room {
+    /// The left edge of the signs and of the words, and the right end.
+    sign: f32,
+    words: f32,
+    end: f32,
+    /// The line of the first one, and from one to the next.
+    top: f32,
+    each: f32,
+    fits: usize,
+    /// The size of the signs.
+    side: f32,
+    /// What takes the taps when there are more.
+    hit: egui::Rect,
+}
+
+/// All that the dish complains about, in the last column.
+fn warnings(page: &Page<'_>, view: &mut StarlinkView, status: &StarlinkStatus) {
+    let (p, wide) = (&page.pen.p, 424.0);
+    let x = page.end - wide;
+    let room = Room {
+        sign: x,
+        words: x + 46.0,
+        end: page.end,
+        top: first_line(0),
+        each: LINE,
+        fits: 5,
+        side: 36.0,
+        hit: area(x, 540.0, wide, 310.0),
+    };
+    if status.contact != DishContact::Reached {
+        head(page, [x, wide], "Warnings");
+        let cy = room.top - SIGN_UP;
+        page.pen
+            .icon(IconKind::Dish, x + 19.0, cy, 38.0, p.text_dim);
+        let at = [x + 50.0, room.top];
+        page.put(at, Side::Left, "Not known yet", WORDS, p.text_dim);
         return;
     }
-    let lines = aim_lines(status);
-    let top = y + 40.0;
-    let each = (r.bottom() - EDGE - top) / lines.len() as f32;
-    for (n, line) in lines.iter().enumerate() {
-        let cy = top + each * (n as f32 + 0.5);
-        crate::ui::pages::hairline(pen, x, right, cy - each / 2.0);
-        line.draw(pen, x, right, cy);
+    if status.alerts.is_empty() {
+        head(page, [x, wide], "Warnings");
+        let (cx, cy) = (x + wide / 2.0, 682.0);
+        well_sign(page, view, [cx, cy, 64.0], 10);
+        page.put([cx, 798.0], Side::Middle, "No warnings", WORDS, p.text);
+        return;
     }
+    room.list(page, view, status);
+    head(page, [x, wide], "Warnings");
 }
 
-/// So that no 360 is written.
-fn whole_turn(deg: f32) -> f32 {
-    deg.round().rem_euclid(360.0)
-}
-
-/// Points on a circle around `cx`, `cy`, from one angle to another, clockwise from up.
-fn arc(pen: &Pen<'_>, [cx, cy]: [f32; 2], radius: f32, [from, to]: [f32; 2]) -> Vec<egui::Pos2> {
-    let steps = ((to - from).abs() / 3.0).ceil().max(1.0) as usize;
-    let at = |i: usize| {
-        let turn = (from + (to - from) * i as f32 / steps as f32).to_radians();
-        pen.g.at(cx + turn.sin() * radius, cy - turn.cos() * radius)
+/// The same below the power in the small picture.
+fn warnings_small(page: &Page<'_>, view: &mut StarlinkView, status: &StarlinkStatus) {
+    let (p, x) = (&page.pen.p, frame::LEFT);
+    let wide = page.end - LIST - 54.0 - x;
+    let room = Room {
+        sign: x,
+        words: x + 56.0,
+        end: x + wide,
+        top: 698.0,
+        each: WARNING_SMALL,
+        fits: 4,
+        side: 38.0,
+        hit: area(x, 655.0, wide, 195.0),
     };
-    (0..=steps).map(at).collect()
-}
-
-/// A beam from a point: where the dish looks to, and how sure that is.
-fn beam(pen: &Pen<'_>, at: [f32; 2], radius: f32, deg: f32, off: f32) {
-    let ink = pen.p.accent;
-    let mut points = arc(pen, at, radius, [deg - off, deg + off]);
-    points.push(pen.g.at(at[0], at[1]));
-    let fill = ink.gamma_multiply(0.38);
-    pen.painter
-        .add(Shape::convex_polygon(points, fill, Stroke::NONE));
-    let tip = arc(pen, at, radius, [deg, deg])[0];
-    let line = Stroke::new(pen.g.px(5.0).max(2.0), ink);
-    pen.painter
-        .line_segment([pen.g.at(at[0], at[1]), tip], line);
-}
-
-/// The mark on the edge of a dial for the best place.
-fn best_mark(pen: &Pen<'_>, at: [f32; 2], radius: f32, deg: f32) {
-    let line = Stroke::new(pen.g.px(9.0).max(3.0), pen.p.ok);
-    let points = arc(pen, at, radius - 4.5, [deg - 7.0, deg + 7.0]);
-    pen.painter.add(Shape::line(points, line));
-}
-
-/// The same mark beside the words that say what it is.
-fn best_sign(pen: &Pen<'_>, cx: f32, cy: f32) {
-    pen.fill(around(cx, cy, 26.0, 9.0), 1.0, pen.p.ok);
-}
-
-/// How wide a beam is at least, and at most, to each side.
-fn spread(off: Option<f32>) -> f32 {
-    off.unwrap_or(0.0).clamp(9.0, 60.0)
-}
-
-fn compass(pen: &Pen<'_>, cx: f32, cy: f32, across: f32, status: &StarlinkStatus, mark: bool) {
-    let (p, aim) = (&pen.p, &status.aim);
-    let radius = across / 2.0;
-    let centre = pen.g.at(cx, cy);
-    pen.painter
-        .circle_filled(centre, pen.g.px(radius), p.background);
-    pen.painter
-        .circle_stroke(centre, pen.g.px(radius), Stroke::new(1.0, p.edge));
-    ticks(pen, [cx, cy], radius, (0..12).map(|n| n as f32 * 30.0));
-    let inner = radius - 30.0;
-    if let Some(deg) = aim.wanted_azimuth.filter(|_| mark) {
-        best_mark(pen, [cx, cy], radius, deg);
-    }
-    if let Some(deg) = aim.azimuth {
-        beam(pen, [cx, cy], inner - 16.0, deg, spread(aim.uncertainty));
-    }
-    pen.painter.circle_filled(
-        centre,
-        pen.g.px(9.0),
-        if aim.azimuth.is_some() {
-            p.accent
-        } else {
-            p.text_dim
-        },
-    );
-    letters(pen, cx, cy, inner, p.text_dim);
-}
-
-/// The quarter from the horizon to straight up, seen from the side. Its corner is at the
-/// lower left.
-fn height(pen: &Pen<'_>, left: f32, foot: f32, radius: f32, status: &StarlinkStatus, mark: bool) {
-    let (p, aim) = (&pen.p, &status.aim);
-    let at = [left, foot];
-    let corner = pen.g.at(left, foot);
-    let mut points = arc(pen, at, radius, [0.0, 90.0]);
-    points.push(corner);
-    let edge = Stroke::new(1.0, p.edge);
-    pen.painter
-        .add(Shape::convex_polygon(points, p.background, edge));
-    ticks(pen, at, radius, [15.0, 30.0, 45.0, 60.0, 75.0].into_iter());
-    if let Some(deg) = aim.wanted_elevation.filter(|_| mark) {
-        best_mark(pen, at, radius, (90.0 - deg).clamp(7.0, 83.0));
-    }
-    if let Some(deg) = aim.elevation {
-        let turn = 90.0 - deg.clamp(0.0, 90.0);
-        let off = 5.0_f32.min(turn).min(90.0 - turn).max(0.5);
-        beam(pen, at, radius - 34.0, turn, off);
-    }
-    // The ground it stands on.
-    let line = Stroke::new(pen.g.px(4.0).max(2.0), p.text_dim);
-    let far = pen.g.at(left + radius, foot);
-    pen.painter
-        .line_segment([corner - vec2(1.0, 0.0), far], line);
-}
-
-/// Short lines inwards from the edge of a dial.
-fn ticks(pen: &Pen<'_>, [cx, cy]: [f32; 2], radius: f32, all: impl Iterator<Item = f32>) {
-    let line = Stroke::new(pen.g.px(2.0).max(1.0), pen.p.text_dim.gamma_multiply(0.6));
-    for deg in all {
-        // The letters have the places of a quarter.
-        let turn = deg.to_radians();
-        let way = vec2(turn.sin(), -turn.cos());
-        let from = pos2(cx, cy) + way * (radius - 10.0);
-        let to = pos2(cx, cy) + way * (radius - 2.0);
-        let line = if deg % 90.0 == 0.0 {
-            Stroke::NONE
-        } else {
-            line
-        };
-        pen.painter
-            .line_segment([pen.g.at(from.x, from.y), pen.g.at(to.x, to.y)], line);
-    }
-}
-
-/// All that the dish complains about. More than there is room for come with a tap.
-fn warnings(pen: &Pen<'_>, r: Rect, view: &mut StarlinkView, status: &StarlinkStatus) {
-    let p = &pen.p;
-    card(pen, r);
-    let all = sorted(status);
-    let fits = (((r.height() - EDGE * 2.0) / WARNING) as usize).max(2);
-    let row = |cy: f32, sign: IconKind, ink: Color32, words: &str, room: f32| {
-        const SIDE: f32 = 40.0;
-        let x = r.left() + PAD;
-        pen.icon(sign, x + SIDE / 2.0, cy, SIDE, ink);
-        let x = x + SIDE + 16.0;
-        let room = r.right() - PAD - x - room;
-        pen.text(x, cy, Align2::LEFT_CENTER, words, BODY, p.text, room);
-    };
-    let middle = r.center().y;
     if status.contact != DishContact::Reached {
-        return row(
-            middle,
-            IconKind::Dish,
-            p.text_dim,
-            "Warnings: not known yet",
-            0.0,
-        );
+        let cy = room.top - SIGN_UP;
+        page.pen
+            .icon(IconKind::Dish, x + 19.0, cy, 38.0, p.text_dim);
+        let words = "Warnings: not known yet";
+        page.put([room.words, room.top], Side::Left, words, WORDS, p.text_dim);
+        return;
     }
-    if all.is_empty() {
-        return row(middle, IconKind::Check, p.ok, "No warnings", 0.0);
+    if status.alerts.is_empty() {
+        well_sign(page, view, [x + 44.0, 736.0, 42.0], 15);
+        page.put([x + 108.0, 748.0], Side::Left, "No warnings", WORDS, p.text);
+        return;
     }
-    // The last line leads on when there are more.
-    let more = all.len() > fits;
-    let shown = if more { fits - 1 } else { all.len() };
-    if view.warnings_from >= all.len() {
-        view.warnings_from = 0;
-    }
-    let from = if more { view.warnings_from } else { 0 };
-    let part = &all[from..(from + shown).min(all.len())];
-    let count = part.len() + usize::from(more);
-    let first = middle - WARNING * (count as f32 - 1.0) / 2.0;
-    let response = more.then(|| pen.hit(r, "more warnings"));
-    if let Some(response) = &response {
-        pen.press(r, super::RADIUS, response);
-    }
-    for (n, alert) in part.iter().enumerate() {
-        let (sign, ink) = alert_sign(is_mere_news(*alert), p);
-        let cy = first + WARNING * n as f32;
-        row(cy, sign, ink, warning_words(*alert), 0.0);
-    }
-    if more {
-        let cy = first + WARNING * part.len() as f32;
+    room.list(page, view, status);
+}
+
+fn well_sign(page: &Page<'_>, view: &mut StarlinkView, at: [f32; 3], every: usize) {
+    let form = view.dials.all_well.get(page.pen.g, (at, page.ink), |form| {
+        gauges::all_well(form, at, page.ink, every)
+    });
+    page.show(&form);
+}
+
+impl Room {
+    /// The warnings that fit. More than that come with a tap.
+    fn list(&self, page: &Page<'_>, view: &mut StarlinkView, status: &StarlinkStatus) {
+        let p = &page.pen.p;
+        let all = sorted(status);
+        // The last line leads on when there are more.
+        let more = all.len() > self.fits;
+        let shown = if more { self.fits - 1 } else { all.len() };
+        if view.warnings_from >= all.len() {
+            view.warnings_from = 0;
+        }
+        let from = if more { view.warnings_from } else { 0 };
+        let part = &all[from..(from + shown).min(all.len())];
+        let response = more.then(|| page.pen.hit(self.hit, "more warnings"));
+        if let Some(response) = &response {
+            let ground = self.hit.expand2([12.0, 0.0].into());
+            page.pen.press(ground, 22.0, response);
+        }
+        let line = |n: usize| self.top + self.each * n as f32;
+        for (n, alert) in part.iter().enumerate() {
+            let (y, words) = (line(n), warning_words(*alert));
+            let middle = self.sign + self.side / 2.0;
+            alert_sign(page, is_mere_news(*alert), middle, y, self.side);
+            let tight = page.width(words, WORDS) > self.end - self.words;
+            let font = if tight { TIGHT } else { WORDS };
+            page.put([self.words, y], Side::Left, words, font, p.text);
+        }
+        if !more {
+            return;
+        }
+        let y = line(part.len());
         let left = all.len() - (from + part.len());
         // They add up to the numbers in the line of the state.
         let words = match counted(&all[from + part.len()..]) {
@@ -688,10 +727,8 @@ fn warnings(pen: &Pen<'_>, r: Rect, view: &mut StarlinkView, status: &StarlinkSt
             [0, news] => format!("{news} more {}", if news == 1 { "note" } else { "notes" }),
             [bad, news] => format!("{bad} more, {}", plural(news, "note")),
         };
-        let x = r.left() + PAD + 56.0;
-        let room = r.right() - PAD - 40.0 - x;
-        pen.text(x, cy, Align2::LEFT_CENTER, &words, BODY, p.text_dim, room);
-        pen.leads_on(r.right() - PAD - 8.0, cy, p.text_dim);
+        page.put([self.words, y], Side::Left, &words, WORDS, p.text_dim);
+        page.chevron(self.end - 9.0, y - SIGN_UP);
         if response.is_some_and(|response| response.clicked()) {
             view.warnings_from = if left > 0 { from + shown } else { 0 };
         }
@@ -774,7 +811,9 @@ mod tests {
         lines.extend(sky_lines(&unknown));
         lines.extend(aim_lines(&unknown));
         lines.push(lost_now(&unknown));
-        assert_eq!(lines.len(), 13);
+        assert_eq!(lines.len(), 12);
+        assert_eq!(signal_word(&unknown), ("", false));
+        assert_eq!(best_words(&unknown), None);
         for line in &lines {
             let said = (line.value.as_str(), line.bad, line.best);
             assert_eq!(said, (NOTHING, false, false), "{}", line.name);
@@ -784,7 +823,6 @@ mod tests {
         }
         let status = StarlinkStatus {
             signal: DishSignal::AlwaysWeak,
-            signal_pct: Some(18.0),
             gps_ok: Some(false),
             cable_mbps: Some(2500),
             update: DishUpdate::Loading,
@@ -796,7 +834,7 @@ mod tests {
             let line = lines.iter().find(|line| line.name == name).unwrap();
             (line.value.as_str(), line.bad)
         };
-        assert_eq!(value("Signal"), ("Too weak, 18%", true));
+        assert_eq!(signal_word(&status), ("Too weak", true));
         assert_eq!(value("GPS"), ("Searching", true));
         assert_eq!(value("Cable"), ("2.5 Gbps", false));
         assert_eq!(value("Software"), ("Loading, 40%", false));

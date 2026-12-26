@@ -476,6 +476,11 @@ impl ShellApp {
         }
     }
 
+    /// No daemon is behind it: everything is made up.
+    pub(crate) fn is_demo(&self) -> bool {
+        matches!(self.transport, Transport::Demo { .. })
+    }
+
     /// The layout for a window of `window_w` x `window_h` pixels. The car's safe
     /// area, when it reported one, limits the layout.
     pub fn layout(&self, window_w: u32, window_h: u32) -> Layout {
