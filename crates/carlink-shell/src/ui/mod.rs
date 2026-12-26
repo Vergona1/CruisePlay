@@ -9,6 +9,7 @@ mod dial_pad;
 pub mod dock;
 pub(crate) mod guard;
 pub mod home;
+pub(crate) mod intro;
 pub mod media;
 pub(crate) mod music;
 pub mod opening;
@@ -23,12 +24,13 @@ pub mod settings;
 mod settings_bar;
 pub(crate) mod setup;
 mod starlink;
+mod startup;
 pub(crate) mod turn;
 pub mod widgets;
 pub(crate) mod wifi;
 
 #[cfg(test)]
-mod motion_tests;
+pub(crate) mod motion_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]

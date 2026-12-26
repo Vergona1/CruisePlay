@@ -170,6 +170,8 @@ pub enum UiAction {
     RestartApp(AppId),
     /// Open (`true`) or close "Set up with your phone". Open again: a new code.
     PhoneSetup(bool),
+    /// Play the start intro now.
+    PlayIntro,
 }
 
 /// What the pump remembers about the assistant to open and close its panel.
@@ -246,6 +248,9 @@ pub struct ShellApp {
     pub(crate) motion: Motion,
     /// The launcher's pages, gestures and picture.
     pub(crate) home: HomeView,
+    /// The start intro, from the wait for the car on, and what this picture shows of it.
+    pub(crate) intro: Option<crate::ui::intro::Intro>,
+    pub(crate) intro_now: Option<crate::ui::intro::Moment>,
     /// An app that was started, until it is in front.
     pub(crate) opening: Option<Opening>,
     /// The app that the daemon opens, once it had its picture here or was called off.
@@ -279,6 +284,8 @@ pub struct ShellApp {
     pub(crate) wifi: crate::ui::wifi::WifiView,
     /// The pages of the usual places.
     pub(crate) places: crate::ui::places::PlacesView,
+    /// The name to greet, while it is typed.
+    pub(crate) typed_name: String,
     /// The device whose button was tapped once to forget it, and when, ms.
     pub(crate) forgets: Option<(String, u64)>,
     /// The finger on Home.
@@ -373,6 +380,8 @@ impl ShellApp {
             clock: None,
             motion: Motion::default(),
             home: HomeView::default(),
+            intro: None,
+            intro_now: None,
             opening: None,
             announced: None,
             noted: None,
@@ -389,6 +398,7 @@ impl ShellApp {
             layout_before: None,
             wifi: crate::ui::wifi::WifiView::default(),
             places: crate::ui::places::PlacesView::default(),
+            typed_name: String::new(),
             forgets: None,
             home_press: HomePress::Up,
             turn: crate::ui::turn::TurnWatch::default(),
@@ -455,10 +465,9 @@ impl ShellApp {
         self.clock = Some(ms);
     }
 
-    /// Nothing happens in the demo by itself. It runs by the real time, and a test on
-    /// a busy PC would get its call or its drive in the middle.
-    #[cfg(test)]
-    pub(crate) fn still_demo(&mut self) {
+    /// Nothing happens in the demo by itself. It runs by the real time, and a test or a
+    /// film on a busy PC would get its call or its drive in the middle.
+    pub fn still_demo(&mut self) {
         if let Transport::Demo { last_tick, .. } = &mut self.transport {
             *last_tick = Instant::now() + Duration::from_secs(86_400);
         }
@@ -562,7 +571,7 @@ impl ShellApp {
     }
 
     /// The player is on the screen. It is dark by day too, for its cover.
-    fn player_in_front(&self) -> bool {
+    pub(crate) fn player_in_front(&self) -> bool {
         self.stack.current() == Screen::NowPlaying
             && (self.centre_is_ours() || self.opening.is_some())
             && self.player_shown()
@@ -643,7 +652,7 @@ impl ShellApp {
         let steps = steps
             + match page {
                 SettingsPage::Main => 0,
-                SettingsPage::Place => 2,
+                SettingsPage::Place | SettingsPage::GreetName => 2,
                 SettingsPage::PlaceName => 3,
                 _ => 1,
             };
@@ -1125,6 +1134,7 @@ impl ShellApp {
                 self.open_setup(now_ms);
             }
             UiAction::PhoneSetup(false) => self.close_setup(),
+            UiAction::PlayIntro => self.play_intro(),
         }
     }
 
@@ -1302,6 +1312,7 @@ impl ShellApp {
         }
         self.watch_place_card(now_ms);
         self.watch_places();
+        self.watch_greet_name();
         self.watch_turn(now_ms);
         self.watch_state(now_ms);
         self.watch_setup(now_ms);
@@ -1330,6 +1341,7 @@ impl ShellApp {
         self.watch_page_field();
         self.watch_wifi(now_ms);
         self.watch_dictation(now_ms);
+        self.watch_intro(now_ms);
         self.report_screen(now_ms);
     }
 
@@ -1721,12 +1733,17 @@ impl ShellApp {
             "spotify" => Some(SettingsPage::Spotify),
             "vehicle" => Some(SettingsPage::Vehicle),
             "about" => Some(SettingsPage::About),
+            "startup" => Some(SettingsPage::Startup),
+            "startup-name" => Some(SettingsPage::GreetName),
             _ => None,
         };
         match (settings, name) {
             (Some(page), _) => {
                 self.open(Screen::Settings);
                 self.stack.open_page(page);
+                if name == "startup-name" {
+                    self.typed_name = "Alex".to_owned();
+                }
                 if name == "apps-route" {
                     self.state.nav.navigating = true;
                     self.state.nav.app = Some(carlink_core::NavApp::Waze);
@@ -2101,6 +2118,9 @@ impl eframe::App for ShellApp {
             self.begin_music(now);
         }
         let palette = self.faded_palette(now);
+        // Before anything is drawn: this picture shows the touch that ends it.
+        let touched = self.touched || ctx.input(|i| i.pointer.any_pressed());
+        self.begin_intro(now, touched, &palette);
         theme::apply(&ctx, &palette);
         self.covers.receive(&ctx, now);
 
@@ -2125,6 +2145,7 @@ impl eframe::App for ShellApp {
         self.motion.fit(layout.screen());
         let place = self.place().filter(|_| self.state.ready());
         self.motion.show(place);
+        self.move_intro();
         // Beside an app the side bar stands on a dark strip, by day too, and also
         // beside the picture of one that opens.
         let dock_palette = match self.opening_share() {
@@ -2147,7 +2168,9 @@ impl eframe::App for ShellApp {
                 .frame(egui::Frame::NONE.fill(palette.background))
                 .show(ui, |ui| {
                     let slow = self.cover_is_slow(now);
-                    self.draw_connecting(ui, &layout, &palette, slow);
+                    if !self.cover_is_quiet(now) {
+                        self.draw_connecting(ui, &layout, &palette, slow);
+                    }
                 });
             let idle = Duration::from_millis(IDLE_REPAINT_MS);
             ctx.request_repaint_after(size_wait.map_or(idle, |wait| wait.min(idle)));
@@ -2172,7 +2195,9 @@ impl eframe::App for ShellApp {
         if self.transport.hide_bar(no_dock) {
             ctx.request_repaint();
         }
+        self.draw_intro_ground(&root, &layout);
         if !no_dock {
+            let bar = motion::mark(&root);
             egui::Panel::left("dock")
                 .exact_size(layout.dock_w)
                 .show_separator_line(false)
@@ -2180,6 +2205,7 @@ impl eframe::App for ShellApp {
                 .show(&mut root, |ui| {
                     self.draw_dock(ui, &layout, &dock_palette, &mut actions);
                 });
+            self.bar_with_intro(&root, &layout, bar, true);
         }
 
         let central_frame = if ours {
@@ -2187,6 +2213,7 @@ impl eframe::App for ShellApp {
         } else {
             egui::Frame::NONE
         };
+        let page = motion::mark(&root);
         egui::CentralPanel::default()
             .frame(central_frame)
             .show(&mut root, |ui| {
@@ -2199,6 +2226,8 @@ impl eframe::App for ShellApp {
                 }
                 self.draw_opening(ui, &layout, &mut actions, now);
             });
+        self.enter_with_intro(&root, page);
+        self.draw_intro(&root, &layout, &palette);
 
         self.draw_overlays(&mut root, &layout, &palette, &mut actions, now);
         self.sync_touch_area(&ctx, frame, &layout);

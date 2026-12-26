@@ -347,6 +347,9 @@ impl ShellApp {
             SettingsPage::Places | SettingsPage::Place | SettingsPage::PlaceName => {
                 of_places.as_deref().unwrap_or_default()
             }
+            SettingsPage::Startup => "Startup",
+            // Its field is there instead.
+            SettingsPage::GreetName => "",
             SettingsPage::Apps => "Apps",
             SettingsPage::Driving => "Driving",
             SettingsPage::Spotify => "Spotify",
@@ -366,6 +369,11 @@ impl ShellApp {
             SettingsPage::PlaceName => {
                 let now_ms = self.now_ms();
                 self.draw_place_name(pen, l, a, now_ms);
+            }
+            SettingsPage::Startup => self.draw_startup(pen, a),
+            SettingsPage::GreetName => {
+                let now_ms = self.now_ms();
+                self.draw_greet_name(pen, l, a, now_ms);
             }
             SettingsPage::Spotify => self.draw_spotify(pen, a),
             SettingsPage::Vehicle => self.draw_vehicle(pen),
@@ -403,6 +411,12 @@ impl ShellApp {
             ("iPhone", phone, None, Some(Screen::Bluetooth)),
             ("Wi-Fi", wifi, None, Some(Screen::Wifi)),
             ("Display", theme, None, Some(Screen::Display)),
+            (
+                "Startup",
+                if self.look().intro { "On" } else { "Off" },
+                Some(SettingsPage::Startup),
+                None,
+            ),
             ("Apps", "Restart", Some(SettingsPage::Apps), None),
             (
                 "Driving",

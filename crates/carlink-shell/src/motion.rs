@@ -516,6 +516,11 @@ impl Motion {
         self.screen = Glide::begin(self.now, ms);
     }
 
+    /// The page is simply there: something else brings it in.
+    pub(crate) fn arrive(&mut self) {
+        self.screen = Glide::rest(1.0);
+    }
+
     /// Moves and fades the page that was drawn since `mark`.
     pub(crate) fn enter(&mut self, ui: &Ui, mark: ShapeIdx) {
         let share = self.watch(self.screen);

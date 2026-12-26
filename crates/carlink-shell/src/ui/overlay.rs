@@ -439,7 +439,10 @@ impl ShellApp {
                     Screen::NowPlaying => self.music.typing(),
                     Screen::Phone => self.contact_filter_open,
                     Screen::Wifi => self.wifi.typing(),
-                    Screen::Settings => self.stack.page() == SettingsPage::PlaceName,
+                    Screen::Settings => matches!(
+                        self.stack.page(),
+                        SettingsPage::PlaceName | SettingsPage::GreetName
+                    ),
                     _ => false,
                 })
     }

@@ -1365,6 +1365,8 @@ impl FakeDaemon {
             "shell.theme" => put(&mut self.settings.look.theme, value),
             "shell.map_quality" => put(&mut self.settings.look.map_quality, value),
             "shell.reduce_motion" => put(&mut self.settings.look.reduce_motion, value),
+            "shell.intro" => put(&mut self.settings.look.intro, value),
+            "shell.greet_name" => put(&mut self.settings.look.greet_name, value),
             "shell.home" => put(&mut self.settings.look.home, value),
             _ => {
                 self.push(ShellEvent::CommandFailed {

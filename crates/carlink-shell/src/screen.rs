@@ -114,6 +114,10 @@ pub enum SettingsPage {
     Place,
     /// Its new name, one more.
     PlaceName,
+    /// The start intro.
+    Startup,
+    /// The name it greets, a step behind.
+    GreetName,
     /// The two sign-ins.
     Spotify,
     /// What the car reports.
@@ -203,6 +207,7 @@ impl ScreenStack {
         if self.current() == Screen::Settings && self.page != SettingsPage::Main {
             self.page = match self.page {
                 SettingsPage::PlaceName => SettingsPage::Place,
+                SettingsPage::GreetName => SettingsPage::Startup,
                 SettingsPage::Place => SettingsPage::Places,
                 _ => SettingsPage::Main,
             };

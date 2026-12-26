@@ -256,6 +256,12 @@ impl ShellApp {
         // After the grid, so that its taps are not the grid's.
         let free = |line: Rect| !editing && !questions.iter().any(|card| covers(*card, line));
         self.draw_home_turn(ui, l, p, a, free);
+        // In the start intro each icon comes to its place, and all else fades in with
+        // the first and the last of them.
+        let lit = self.lit();
+        if let Some(lit) = lit {
+            motion::shift(ui, page, Vec2::ZERO, lit.icon(0).1);
+        }
         let (at, touching) = ui.input(|i| {
             let touching = i.pointer.primary_down() && i.pointer.has_pointer();
             (i.pointer.interact_pos().unwrap_or(Pos2::ZERO), touching)
@@ -418,6 +424,7 @@ impl ShellApp {
             Rect::from_x_y_ranges(g.grid.x_range(), l.screen().y_range()).intersect(ui.clip_rect()),
         );
         let icons = motion::mark(ui);
+        let columns = (per_page / size::ROWS).max(1);
         let scrolled = (home.scroll * g.grid.width()).round();
         for (index, app) in shown.iter().enumerate() {
             let Some(tile) = tiles.iter().find(|t| t.id == *app) else {
@@ -452,6 +459,10 @@ impl ShellApp {
             let mark = motion::mark(ui);
             paint_entry(&painter, &g, &entry, l, p);
             motion::shift(ui, mark, off, share);
+            if let Some(lit) = lit {
+                let (off, share) = lit.icon(cell % columns + cell / columns);
+                motion::shift(ui, mark, off * l.px(1.0), share);
+            }
         }
         if let Some(since) = home.turned {
             let share = self.motion.turned(since);
@@ -490,7 +501,12 @@ impl ShellApp {
         }
 
         if pages > 1 {
+            let mark = motion::mark(ui);
             draw_dots(home, ui, &g, pages, l, p, assistant);
+            if let Some(lit) = lit {
+                let last = columns + size::ROWS - 2;
+                motion::shift(ui, mark, Vec2::ZERO, lit.icon(last).1);
+            }
         }
         if editing {
             let hint = match (&held, on_bar, grabbed) {

@@ -215,6 +215,10 @@ mod screens {
             ("name of a place", |app| {
                 assert!(app.show_page("places-name"))
             }),
+            ("startup", |app| page(app, SettingsPage::Startup)),
+            ("name to greet", |app| {
+                assert!(app.show_page("startup-name"))
+            }),
             ("spotify", |app| page(app, SettingsPage::Spotify)),
             ("vehicle", |app| page(app, SettingsPage::Vehicle)),
             ("about", |app| page(app, SettingsPage::About)),
@@ -524,6 +528,8 @@ mod screens {
             "\"Status\"",
             "\"Security\"",
             "\"Learned from\"",
+            // Its picture needs a clock that goes on; `intro` and `startup` have its tests.
+            "\"Play it now\"",
             // The field that has the keyboard, and a password without a character.
             "wifi-name",
             "\"Show\"",

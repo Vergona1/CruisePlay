@@ -20,6 +20,11 @@
 //!
 //! With `SNAPSHOT_DRAG=-150` a finger moves the list of the screen up by that many pixels.
 //!
+//! `intro` is the start intro, `intro-name` greets a made-up name, `intro-long` one that
+//! needs two lines, `intro-other` one that the car screen cannot show, and `intro-page`
+//! runs over the player. `SNAPSHOT_AT=500` draws the picture 500 ms after its start. As
+//! a film (`SNAPSHOT_FILM=44`) it has 30 pictures a second to the millisecond.
+//!
 //! With `SNAPSHOT_FILM=8` it writes the first 8 pictures of the way to that screen,
 //! 33 ms apart, as `out-00.ppm` and so on. A name that `--screen` knows is there from
 //! the start and has no way.
@@ -33,8 +38,8 @@ use carlink_core::ipc::PairingCommand;
 use carlink_core::ipc::{SettingsSnapshot, ShellEvent};
 use carlink_core::nav::Guidance;
 use carlink_core::{
-    AppId, CallState, CallStatus, Destination, DestinationSource, GeoPoint, ShellCommand,
-    ToastLevel, WaitingCall,
+    AppId, CallState, CallStatus, Destination, DestinationSource, GeoPoint, IntroStep,
+    ShellCommand, ToastLevel, WaitingCall,
 };
 use carlink_shell::app::{UiAction, demo_app};
 use carlink_shell::args::Options;
@@ -88,7 +93,8 @@ fn main() -> anyhow::Result<()> {
             | "place-alone"
             | "badge"
             | "no-signal"
-    ) && !PAGES.contains(&screen.as_str())
+    ) && !screen.starts_with("intro")
+        && !PAGES.contains(&screen.as_str())
         && !screen.starts_with("video-full")
         && call(screen).is_none()
         && turn(screen).is_none()
@@ -105,6 +111,17 @@ fn main() -> anyhow::Result<()> {
     app.send(ShellCommand::SetSetting {
         key: "shell.theme".into(),
         value: serde_json::to_value(config.shell.theme)?,
+    });
+
+    let greets = match screen.as_str() {
+        "intro-name" => "Alex",
+        "intro-long" => "Alexandra-Maximiliane W",
+        "intro-other" => "\u{30a2}\u{30ec}\u{30af}\u{30b9}",
+        _ => "",
+    };
+    app.send(ShellCommand::SetSetting {
+        key: "shell.greet_name".into(),
+        value: greets.into(),
     });
 
     let ctx = egui::Context::default();
@@ -127,6 +144,15 @@ fn main() -> anyhow::Result<()> {
         Ok(pictures) => Some(pictures.parse().context("SNAPSHOT_FILM")?),
         Err(_) => None,
     };
+    // The pictures of the intro come at the times of a car that shows 30 a second.
+    let intro = screen.starts_with("intro");
+    if intro {
+        app.still_demo();
+    }
+    let until: Option<u64> = match std::env::var("SNAPSHOT_AT") {
+        Ok(ms) => Some(ms.parse().context("SNAPSHOT_AT")?),
+        Err(_) => None,
+    };
     let drag: Option<f32> = match std::env::var("SNAPSHOT_DRAG") {
         Ok(way) => Some(way.parse().context("SNAPSHOT_DRAG")?),
         Err(_) => None,
@@ -135,9 +161,16 @@ fn main() -> anyhow::Result<()> {
     // The clock is ours: a slow PC draws the same pictures.
     let start = if carried.is_some() { 18 } else { 2 };
     let rest = if carried.is_some() { 26 } else { 16 };
+    let rest = until
+        .filter(|_| intro)
+        .map_or(rest, |ms| start + 1 + (ms * 3).div_ceil(100));
     let mut now = 10_000;
     for i in 0..film.map_or(rest, |pictures| pictures + start) {
         now += if film.is_some() && i >= start { 33 } else { 60 };
+        if intro && i >= start {
+            let ms = ((i - start) * 100 + 1) / 3;
+            now = 10_200 + until.map_or(ms, |until| ms.min(until));
+        }
         app.set_clock(now);
         let mut events = Vec::new();
         if let Some((from, to)) = carried {
@@ -237,6 +270,16 @@ fn main() -> anyhow::Result<()> {
             if what == "-touched" && i == 10 {
                 events.extend([press(true), press(false)]);
             }
+        }
+        if intro && i == 1 {
+            if screen == "intro-page" {
+                app.open(Screen::NowPlaying);
+            }
+            let greet = !greets.is_empty();
+            app.show_event(ShellEvent::Intro(IntroStep::Wait { greet }));
+        }
+        if intro && i == start {
+            app.show_event(ShellEvent::Intro(IntroStep::Run { since_ms: 0 }));
         }
         if i == 2 {
             app.show_page(screen);
@@ -519,7 +562,7 @@ fn inter(path: &std::path::Path) -> std::io::Result<egui::FontDefinitions> {
 /// The pages that `ShellApp::show_page` knows.
 /// `toast` (two messages), `toast-app` (one over an app) and `unsure` (no clock, no
 /// internet) are made here.
-const PAGES: [&str; 62] = [
+const PAGES: [&str; 64] = [
     "starlink-off",
     "starlink-new",
     "starlink-asking",
@@ -565,6 +608,8 @@ const PAGES: [&str; 62] = [
     "spotify",
     "vehicle",
     "about",
+    "startup",
+    "startup-name",
     "phone-contacts",
     "phone-contacts-alone",
     "phone-contacts-waiting",

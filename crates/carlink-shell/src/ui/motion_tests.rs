@@ -27,18 +27,18 @@ const SIZE: (f32, f32) = (1334.0, 882.0);
 const STEP_MS: u64 = 33;
 
 /// The shell, picture by picture.
-struct Reel {
-    app: ShellApp,
+pub(crate) struct Reel {
+    pub(crate) app: ShellApp,
     ctx: egui::Context,
     frame: eframe::Frame,
-    now: u64,
-    shapes: Vec<Shape>,
-    wait: Duration,
-    size: (f32, f32),
+    pub(crate) now: u64,
+    pub(crate) shapes: Vec<Shape>,
+    pub(crate) wait: Duration,
+    pub(crate) size: (f32, f32),
 }
 
 impl Reel {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut reel = Self {
             app: demo_sized("1334x882"),
             ctx: egui::Context::default(),
@@ -55,7 +55,7 @@ impl Reel {
     }
 
     /// The picture `ms` after the last one.
-    fn draw(&mut self, ms: u64, events: Vec<Event>) {
+    pub(crate) fn draw(&mut self, ms: u64, events: Vec<Event>) {
         self.now += ms;
         self.app.set_clock(self.now);
         let input = RawInput {
@@ -71,12 +71,12 @@ impl Reel {
         self.shapes = out.shapes.into_iter().map(|s| s.shape).collect();
     }
 
-    fn step(&mut self) {
+    pub(crate) fn step(&mut self) {
         self.draw(STEP_MS, vec![]);
     }
 
     /// Pictures until all that began is over.
-    fn rest(&mut self) {
+    pub(crate) fn rest(&mut self) {
         for _ in 0..45 {
             self.step();
         }
@@ -85,7 +85,7 @@ impl Reel {
     }
 
     /// Where a text is and how much one sees of it.
-    fn find(&self, words: &str) -> Option<(Pos2, f32)> {
+    pub(crate) fn find(&self, words: &str) -> Option<(Pos2, f32)> {
         fn look(shape: &Shape, words: &str) -> Option<(Pos2, f32)> {
             match shape {
                 Shape::Vec(all) => all.iter().rev().find_map(|s| look(s, words)),
@@ -96,7 +96,7 @@ impl Reel {
         self.shapes.iter().rev().find_map(|s| look(s, words))
     }
 
-    fn at(&self, words: &str) -> Pos2 {
+    pub(crate) fn at(&self, words: &str) -> Pos2 {
         self.find(words).unwrap_or_else(|| panic!("no {words}")).0
     }
 
@@ -133,7 +133,7 @@ impl Reel {
         });
     }
 
-    fn reduce(&mut self) {
+    pub(crate) fn reduce(&mut self) {
         let (key, value) = ("shell.reduce_motion".into(), true.into());
         self.app.send(ShellCommand::SetSetting { key, value });
     }
@@ -169,13 +169,13 @@ impl Reel {
     }
 
     /// The car gives the picture its whole width.
-    fn grow(&mut self) {
+    pub(crate) fn grow(&mut self) {
         self.size.0 = 1_920.0;
         let display = DisplayInfo::new(1_920, 882, 30);
         self.app.show_event(ShellEvent::Display { display });
     }
 
-    fn call(&mut self, status: CallStatus) {
+    pub(crate) fn call(&mut self, status: CallStatus) {
         self.app.show_event(ShellEvent::Call(CallState {
             phone_connected: true,
             status,
@@ -198,7 +198,7 @@ impl Reel {
         }
     }
 
-    fn finger(&mut self, at: Pos2, pressed: Option<bool>) {
+    pub(crate) fn finger(&mut self, at: Pos2, pressed: Option<bool>) {
         let mut events = vec![Event::PointerMoved(at)];
         if let Some(pressed) = pressed {
             events.push(Event::PointerButton {

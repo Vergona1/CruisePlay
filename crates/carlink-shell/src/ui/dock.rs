@@ -15,6 +15,7 @@ use crate::app::{ShellApp, UiAction};
 use crate::format;
 use crate::icons::{self, IconKind};
 use crate::layout::Layout;
+use crate::motion;
 use crate::screen::Screen;
 use crate::sizes::bar;
 use crate::theme::Palette;
@@ -127,6 +128,8 @@ impl ShellApp {
             let strip = Palette::DARK.dock.gamma_multiply(covered);
             painter.rect_filled(area, 0.0, strip);
         }
+        // The picture stays while the start intro brings the bar in.
+        let over = motion::mark(ui);
         let panel = bar::PANEL;
         let panel = Rect::from_min_max(
             pos2(area.left() + l.px(panel.left()), l.y(panel.top())),
@@ -144,6 +147,7 @@ impl ShellApp {
         self.draw_slot(ui, l, p, a);
         self.draw_dock_turn(ui, l, p, a);
         self.draw_home_button(ui, l, p, a);
+        self.bar_with_intro(ui, l, over, false);
     }
 
     /// The arrows, only while the car offers another size.
