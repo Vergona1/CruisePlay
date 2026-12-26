@@ -52,6 +52,9 @@ pub const PILL_MS: f32 = 167.0;
 /// The picture of an app that opens.
 pub const OPENING_MS: f32 = 133.0;
 
+/// The scale of a graph that got another end.
+pub const LEVEL_MS: f32 = 233.0;
+
 /// The spokes of the sign that something takes a while, and how long each of them is
 /// the brightest, ms: once around in a second.
 pub const SPOKES: u32 = 8;
@@ -396,6 +399,8 @@ pub struct Motion {
     /// The picture the cards were drawn in last.
     cards_seen: u64,
     settling: HashMap<Settled, Settling>,
+    /// The scales of the graphs, and the picture each was asked for last.
+    levels: HashMap<&'static str, (Glide, u64)>,
     /// Where all of it is drawn.
     area: Rect,
 }
@@ -419,6 +424,7 @@ impl Default for Motion {
             cards: Vec::new(),
             cards_seen: 0,
             settling: HashMap::new(),
+            levels: HashMap::new(),
             area: Rect::NOTHING,
         }
     }
@@ -601,6 +607,21 @@ impl Motion {
     pub(crate) fn bar_icon(&mut self, app: &AppId, place: egui::Pos2, moves: bool) -> (Vec2, f32) {
         let key = Settled(egui::Id::unique(("bar-icon", app)));
         self.settle(key, place, ROOM_MS, moves)
+    }
+
+    /// The upper end of the scale of a graph, on its way to `to`. One that was not in the
+    /// picture before is at once there.
+    pub(crate) fn level(&mut self, name: &'static str, to: f32) -> f32 {
+        let (now, frame) = (self.now, self.frame);
+        let at_once = self.instant || self.reduced;
+        let (level, seen) = self.levels.entry(name).or_insert((Glide::rest(to), frame));
+        if at_once || *seen + 1 < frame {
+            *level = Glide::rest(to);
+        }
+        *seen = frame;
+        level.aim(to, LEVEL_MS, now);
+        let level = *level;
+        self.watch(level)
     }
 
     fn settle(&mut self, key: Settled, place: egui::Pos2, ms: f32, moves: bool) -> (Vec2, f32) {

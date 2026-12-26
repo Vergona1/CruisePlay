@@ -1,38 +1,74 @@
-//! The Starlink page: how the dish is, and the way to the account. It only shows; nothing
-//! here changes the dish.
+//! The Starlink page: whether the sky is free from here, how fast and how stable the
+//! internet is, and what the dish needs. "Overview" answers that in a glance, "Details"
+//! ([`details`]) has all the rest. It only shows; nothing here changes the dish.
+//!
+//! Nothing here depends on whether the vehicle moves.
 
-use carlink_core::{AppId, DishAlert, DishContact, DishState, StarlinkStatus};
+mod details;
+mod graph;
+mod sky;
+
+use carlink_core::{
+    AppId, DishAlert, DishContact, DishGraph, DishState, StarlinkHistory, StarlinkStatus,
+};
+use egui::text::LayoutJob;
 use egui::{Align2, Color32, Rect, Ui};
 
 use crate::app::{ShellApp, UiAction};
 use crate::icons::IconKind;
 use crate::layout::Layout;
+use crate::motion::Motion;
 use crate::screen::grid::{Pen, area, around};
-use crate::sizes::{BODY, CONTROL, MAIN_TOUCH, TITLE, frame};
+use crate::sizes::{BODY, CONTROL, TITLE, WIDE_FROM, frame, lists};
 use crate::theme::Palette;
-use crate::ui::pages::Blank;
+use crate::ui::pages::{Blank, hairline};
 use crate::ui::search::rows;
-use crate::ui::widgets::Look;
+use crate::ui::widgets::{self, Look};
+
+use graph::Graph;
+use sky::{Sky, SkyInk};
 
 /// Corners and inner edge of a card.
 const RADIUS: f32 = 28.0;
 const PAD: f32 = 32.0;
-/// The card that says how it is.
-const STATE_HIGH: f32 = 164.0;
-/// The cards with a number.
-const NUMBER_HIGH: f32 = 168.0;
-/// The two cards below.
-const MORE_HIGH: f32 = 188.0;
-/// Between two lines of these.
-const LINE: f32 = 62.0;
+/// The two views, and how wide their tabs are.
+const VIEWS: [&str; 2] = ["Overview", "Details"];
+const TABS: f32 = 470.0;
+/// The button beside them.
+const BUTTON: f32 = 330.0;
+/// Where the content ends.
+const FOOT: f32 = 850.0;
+/// The line that says how it is.
+const STATE_HIGH: f32 = 100.0;
 /// The round sign of the state.
-const SIGN: f32 = 100.0;
-/// The button at the bottom.
-const BUTTON: f32 = 400.0;
+const SIGN: f32 = 64.0;
+/// The card with the map: in the small picture, and in the wide one with words beside it.
+const SKY_WIDE: [f32; 2] = [500.0, 940.0];
+/// The room for a number of a graph with its unit.
+const NUMBER: f32 = 222.0;
+/// The words below the graphs.
+const AXIS: f32 = 58.0;
 /// What stands for a number that the dish did not tell.
 const NOTHING: &str = "–";
-/// So many warnings have a line of their own.
-const WARNINGS: usize = 2;
+
+/// What the page keeps from one picture to the next.
+#[derive(Debug, Default)]
+pub(crate) struct StarlinkView {
+    /// The second view is shown.
+    pub details: bool,
+    /// The first of the warnings that is shown there.
+    pub warnings_from: usize,
+    sky: Sky,
+    /// Download, upload, delay and power.
+    graphs: [Graph; 4],
+}
+
+impl StarlinkView {
+    /// The page is opened: from its first view.
+    pub(crate) fn begin(&mut self) {
+        (self.details, self.warnings_from) = (false, 0);
+    }
+}
 
 /// How good a state is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,47 +82,25 @@ enum Mood {
 /// What stands in the first card: a name for the state and a sentence.
 fn state_words(status: &StarlinkStatus) -> (&'static str, &'static str, Mood) {
     if status.contact != DishContact::Reached {
-        return ("Looking for the dish", "One moment.", Mood::Waits);
+        return ("Looking for the dish", "One moment", Mood::Waits);
     }
     match status.state {
-        DishState::Online if status.obstructed == Some(true) => (
-            "Online",
-            "Something is in the way of the dish right now.",
-            Mood::Waits,
-        ),
-        DishState::Online => ("Online", "The dish is connected.", Mood::Good),
-        DishState::Searching => (
-            "Searching",
-            "The dish is looking for satellites.",
-            Mood::Waits,
-        ),
-        DishState::Starting => ("Starting", "This can take a few minutes.", Mood::Waits),
-        DishState::Obstructed => (
-            "Blocked",
-            "Something is between the dish and the sky.",
-            Mood::Bad,
-        ),
-        DishState::Stowed => ("Folded", "The dish is folded for transport.", Mood::Bad),
-        DishState::TooHot => (
-            "Too hot",
-            "The dish is off until it has cooled down.",
-            Mood::Bad,
-        ),
-        DishState::Asleep => ("Asleep", "The dish sleeps to save power.", Mood::Waits),
-        DishState::NoInternet => (
-            "No internet",
-            "The dish is on, but has no internet.",
-            Mood::Bad,
-        ),
-        DishState::Unknown => (
-            "Dish found",
-            "It did not say whether it is online.",
-            Mood::Waits,
-        ),
+        DishState::Online if status.obstructed == Some(true) => {
+            ("Online", "Something is in the way now", Mood::Waits)
+        }
+        DishState::Online => ("Online", "The dish is connected", Mood::Good),
+        DishState::Searching => ("Searching", "Looking for satellites", Mood::Waits),
+        DishState::Starting => ("Starting", "This can take a few minutes", Mood::Waits),
+        DishState::Obstructed => ("Blocked", "Something is in the way", Mood::Bad),
+        DishState::Stowed => ("Folded", "Folded for transport", Mood::Bad),
+        DishState::TooHot => ("Too hot", "Off until it has cooled down", Mood::Bad),
+        DishState::Asleep => ("Asleep", "It sleeps to save power", Mood::Waits),
+        DishState::NoInternet => ("No internet", "The dish is on", Mood::Bad),
+        DishState::Unknown => ("Dish found", "It did not say if it is online", Mood::Waits),
     }
 }
 
-/// One of its warnings, short enough for half a page.
+/// One of its warnings, short enough for a third of the wide page.
 fn warning_words(alert: DishAlert) -> &'static str {
     match alert {
         DishAlert::MotorsStuck => "The dish can't turn",
@@ -123,15 +137,30 @@ fn is_mere_news(alert: DishAlert) -> bool {
     )
 }
 
-/// A speed and its unit.
-fn speed(bps: f32) -> (String, &'static str) {
-    let mega = bps.max(0.0) / 1e6;
-    if mega >= 9.95 {
-        (format!("{mega:.0}"), "Mbps")
-    } else if mega >= 0.95 {
-        (format!("{mega:.1}"), "Mbps")
-    } else {
-        (format!("{:.0}", mega * 1000.0), "kbps")
+/// A speed without its unit, which is always Mbps: a unit that changes is easily missed.
+fn mbps(value: f32) -> String {
+    match value.max(0.0) {
+        v if v < 0.05 => "0".to_owned(),
+        v if v < 9.95 => format!("{v:.1}"),
+        v => format!("{v:.0}"),
+    }
+}
+
+/// A delay and its unit.
+fn delay(ms: f32) -> (String, &'static str) {
+    match ms.max(0.0) {
+        ms if ms < 999.5 => (format!("{ms:.0}"), "ms"),
+        ms => (format!("{:.1}", ms / 1000.0), "s"),
+    }
+}
+
+/// How often the internet was gone.
+fn dropouts(history: &StarlinkHistory) -> String {
+    match history.breaks {
+        None => String::new(),
+        Some(0) => "No dropouts".to_owned(),
+        Some(1) => "1 dropout".to_owned(),
+        Some(n) => format!("{n} dropouts"),
     }
 }
 
@@ -147,15 +176,47 @@ fn runs_for(seconds: u64) -> String {
     }
 }
 
-/// How well it sees the sky.
-fn sky(status: &StarlinkStatus) -> String {
-    match (status.obstructed, status.obstructed_pct) {
-        (Some(true), _) => "Blocked now".into(),
-        (_, Some(share)) if share >= 0.5 => format!("{share:.0}% blocked"),
-        (_, Some(share)) if share > 0.05 => "Almost clear".into(),
-        (None, None) => NOTHING.into(),
-        _ => "Clear".into(),
+/// The warnings, what is wrong before what is mere news.
+fn sorted(status: &StarlinkStatus) -> Vec<DishAlert> {
+    let mut all = status.alerts.clone();
+    all.sort_by_key(|alert| is_mere_news(*alert));
+    all
+}
+
+/// The sign of a warning or of news, and its colour.
+fn alert_sign(news: bool, p: &Palette) -> (IconKind, Color32) {
+    if news {
+        (IconKind::Dish, p.text_dim)
+    } else {
+        (IconKind::Warning, p.warning)
     }
+}
+
+fn card(pen: &Pen<'_>, r: Rect) {
+    pen.fill(r, RADIUS, pen.p.surface);
+    pen.edge(r, RADIUS);
+}
+
+/// A large number and its unit, whose left or right end is at `x`. The figures have cells of
+/// one width: they do not shiver, and at the right end nothing moves when one more comes.
+fn number(pen: &Pen<'_>, x: f32, cy: f32, at_left: bool, value: &str, unit: &str) {
+    let p = &pen.p;
+    let font = widgets::bold_font(&pen.painter, pen.g.text(TITLE));
+    let wide =
+        |value: &str| widgets::figures_width(&pen.painter, value, &font) / pen.g.px(1.0) + 12.0;
+    let of_unit = pen.width(unit, BODY) + 2.0;
+    let (align, at, unit_x) = if at_left {
+        // One figure or two, the unit has the same place.
+        let unit_x = x + wide(value).max(wide("00"));
+        (Align2::LEFT_CENTER, x, unit_x)
+    } else if unit.is_empty() {
+        (Align2::RIGHT_CENTER, x, x)
+    } else {
+        (Align2::RIGHT_CENTER, x - of_unit - 10.0, x - of_unit + 2.0)
+    };
+    widgets::figures(&pen.painter, pen.g.at(at, cy), align, value, &font, p.text);
+    let from = Align2::LEFT_CENTER;
+    pen.text(unit_x, cy + 5.0, from, unit, BODY, p.text_dim, of_unit);
 }
 
 impl ShellApp {
@@ -168,27 +229,45 @@ impl ShellApp {
     ) {
         let pen = &Pen::new(ui, l, p);
         let end = rows::right(&pen.g);
+        let (view, motion) = (&mut self.starlink_view, &mut self.motion);
         let status = &self.state.starlink;
-        pen.title("Starlink", false, end);
-        let blank = |title, sentence| Blank {
-            sign: IconKind::Dish,
-            title,
-            sentence,
-            button: Some("Open account"),
+        let blank = |title, sentence| {
+            pen.title("Starlink", false, end);
+            let blank = Blank {
+                sign: IconKind::Dish,
+                title,
+                sentence,
+                button: Some("Open account"),
+            };
+            blank.draw(pen)
         };
         let account = match status.contact {
             DishContact::Unreachable => blank(
                 "Can't reach the dish",
                 "It may be off, or this screen is on another Wi-Fi. \
                  Some routers also hide the dish. Your account still works.",
-            )
-            .draw(pen),
+            ),
             DishContact::Unreadable => blank(
                 "Can't read the dish",
                 "It answered in a way that is new here. Your account still works.",
-            )
-            .draw(pen),
-            DishContact::Asking | DishContact::Reached => page(pen, status, end),
+            ),
+            DishContact::Asking | DishContact::Reached => {
+                view.sky.follow(ui.ctx(), &self.state.starlink_map);
+                let chosen = Some(usize::from(view.details));
+                if let Some(tapped) = widgets::tabs(pen, motion, "starlink", &VIEWS, chosen, TABS) {
+                    view.details = tapped == 1;
+                    view.warnings_from = 0;
+                }
+                let history = &self.state.starlink_history;
+                if view.details {
+                    details::draw(pen, view, motion, status, history);
+                } else {
+                    overview(pen, view, motion, status, history);
+                }
+                let high = lists::TABS_HEIGHT;
+                let button = area(end - BUTTON, lists::TABS_MIN.y, BUTTON, high);
+                pen.button(button, "Open account", None, Look::Ghost, true)
+            }
         };
         if account {
             a.push(UiAction::OpenApp(AppId::StarlinkAccount));
@@ -196,230 +275,239 @@ impl ShellApp {
     }
 }
 
-/// The page with its numbers. `true` when the button is tapped.
-fn page(pen: &Pen<'_>, status: &StarlinkStatus, end: f32) -> bool {
-    let p = &pen.p;
-    let (left, gap) = (frame::LEFT, frame::TILE_GAP);
-    let wide = end - left;
-    let card = |r: Rect| {
-        pen.fill(r, RADIUS, p.surface);
-        pen.edge(r, RADIUS);
-    };
-    let middle = Align2::LEFT_CENTER;
+/// The first view: how it is, the sky, and the graphs.
+fn overview(
+    pen: &Pen<'_>,
+    view: &mut StarlinkView,
+    motion: &mut Motion,
+    status: &StarlinkStatus,
+    history: &StarlinkHistory,
+) {
+    let (left, end) = (frame::LEFT, rows::right(&pen.g));
+    let r = area(left, frame::TOP, end - left, STATE_HIGH);
+    if state_line(pen, r, status) {
+        view.details = true;
+    }
+    let top = r.bottom() + frame::TILE_GAP;
+    let wide = pen.g.width >= WIDE_FROM;
+    let sky = area(left, top, SKY_WIDE[usize::from(wide)], FOOT - top);
+    sky_card(pen, sky, wide, &view.sky, status);
+    let x = sky.right() + frame::TILE_GAP;
+    let r = area(x, top, end - x, FOOT - top);
+    graphs(pen, r, view, motion, status, history);
+}
 
-    let mut y = frame::TOP;
-    let r = area(left, y, wide, STATE_HIGH);
-    card(r);
+/// How it is, in one line. What the dish complains about is at its end and leads to the
+/// second view. `true` when that is tapped.
+fn state_line(pen: &Pen<'_>, r: Rect, status: &StarlinkStatus) -> bool {
+    let p = &pen.p;
+    card(pen, r);
+    let all = sorted(status);
+    let all = if status.contact == DishContact::Reached {
+        all.as_slice()
+    } else {
+        &[]
+    };
+    let response = (!all.is_empty()).then(|| pen.hit(r, "warnings"));
+    if let Some(response) = &response {
+        pen.press(r, RADIUS, response);
+    }
     let (name, sentence, mood) = state_words(status);
     let (ground, sign, ink) = match mood {
         Mood::Good => (p.ok, IconKind::Check, p.surface),
         Mood::Waits => (p.surface_hi, IconKind::Dish, p.text),
         Mood::Bad => (p.warning, IconKind::Warning, p.surface),
     };
-    let (cx, cy) = (r.left() + PAD + SIGN / 2.0, r.center().y);
+    let (cy, middle) = (r.center().y, Align2::LEFT_CENTER);
+    let cx = r.left() + 20.0 + SIGN / 2.0;
     pen.fill(around(cx, cy, SIGN, SIGN), SIGN / 2.0, ground);
-    pen.icon(sign, cx, cy, SIGN * 0.56, ink);
-    let x = r.left() + PAD + SIGN + PAD;
-    let room = r.right() - PAD - x;
-    pen.bold(x, cy - 25.0, middle, name, CONTROL, p.text, room);
-    pen.text(x, cy + 27.0, middle, sentence, BODY, p.text_dim, room);
-    y += STATE_HIGH + gap;
+    pen.icon(sign, cx, cy, SIGN * 0.6, ink);
+    let x = cx + SIGN / 2.0 + 22.0;
+    let said = pen.width_bold(name, CONTROL);
+    pen.bold(x, cy, middle, name, CONTROL, p.text, said + 2.0);
+    let x = x + said + 20.0;
 
-    let known = |value: Option<f32>, words: fn(f32) -> (String, &'static str)| {
-        value.map_or((NOTHING.to_owned(), ""), words)
-    };
-    let numbers = [
-        ("Download now", known(status.down_bps, speed)),
-        ("Upload now", known(status.up_bps, speed)),
-        (
-            "Delay",
-            known(status.latency_ms, |ms| (format!("{ms:.0}"), "ms")),
-        ),
-    ];
-    let each = (wide - gap * 2.0) / 3.0;
-    for (n, (name, (value, unit))) in numbers.into_iter().enumerate() {
-        let r = area(left + (each + gap) * n as f32, y, each, NUMBER_HIGH);
-        card(r);
-        let (x, room) = (r.left() + PAD, each - PAD * 2.0);
-        pen.text(x, r.top() + 50.0, middle, name, BODY, p.text_dim, room);
-        let line = r.top() + 114.0;
-        pen.bold(x, line, middle, &value, TITLE, p.text, room);
-        // The unit stands on the same line as the larger number.
-        let x = x + pen.width_bold(&value, TITLE) + 12.0;
-        let room = r.right() - PAD - x;
-        pen.text(x, line + 6.0, middle, unit, BODY, p.text_dim, room);
+    // From the right: a chevron, the words and their sign.
+    let mut right = r.right() - PAD;
+    let ends = Align2::RIGHT_CENTER;
+    if let [first, rest @ ..] = all {
+        pen.leads_on(right - 8.0, cy, p.text_dim);
+        right -= 36.0;
+        let needs = pen.width(sentence, BODY) + 60.0;
+        let words = match rest {
+            // In full where there is room.
+            [] if pen.width(warning_words(*first), BODY) + 60.0 < right - x - needs => {
+                warning_words(*first).to_owned()
+            }
+            _ => count_words(all),
+        };
+        let wide = pen.width(&words, BODY);
+        pen.text(right, cy, ends, &words, BODY, p.text, wide + 2.0);
+        let (sign, ink) = alert_sign(is_mere_news(*first), p);
+        pen.icon(sign, right - wide - 32.0, cy, 40.0, ink);
+        right -= wide + 60.0;
+    } else if let Some(runs) = status.uptime_s {
+        let words = format!("Running {}", runs_for(runs));
+        let wide = pen.width(&words, BODY);
+        if pen.width(sentence, BODY) + wide + 40.0 < right - x {
+            pen.text(right, cy, ends, &words, BODY, p.text_dim, wide + 2.0);
+            right -= wide + 40.0;
+        }
     }
-    y += NUMBER_HIGH + gap;
-
-    let half = (wide - gap) / 2.0;
-    let lines = |r: Rect| [r.center().y - LINE / 2.0, r.center().y + LINE / 2.0];
-    let r = area(left, y, half, MORE_HIGH);
-    card(r);
-    let runs = status.uptime_s.map_or(NOTHING.to_owned(), runs_for);
-    let pairs = [("Sky view", sky(status)), ("Running", runs)];
-    for ((name, value), cy) in pairs.into_iter().zip(lines(r)) {
-        let (x, right) = (r.left() + PAD, r.right() - PAD);
-        let said = pen.width(name, BODY) + 2.0;
-        pen.text(x, cy, middle, name, BODY, p.text_dim, said);
-        let room = right - x - said - 20.0;
-        let align = Align2::RIGHT_CENTER;
-        pen.text(right, cy, align, &value, BODY, p.text, room);
-    }
-
-    let r = area(left + half + gap, y, half, MORE_HIGH);
-    card(r);
-    warnings(pen, r, lines(r), status);
-    y += MORE_HIGH + gap;
-
-    // The button keeps its place, whatever is above it.
-    let button = area(left, y.max(746.0), BUTTON, MAIN_TOUCH);
-    let tapped = pen.button(button, "Open account", None, Look::Primary, true);
-    let x = button.right() + 28.0;
-    let (cy, room) = (button.center().y, end - x);
-    let hint = "Your plan, bills and Wi-Fi";
-    pen.text(x, cy, middle, hint, BODY, p.text_dim, room);
-    tapped
+    pen.text(x, cy, middle, sentence, BODY, p.text_dim, right - x);
+    response.is_some_and(|response| response.clicked())
 }
 
-/// What the rest of the alerts are, and whether a warning is among them.
-fn more_words(rest: &[DishAlert]) -> (String, bool) {
-    let news = rest.iter().filter(|alert| is_mere_news(**alert)).count();
-    let what = match news {
-        0 => "more warnings",
-        n if n == rest.len() => "more notes",
-        _ => "more warnings and notes",
+/// How many warnings there are, or notes when all of them are mere news.
+fn count_words(all: &[DishAlert]) -> String {
+    let news = all.iter().filter(|alert| is_mere_news(**alert)).count();
+    let (count, what) = match all.len() - news {
+        0 => (news, "note"),
+        bad => (bad, "warning"),
     };
-    (format!("{} {what}", rest.len()), news < rest.len())
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 
-/// The card with what the dish complains about.
-fn warnings(pen: &Pen<'_>, r: Rect, lines: [f32; 2], status: &StarlinkStatus) {
+/// The card with the map of the sky and what it means.
+fn sky_card(pen: &Pen<'_>, r: Rect, wide: bool, sky: &Sky, status: &StarlinkStatus) {
     let p = &pen.p;
-    let mut all = status.alerts.clone();
-    all.sort_by_key(|alert| is_mere_news(*alert));
-    let row = |cy: f32, sign: IconKind, ink: Color32, words: &str, text: Color32| {
-        const SIDE: f32 = 44.0;
-        let x = r.left() + PAD;
-        pen.icon(sign, x + SIDE / 2.0, cy, SIDE, ink);
-        let x = x + SIDE + 18.0;
-        let room = r.right() - PAD - x;
-        pen.text(x, cy, Align2::LEFT_CENTER, words, BODY, text, room);
-    };
-    let cy = r.center().y;
-    if status.contact != DishContact::Reached {
-        let (left, right) = (r.left() + PAD, r.right() - PAD);
-        let (from, to) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
-        pen.text(left, cy, from, "Warnings", BODY, p.text_dim, right - left);
-        pen.text(right, cy, to, NOTHING, BODY, p.text, 100.0);
+    card(pen, r);
+    let said = sky.verdict(status);
+    let ink = SkyInk::of(p);
+    if !wide {
+        let across = 456.0;
+        let (cx, cy) = (r.center().x, r.top() + 22.0 + across / 2.0);
+        sky.draw(pen, cx, cy, across, &ink);
+        sky.mark_aim(pen, cx, cy, across, status);
+        let room = r.width() - 40.0;
+        let middle = Align2::CENTER_CENTER;
+        let y = r.bottom() - 74.0;
+        pen.bold(cx, y, middle, &said.title, CONTROL, p.text, room);
+        let y = r.bottom() - 31.0;
+        pen.text(cx, y, middle, &said.place, BODY, p.text_dim, room);
         return;
     }
-    let line = |alert: DishAlert, cy: f32| {
-        let news = is_mere_news(alert);
-        let ink = if news { p.text_dim } else { p.warning };
-        let sign = if news {
-            IconKind::Dish
-        } else {
-            IconKind::Warning
-        };
-        row(cy, sign, ink, warning_words(alert), p.text);
+    let across = r.height() - 48.0;
+    let (cx, cy) = (r.left() + 24.0 + across / 2.0, r.center().y);
+    sky.draw(pen, cx, cy, across, &ink);
+    let aimed = sky.mark_aim(pen, cx, cy, across, status);
+
+    let x = cx + across / 2.0 + 32.0;
+    let room = r.right() - 20.0 - x;
+    let left = Align2::LEFT_CENTER;
+    let top = r.top() + 26.0;
+    let below = hero_lines(pen, area(x, top, room, 140.0), &said.title);
+    let words = area(x, below + 8.0, room, 140.0);
+    pen.paragraph(words, &said.place, BODY, p.text_dim);
+
+    // What the colours mean, from below.
+    let mut y = r.bottom() - 48.0;
+    let mut mark = |ink: Option<Color32>, words: &str| {
+        let cx = x + 14.0;
+        match ink {
+            Some(ink) => pen.fill(around(cx, y, 24.0, 24.0), 12.0, ink),
+            None => sky::aim_sign(pen, cx, y),
+        }
+        pen.text(x + 42.0, y, left, words, BODY, p.text_dim, room - 42.0);
+        y -= 50.0;
     };
-    match all.as_slice() {
-        [] => row(cy, IconKind::Check, p.ok, "No warnings", p.text),
-        [one] => line(*one, cy),
-        [one, two] if all.len() == WARNINGS => {
-            line(*one, lines[0]);
-            line(*two, lines[1]);
-        }
-        [one, rest @ ..] => {
-            line(*one, lines[0]);
-            let (more, bad) = more_words(rest);
-            let (sign, ink) = if bad {
-                (IconKind::Warning, p.warning)
-            } else {
-                (IconKind::Dish, p.text_dim)
-            };
-            row(lines[1], sign, ink, &more, p.text);
-        }
+    if aimed {
+        mark(None, "Dish aim");
     }
+    mark(Some(ink.blocked), "Blocked");
+    mark(Some(ink.clear), "Clear");
+}
+
+/// Bold words on two lines at most, from the top of `r`. Returns where they end.
+fn hero_lines(pen: &Pen<'_>, r: Rect, words: &str) -> f32 {
+    let font = widgets::bold_font(&pen.painter, pen.g.text(TITLE));
+    let room = pen.g.px(r.width());
+    let mut job = LayoutJob::simple(words.to_owned(), font, pen.p.text, room);
+    job.wrap.max_rows = 2;
+    let lines = pen.painter.layout_job(job);
+    let high = lines.size().y / pen.g.px(1.0);
+    pen.painter
+        .galley(pen.g.at(r.left(), r.top()), lines, pen.p.text);
+    r.top() + high
+}
+
+/// The graphs with their numbers, one below the other over the same time.
+fn graphs(
+    pen: &Pen<'_>,
+    r: Rect,
+    view: &mut StarlinkView,
+    motion: &mut Motion,
+    status: &StarlinkStatus,
+    history: &StarlinkHistory,
+) {
+    let p = &pen.p;
+    card(pen, r);
+    let each = (r.height() - AXIS) / 3.0;
+    // The numbers stand where the lines end: now.
+    let (x, right) = (r.left() + PAD, r.right() - PAD);
+    let ends = Align2::RIGHT_CENTER;
+    let plot_wide = right - NUMBER - x;
+    let of = |bps: Option<f32>| match bps {
+        Some(bps) => (mbps(bps / 1e6), "Mbps"),
+        None => (NOTHING.to_owned(), ""),
+    };
+    let most = |graph: &DishGraph| match graph::peak(graph) {
+        Some(peak) => format!("Peak {}", mbps(peak)),
+        None => String::new(),
+    };
+    let lost = Some(&history.drop_pct);
+    let all = [
+        (
+            "Download",
+            of(status.down_bps),
+            most(&history.down_mbps),
+            (&history.down_mbps, None, 5.0),
+        ),
+        (
+            "Upload",
+            of(status.up_bps),
+            most(&history.up_mbps),
+            (&history.up_mbps, None, 2.0),
+        ),
+        (
+            "Delay",
+            status.latency_ms.map_or((NOTHING.to_owned(), ""), delay),
+            dropouts(history),
+            (&history.latency_ms, lost, 50.0),
+        ),
+    ];
+    for (n, (name, (value, unit), below, (line, lost, least))) in all.into_iter().enumerate() {
+        let top = r.top() + each * n as f32;
+        if n > 0 {
+            hairline(pen, x, right, top);
+        }
+        pen.text(right, top + 38.0, ends, name, BODY, p.text_dim, NUMBER);
+        number(pen, right, top + 90.0, false, &value, unit);
+        pen.text(right, top + 141.0, ends, &below, BODY, p.text_dim, NUMBER);
+        let plot = area(x, top + 22.0, plot_wide, each - 34.0);
+        let name = ["down", "up", "delay"][n];
+        view.graphs[n].draw(pen, motion, name, plot, history, line, lost, least);
+    }
+    let y = r.bottom() - AXIS / 2.0 - 5.0;
+    axis(pen, x, x + plot_wide, y);
+}
+
+/// The time below a graph.
+fn axis(pen: &Pen<'_>, left: f32, right: f32, y: f32) {
+    let ink = pen.p.text_dim;
+    let wide = right - left;
+    let from = Align2::LEFT_CENTER;
+    pen.text(left, y, from, "15 min ago", BODY, ink, wide * 0.65);
+    pen.text(
+        right,
+        y,
+        Align2::RIGHT_CENTER,
+        "Now",
+        BODY,
+        ink,
+        wide * 0.35,
+    );
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::testing::demo;
-
-    #[test]
-    fn numbers_are_short_and_have_a_unit() {
-        let said = |bps| {
-            let (value, unit) = speed(bps);
-            format!("{value} {unit}")
-        };
-        assert_eq!(said(124_300_000.0), "124 Mbps");
-        assert_eq!(said(9_960_000.0), "10 Mbps");
-        assert_eq!(said(4_260_000.0), "4.3 Mbps");
-        assert_eq!(said(940_000.0), "940 kbps");
-        assert_eq!(said(-1.0), "0 kbps");
-        assert_eq!(runs_for(20), "1 min");
-        assert_eq!(runs_for(3 * 3600 + 12 * 60), "3 h 12 min");
-        assert_eq!(runs_for(26 * 3600), "1 day 2 h");
-        assert_eq!(runs_for(49 * 3600), "2 days 1 h");
-    }
-
-    #[test]
-    fn mere_news_is_not_counted_as_a_warning() {
-        let (news, bad) = (DishAlert::UpdateWaiting, DishAlert::Hot);
-        assert!(is_mere_news(news) && !is_mere_news(bad));
-        assert_eq!(more_words(&[news, news]), ("2 more notes".into(), false));
-        assert_eq!(more_words(&[bad, bad]), ("2 more warnings".into(), true));
-        let both = "2 more warnings and notes".to_owned();
-        assert_eq!(more_words(&[bad, news]), (both, true));
-    }
-
-    #[test]
-    fn a_dish_that_tells_little_is_not_praised() {
-        let mut status = StarlinkStatus::without_answer(DishContact::Reached);
-        assert_eq!(state_words(&status).2, Mood::Waits);
-        assert_eq!(sky(&status), NOTHING);
-        status.obstructed_pct = Some(4.2);
-        assert_eq!(sky(&status), "4% blocked");
-        status.obstructed_pct = Some(0.2);
-        assert_eq!(sky(&status), "Almost clear");
-        status.obstructed = Some(true);
-        assert_eq!(sky(&status), "Blocked now");
-        status.state = DishState::Online;
-        assert_eq!(state_words(&status).2, Mood::Waits, "it is not all well");
-    }
-
-    #[test]
-    fn the_account_can_be_opened_whatever_the_dish_says() {
-        for size in ["1334x882", "1920x882"] {
-            let (w, h) = size.split_once('x').unwrap();
-            let (w, h) = (w.parse().unwrap(), h.parse().unwrap());
-            for contact in [
-                DishContact::Asking,
-                DishContact::Reached,
-                DishContact::Unreachable,
-                DishContact::Unreadable,
-            ] {
-                let mut app = demo();
-                app.state.starlink = StarlinkStatus::without_answer(contact);
-                let (layout, palette) = (app.layout(w, h), app.palette());
-                let mut found = false;
-                let screen = layout.screen();
-                'search: for y in (0..h).step_by(40) {
-                    for x in (0..w).step_by(80) {
-                        let at = screen.min + egui::vec2(x as f32, y as f32);
-                        let actions = crate::ui::testing::tap(&layout, at, |ui, a| {
-                            app.draw_starlink(ui, &layout, &palette, a);
-                        });
-                        if actions == [UiAction::OpenApp(AppId::StarlinkAccount)] {
-                            found = true;
-                            break 'search;
-                        }
-                    }
-                }
-                assert!(found, "{size} {contact:?}");
-            }
-        }
-    }
-}
+mod tests;

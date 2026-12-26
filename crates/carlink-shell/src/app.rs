@@ -18,10 +18,9 @@ use carlink_core::ipc::{
 };
 use carlink_core::vehicle::MotionState;
 use carlink_core::{
-    AndroidPhase, AppId, AssistantPhase, CallState, CallStatus, ContactsRead, DishAim, DishAlert,
-    DishContact, DishSignal, DishState, DishUpdate, DisplayInfo, NavAction, NavApp, NavDelivery,
-    NavOutcome, Place, ServiceError, ShellCommand, StarlinkStatus, TextField, ToastLevel,
-    WaitingCall,
+    AndroidPhase, AppId, AssistantPhase, CallState, CallStatus, ContactsRead, DisplayInfo,
+    NavAction, NavApp, NavDelivery, NavOutcome, Place, ServiceError, ShellCommand, TextField,
+    ToastLevel, WaitingCall,
 };
 
 use crate::args::{ExternalMode, Options, SIZE_RANGE};
@@ -280,6 +279,8 @@ pub struct ShellApp {
     pub(crate) wifi: crate::ui::wifi::WifiView,
     /// The pages of the usual places.
     pub(crate) places: crate::ui::places::PlacesView,
+    /// The page of the Starlink dish.
+    pub(crate) starlink_view: crate::ui::starlink::StarlinkView,
     /// The device whose button was tapped once to forget it, and when, ms.
     pub(crate) forgets: Option<(String, u64)>,
     /// The finger on Home.
@@ -390,6 +391,7 @@ impl ShellApp {
             layout_before: None,
             wifi: crate::ui::wifi::WifiView::default(),
             places: crate::ui::places::PlacesView::default(),
+            starlink_view: crate::ui::starlink::StarlinkView::default(),
             forgets: None,
             home_press: HomePress::Up,
             turn: crate::ui::turn::TurnWatch::default(),
@@ -458,7 +460,6 @@ impl ShellApp {
 
     /// Nothing happens in the demo by itself. It runs by the real time, and a test on
     /// a busy PC would get its call or its drive in the middle.
-    #[cfg(test)]
     pub(crate) fn still_demo(&mut self) {
         if let Transport::Demo { last_tick, .. } = &mut self.transport {
             *last_tick = Instant::now() + Duration::from_secs(86_400);
@@ -950,6 +951,9 @@ impl ShellApp {
         if screen == Screen::NowPlaying && self.stack.current() != screen {
             // The first picture decides between the player and the start page.
             self.music.leave();
+        }
+        if screen == Screen::Starlink && self.stack.current() != screen {
+            self.starlink_view.begin();
         }
         self.contact_shown = None;
         self.adding_call = false;
@@ -1716,6 +1720,15 @@ impl ShellApp {
         if self.show_places_page(name) {
             return true;
         }
+        if let Some((status, history, map)) = crate::demo::dish::special(name) {
+            self.open(Screen::Starlink);
+            self.still_demo();
+            self.state.starlink = status;
+            self.state.starlink_history = history;
+            self.state.starlink_map = map;
+            self.starlink_view.details = name.ends_with("-details");
+            return true;
+        }
         let settings = match name {
             "apps" | "apps-asks" | "apps-route" => Some(SettingsPage::Apps),
             "driving" => Some(SettingsPage::Driving),
@@ -1816,46 +1829,6 @@ impl ShellApp {
                     lists.favourites_read = ContactsRead::NotYet;
                     lists.calls_read = ContactsRead::NotYet;
                 }
-            }
-            (None, "starlink-off" | "starlink-new" | "starlink-asking" | "starlink-trouble") => {
-                self.open(Screen::Starlink);
-                self.state.starlink = match name {
-                    "starlink-off" => StarlinkStatus::without_answer(DishContact::Unreachable),
-                    "starlink-new" => StarlinkStatus::without_answer(DishContact::Unreadable),
-                    "starlink-asking" => StarlinkStatus::default(),
-                    _ => StarlinkStatus {
-                        contact: DishContact::Reached,
-                        state: DishState::Obstructed,
-                        obstructed: Some(true),
-                        obstructed_pct: Some(12.0),
-                        obstructed_time_pct: Some(23.0),
-                        drop_pct: Some(62.0),
-                        signal: DishSignal::AlwaysWeak,
-                        signal_pct: Some(18.0),
-                        gps_ok: Some(false),
-                        gps_satellites: Some(2),
-                        cable_mbps: Some(100),
-                        aim: DishAim {
-                            azimuth: Some(204.0),
-                            elevation: Some(31.0),
-                            tilt: Some(59.0),
-                            wanted_azimuth: Some(12.0),
-                            wanted_elevation: Some(68.0),
-                            uncertainty: Some(14.0),
-                            motors: Some(false),
-                        },
-                        update: DishUpdate::NeedsRestart,
-                        down_bps: Some(380_000.0),
-                        latency_ms: Some(1_240.0),
-                        uptime_s: Some(100 * 3600),
-                        alerts: vec![
-                            DishAlert::UpdateWaiting,
-                            DishAlert::TooHot,
-                            DishAlert::NotUpright,
-                        ],
-                        ..StarlinkStatus::default()
-                    },
-                };
             }
             (None, "bluetooth-switches") => {
                 self.open(Screen::Bluetooth);

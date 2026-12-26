@@ -52,6 +52,10 @@ pub(crate) const FADE: [(f32, f32); 5] = [
     (1.0, 0.0),
 ];
 
+/// The points of the coloured part of one curve. Tests know the picture by them.
+#[cfg(test)]
+pub(crate) const POINTS: usize = (STEPS + 1) * FADE.len();
+
 /// The picture, once it is worked out.
 #[derive(Default)]
 pub struct Wallpaper {

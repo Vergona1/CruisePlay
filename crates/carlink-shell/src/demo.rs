@@ -35,7 +35,7 @@ use carlink_core::{
 };
 use carlink_core::{DictationPhase, DictationState};
 
-mod dish;
+pub(crate) mod dish;
 
 /// Ticks (seconds) after which the demo rings with an incoming call.
 const INCOMING_CALL_TICK: u64 = 15;

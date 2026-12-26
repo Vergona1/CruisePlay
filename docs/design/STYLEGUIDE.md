@@ -393,10 +393,21 @@ Tapping YouTube opens the real website in its own window, not a control screen o
 
 ## 9a. Starlink
 
-- **The page of the dish**: a card with a round sign, one word and one sentence for the state; three cards with a
-  number (Download now, Upload now, Delay); the view of the sky and how long it runs; the warnings, two lines at most. The
-  button "Open account" is always there, at the same place while there are numbers.
-- A number that is not known is "–". While the dish is looked for, the page stands already.
+- **The page of the dish** has two views, with the tabs of the phone and the music. Neither scrolls. The button
+  "Open account" is always there at the right end of the same row.
+- **Overview**: a line with a round sign, one word and one sentence for the state, and at its right end the warnings
+  (a tap shows them in the details) or how long the dish runs. Below it the map of the sky with what it means in
+  words, and the graphs of download, upload and delay with the number of now, 52 bold, at their "now" end.
+- **Details**: power, the direction and tilt of the dish, what was used in the shown time, signal, GPS, cable,
+  software and all warnings. If there are more warnings than room, a tap shows the next ones.
+- **Map of the sky**: what was seen clear is violet, what is blocked has the colour of a warning, what was never seen
+  stays the ground. By day the violet is paler so that the warning stands out. N, E, S and W are written only
+  when the top of the map is known to be north, and only then, and with enough of the map, is a direction named.
+- **Graphs**: the line is the mean of a step, the pale part above it the peak. Lost pings are bars in the colour of a
+  warning, as high as the share that was lost. The top is a round number that suits the highest value. A graph
+  moves by whole pixels, once for each new step; only a new scale glides.
+- A number that is not known is "–". While the dish is looked for, the page stands already. Units stay at one place, so
+  that a new number moves nothing.
 - Without the dish: what can be the reason in plain words, and that the account still works.
 - **The account** is the website, as large as YouTube's, dark where the site can be. A bar at the right edge has
   the start page and "load again", both 90 or larger; it goes away while the page moves down.
@@ -454,6 +465,7 @@ destination and for text typed into an app, Search for music and videos, Done fo
 | New song | The words change at once; cover and ground cross over | 233 ms |
 | Clock's pill, when the assistant begins or ends | Colour only | 167 ms |
 | Picture of an app that opens | A fade | 133 ms |
+| Scale of a graph, when a higher or lower top is needed | The lines glide to the new height | 233 ms |
 | Waiting sign, while a network is joined | Eight spokes, the brightest steps on. Only while the driver waits for an answer, a minute at most | once around in 1 s |
 | Day / night | Colours cross over; they wait while a finger is down | 400 ms |
 

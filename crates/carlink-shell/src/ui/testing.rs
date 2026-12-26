@@ -225,8 +225,32 @@ mod screens {
             ("side bar", |app| app.open(Screen::SideBar)),
             ("wi-fi", |app| app.open(Screen::Wifi)),
             ("starlink", |app| app.open(Screen::Starlink)),
+            ("starlink details", |app| {
+                assert!(app.show_page("starlink-details"))
+            }),
             ("starlink trouble", |app| {
                 assert!(app.show_page("starlink-trouble"))
+            }),
+            ("starlink trouble details", |app| {
+                assert!(app.show_page("starlink-trouble-details"))
+            }),
+            ("starlink young", |app| {
+                assert!(app.show_page("starlink-young"))
+            }),
+            ("starlink young details", |app| {
+                assert!(app.show_page("starlink-young-details"))
+            }),
+            ("starlink roof", |app| {
+                assert!(app.show_page("starlink-roof"))
+            }),
+            ("starlink roof details", |app| {
+                assert!(app.show_page("starlink-roof-details"))
+            }),
+            ("starlink asking", |app| {
+                assert!(app.show_page("starlink-asking"))
+            }),
+            ("starlink asking details", |app| {
+                assert!(app.show_page("starlink-asking-details"))
             }),
             ("starlink off", |app| assert!(app.show_page("starlink-off"))),
             ("wi-fi off", |app| assert!(app.show_page("wifi-off"))),
@@ -393,7 +417,7 @@ mod screens {
             let app = &self.app;
             let field = (&app.music_query, &app.video_query, &app.contact_filter);
             format!(
-                "{:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?}",
+                "{:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?} {:?}",
                 app.sent.len(),
                 app.stack,
                 app.music.spot(),
@@ -409,6 +433,7 @@ mod screens {
                 app.forgets.is_some(),
                 app.contact_shown.is_some(),
                 app.wifi,
+                (app.starlink_view.details, app.starlink_view.warnings_from),
             )
         }
     }
@@ -471,7 +496,7 @@ mod screens {
                             continue;
                         };
                         if mesh.texture_id != egui::TextureId::default()
-                            || mesh.vertices.len() < 300
+                            || mesh.vertices.len() != background::POINTS
                         {
                             continue;
                         }
@@ -675,6 +700,9 @@ mod screens {
             "\"Status\"",
             "\"Security\"",
             "\"Learned from\"",
+            // The view that is there already.
+            "\"Overview\"",
+            "\"Details\"",
             // The field that has the keyboard, and a password without a character.
             "wifi-name",
             "\"Show\"",

@@ -2,8 +2,8 @@
 //! this map or these numbers. It moves with the seconds, like a real one.
 
 use carlink_core::{
-    DishAim, DishContact, DishGraph, DishPoint, DishSignal, DishState, DishUpdate, SkyFrame,
-    StarlinkHistory, StarlinkMap, StarlinkStatus,
+    DishAim, DishAlert, DishContact, DishGraph, DishPoint, DishSignal, DishState, DishUpdate,
+    SkyFrame, StarlinkHistory, StarlinkMap, StarlinkStatus,
 };
 
 /// It ran this long when the demo began, seconds.
@@ -104,10 +104,14 @@ pub(super) fn status(t: u64) -> StarlinkStatus {
 }
 
 /// Its last 15 minutes, in the same steps as those of the daemon.
-pub(super) fn history(t: u64) -> StarlinkHistory {
-    let end = RUNS + t;
+pub(crate) fn history(t: u64) -> StarlinkHistory {
+    history_of(RUNS + t, Second::at)
+}
+
+/// The same for a dish that runs for `end` seconds and has these ones.
+fn history_of(end: u64, second: fn(u64) -> Second) -> StarlinkHistory {
     let first = end.div_ceil(STEP).saturating_sub(STEPS) * STEP;
-    let all: Vec<Second> = (first..end).map(Second::at).collect();
+    let all: Vec<Second> = (first..end).map(second).collect();
     let graph = |value: fn(&Second) -> Option<f32>| -> DishGraph {
         let steps = all.chunks(STEP as usize).map(|step| {
             let values: Vec<f32> = step.iter().filter_map(value).collect();
@@ -141,36 +145,48 @@ pub(super) fn history(t: u64) -> StarlinkHistory {
 
 /// Its map of the sky: a tree in the west and a mast in the east stand in the way.
 pub(super) fn map() -> StarlinkMap {
-    let middle = f32::from(SIDE - 1) / 2.0;
     let towards = |azimuth: f32, from_top: f32| {
         let (azimuth, from_top) = (azimuth.to_radians(), from_top.to_radians());
         let flat = from_top.sin();
         [flat * azimuth.cos(), flat * azimuth.sin(), from_top.cos()]
     };
     let look = towards(AZIMUTH, 90.0 - ELEVATION);
+    map_of(|n, azimuth, from_top| {
+        // It sees 55 degrees around the direction it looks to, and nothing low.
+        let at = towards(azimuth, from_top);
+        let beside: f32 = at.iter().zip(look).map(|(a, b)| a * b).sum();
+        if from_top > 65.0 || beside < 55_f32.to_radians().cos() {
+            return None;
+        }
+        let crown = 50.0 + 5.0 * (azimuth / 4.0).sin();
+        let tree = (244.0..281.0).contains(&azimuth) && from_top > crown;
+        let mast = (52.0..57.0).contains(&azimuth) && from_top > 22.0;
+        Some(tree || mast).map(|blocked| spot(n, blocked))
+    })
+}
+
+/// How free a cell is that has something in the way, or not. No two are quite the same.
+fn spot(n: u64, blocked: bool) -> f32 {
+    if blocked {
+        0.25 * chance(n, 7)
+    } else if chance(n, 8) > 0.985 {
+        0.7
+    } else {
+        1.0
+    }
+}
+
+/// A map from what is seen in a direction: the number of the cell, its azimuth and how far
+/// it is from straight up, degrees.
+fn map_of(seen: impl Fn(u64, f32, f32) -> Option<f32>) -> StarlinkMap {
+    let middle = f32::from(SIDE - 1) / 2.0;
     let cell = |row: u16, col: u16| {
         let north = middle - f32::from(row);
         let east = f32::from(col) - middle;
         let from_top = north.hypot(east) / middle * EDGE_DEG;
         let azimuth = east.atan2(north).to_degrees().rem_euclid(360.0);
-        let at = towards(azimuth, from_top);
-        let beside: f32 = at.iter().zip(look).map(|(a, b)| a * b).sum();
-        // It sees 55 degrees around the direction it looks to, and nothing low.
-        if from_top > 65.0 || beside < 55_f32.to_radians().cos() {
-            return 0;
-        }
         let n = u64::from(row) * u64::from(SIDE) + u64::from(col);
-        let crown = 50.0 + 5.0 * (azimuth / 4.0).sin();
-        let tree = (244.0..281.0).contains(&azimuth) && from_top > crown;
-        let mast = (52.0..57.0).contains(&azimuth) && from_top > 22.0;
-        let clear = if tree || mast {
-            0.25 * chance(n, 7)
-        } else if chance(n, 8) > 0.985 {
-            0.7
-        } else {
-            1.0
-        };
-        StarlinkMap::level(clear)
+        seen(n, azimuth, from_top).map_or(0, StarlinkMap::level)
     };
     StarlinkMap {
         frame: SkyFrame::North,
@@ -182,6 +198,133 @@ pub(super) fn map() -> StarlinkMap {
             .map(|(row, col)| cell(row, col))
             .collect(),
     }
+}
+
+/// A dish among trees that has nearly every trouble: what it tells of a second.
+fn poor_second(n: u64) -> Second {
+    let mut now = Second::at(n);
+    let gone = chance(n / 9, 11) > 0.72;
+    if gone {
+        now = Second {
+            down_mbps: 0.0,
+            up_mbps: 0.0,
+            latency_ms: None,
+            drop_pct: 100.0,
+            ..now
+        };
+    } else {
+        now.down_mbps *= 0.09;
+        now.up_mbps *= 0.05;
+        now.latency_ms = now
+            .latency_ms
+            .map(|ms| ms * if chance(n / 6, 12) > 0.9 { 14.0 } else { 3.0 });
+    }
+    now
+}
+
+/// The states of the page that the demo dish does not have by itself. `None` for a name
+/// that is none of them.
+pub(crate) fn special(name: &str) -> Option<(StarlinkStatus, StarlinkHistory, StarlinkMap)> {
+    let well = || (status(1), history(1), map());
+    Some(match name {
+        "starlink-off" => without(DishContact::Unreachable),
+        "starlink-new" => without(DishContact::Unreadable),
+        "starlink-asking" | "starlink-asking-details" => without(DishContact::Asking),
+        "starlink-details" => well(),
+        // One on a mobile plan: the map turns with it, and it lies flat on a roof.
+        "starlink-roof" | "starlink-roof-details" => {
+            let (mut status, history, mut map) = well();
+            map.frame = SkyFrame::Dish;
+            status.aim = DishAim {
+                azimuth: Some(141.0),
+                elevation: Some(87.0),
+                tilt: Some(3.0),
+                uncertainty: Some(2.0),
+                motors: Some(false),
+                ..DishAim::default()
+            };
+            status.watched_s = Some(9 * 3600);
+            (status, history, map)
+        }
+        // It was switched on a few minutes ago.
+        "starlink-young" | "starlink-young-details" => {
+            let runs = 260;
+            let (mut status, _, _) = well();
+            status.uptime_s = Some(runs);
+            status.watched_s = Some(runs - 70);
+            status.obstructed_pct = Some(0.0);
+            status.obstructed_time_pct = Some(0.0);
+            status.aim.uncertainty = Some(24.0);
+            status.alerts = vec![DishAlert::MapReset];
+            status.update = DishUpdate::Loading;
+            status.update_pct = Some(40.0);
+            // The ways of the first satellites.
+            let map = map_of(|_, azimuth, from_top| {
+                let (sin, cos) = azimuth.to_radians().sin_cos();
+                let (x, y) = (from_top * sin, from_top * cos);
+                let way = |from: f32, lean: f32| (y - from - lean * x).abs() < 1.6;
+                let seen = way(30.0, 0.8) || way(-8.0, -1.3) || way(48.0, 0.1);
+                (seen && from_top < 55.0).then_some(1.0)
+            });
+            (status, history_of(runs, Second::at), map)
+        }
+        "starlink-trouble" | "starlink-trouble-details" => {
+            let status = StarlinkStatus {
+                contact: DishContact::Reached,
+                state: DishState::Obstructed,
+                obstructed: Some(true),
+                obstructed_pct: Some(27.0),
+                obstructed_time_pct: Some(23.0),
+                watched_s: Some(5 * 3600),
+                drop_pct: Some(62.0),
+                signal: DishSignal::AlwaysWeak,
+                signal_pct: Some(18.0),
+                gps_ok: Some(false),
+                gps_satellites: Some(2),
+                cable_mbps: Some(100),
+                aim: DishAim {
+                    azimuth: Some(204.0),
+                    elevation: Some(31.0),
+                    tilt: Some(59.0),
+                    wanted_azimuth: Some(12.0),
+                    wanted_elevation: Some(68.0),
+                    uncertainty: Some(4.0),
+                    motors: Some(false),
+                },
+                update: DishUpdate::NeedsRestart,
+                down_bps: Some(380_000.0),
+                latency_ms: Some(1_240.0),
+                uptime_s: Some(100 * 3600),
+                alerts: vec![
+                    DishAlert::UpdateWaiting,
+                    DishAlert::Hot,
+                    DishAlert::NotUpright,
+                    DishAlert::WeakSignal,
+                    DishAlert::SlowCable,
+                    DishAlert::SpeedLimited,
+                    DishAlert::PowerSupplyHot,
+                ],
+                ..StarlinkStatus::default()
+            };
+            // A row of trees from the south to the west, and a roof in the east.
+            let map = map_of(|n, azimuth, from_top| {
+                if from_top > 63.0 + 2.0 * (azimuth / 9.0).sin() {
+                    return None;
+                }
+                let crown = 30.0 + 9.0 * (azimuth / 5.0).sin() + 4.0 * (azimuth / 2.3).cos();
+                let trees = (165.0..292.0).contains(&azimuth) && from_top > crown;
+                let roof = (70.0..104.0).contains(&azimuth) && from_top > 47.0;
+                Some(spot(n, trees || roof))
+            });
+            (status, history_of(100 * 3600, poor_second), map)
+        }
+        _ => return None,
+    })
+}
+
+fn without(contact: DishContact) -> (StarlinkStatus, StarlinkHistory, StarlinkMap) {
+    let status = StarlinkStatus::without_answer(contact);
+    (status, StarlinkHistory::default(), StarlinkMap::default())
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@
 | ![Music library](docs/images/music-library.png) | **Spotify, built in.** Library, search and playlists, made for a car screen. It needs Spotify Premium. |
 | ![Favorites on the phone screen](docs/images/phone.png) | **Phone.** Calls, favorites, recents and contacts from your iPhone over Bluetooth. |
 | ![An answer of the assistant](docs/images/assistant.png) | **Voice assistant.** The voice button in the car starts it. It can start a route, play music or make a call. It needs your own OpenAI API key. |
-| ![Starlink status](docs/images/starlink.png) | **YouTube and Starlink.** Videos on the car screen, and the state of a Starlink dish. |
+| ![Starlink status](docs/images/starlink.png) | **YouTube and Starlink.** Videos on the car screen. The map of what blocks the sky above a Starlink dish, its speed, delay, power and warnings. |
 
 It also has a light look, and fits both sizes of the SYNC 4 picture:
 

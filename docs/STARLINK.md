@@ -33,6 +33,11 @@ SEEN with a real dish, asked from a PC: each answer comes in less than 0.2 s. On
 | Can't reach the dish | Nobody answers: another Wi-Fi, the dish is off, or a router between that has no way to it |
 | Can't read the dish | Something answers, but not with a status that this version knows |
 
+What the two views show and how they look is in the [style guide](design/STYLEGUIDE.md#9a-starlink). Three readings of
+ours, all **ASSUMED** to be helpful: a direction is named only with 10 or more blocked cells and a map that has seen a
+fifth of its cells; "Better: 20° right" comes only when the dish is more than 5 degrees off, is not turned by
+motors, does not lie flat and knows its direction to 10 degrees; the energy of a day is the mean of the shown time.
+
 ### Field numbers
 
 SEEN: the path `/SpaceX.API.Device.Device/Handle` and the numbers below were compared in December 2026 with the
@@ -108,6 +113,10 @@ To the shell the map goes with 16 values for each cell, as runs of letters.
 `cargo run -p carlink-apps --example starlink_dish` asks a dish with the code of the daemon and prints a summary
 without its direction and map. In December 2026 every value was the same as in the raw answers of that moment. With
 `--json` it prints all that the screen gets: keep that private.
+
+The example `snapshot` of `carlink-shell` draws the page with made-up data (`starlink`, `starlink-details`, and the
+other names with `starlink-` in its list). With `SNAPSHOT_EVENTS=<file of --json>` it draws that dish instead: keep the
+picture private too.
 
 ## The account
 
