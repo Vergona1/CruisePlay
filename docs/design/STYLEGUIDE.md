@@ -15,7 +15,8 @@ Apple's icons, fonts and wallpapers are not used.
 2. **Read it in a glance.** One main thing per screen. Labels are one or two words.
 3. **Every touch answers at once**, in the next frame, even when the app is slow.
 4. **Small movement, short, then still.** What moves by itself moves 48 px at most, with a fade; only
-   the finger moves a whole page. Nothing is drawn again while nothing changes. See section 13.
+   the finger moves a whole page. One exception: the lines of light at the start, which grow across the
+   whole picture (section 13a). Nothing is drawn again while nothing changes. See section 13.
 5. **Nothing jumps.** The side bar, Home and the clock stay in the same place on every screen.
 6. **The app stays.** Home, another app or the assistant never close an app or change its size.
 
@@ -459,6 +460,42 @@ destination and for text typed into an app, Search for music and videos, Done fo
 - Never: bounce, live blur, an endless pulse, running text.
 - To look at it: with `SNAPSHOT_FILM=8` the example `snapshot` writes the pictures of the way to a card, a
   page or an app that opens.
+
+## 13a. The start
+
+When the car shows its first picture, light draws the ground of the home screen, uncovers the name of the
+project, greets the owner by name when there is one, and the side bar and the icons settle into their places.
+It takes 1.40 s, with a name 1.97 s. It is drawn live over the real home screen (`ui/intro.rs`,
+`background.rs`), so its last picture *is* the home screen, and nothing is ready later because of it.
+
+| Part | Without a name, ms | With a name, ms |
+|---|---|---|
+| Plain ground, also while the car is awaited | up to 33 | the same |
+| Light along the four curves; colour fills up behind it | 0 to 800 | the same |
+| Name of the project, uncovered from left to right by the light below it | 190 to 660 | the same |
+| It fades out | 900 to 1033 | 833 to 967 |
+| "Welcome, Alex" comes 24 px from below, stays, fades out | not there | 950, 1467 to 1600 |
+| Side bar comes 32 px from the left, with a fade | 833 to 1100 | 1400 to 1667 |
+| Icons come 24 px from below, each column and row 20 ms later | from 1000 | from 1567 |
+| The normal home screen | 1400 | 1967 |
+
+- **One light, one cause.** The light leaves the line behind it, the line its colour, and the light passes below
+  the name. White with a violet shine by night, violet by day. No sound: it would take the place of the radio.
+- **Type.** The project 104 px, the greeting 84, in the middle at 36.5 % of the height, at most 46 % (wide) or
+  52 % (small) of the width, down to 64 px. A longer name stands below a small "Welcome", down to 52 px, then
+  with an ellipsis. A name that our letters cannot draw rightly is left out ("Welcome"), never shown as boxes.
+- **The driver comes first.** Any touch, a button of the steering wheel, a call, the assistant, a card, a map or
+  another app ends it with the next picture, and the touch counts as always. A note, a page that opens early or
+  a Pi that is too slow let it fade to its end in 133 ms.
+- **When.** At the first picture after a start of the Pi, or when the car was away for 2 minutes. Not after a short
+  drop, a change of the size, or a restart of the program. With one of our pages open there is a short form
+  of 0.9 s without a greeting; the page from the last drive is where it lands. A page fades in with its side bar once
+  the words are gone.
+- `reduce_motion`: 200 ms from the plain ground to the screen, no lines and no words.
+- The brightness of the picture goes towards that of the home screen and swings back by less than 1 %: nothing flashes.
+- **Settings > Startup** has the switch, "Your name" and "Play it now".
+- To look at it: screens `intro`, `intro-name`, `intro-long`, `intro-other` and `intro-page` of the example `snapshot`,
+  one moment with `SNAPSHOT_AT=500`, the film with `SNAPSHOT_FILM=62`.
 
 ## 14. Check in the truck
 

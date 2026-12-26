@@ -411,7 +411,7 @@ After the car shows its first picture:
 
 | From | What | Only when |
 |---|---|---|
-| 2 s | our own screen that was in front | nothing was touched, home is in front |
+| 2 s | our own screen that was in front. With a start intro it comes at the moment where the intro lands (3.9a) | nothing was touched, home is in front |
 | 5 s | the last song of our own player, at its position (`MusicPlayer::pick_up`) | `general.play_at_start`; see below |
 | 10 s | the Android app or YouTube that was in front; behind one of our own screens Waze | Android is on; no touch; no destination on its way; up to 2 min |
 | 12 s | the card "Continue to ...?" (`ShellEvent::ContinueRoute`), for 60 s | the route is less than 2 h old, no route runs |
@@ -503,6 +503,30 @@ that runs on the Pi could ask for the same. Phones and the web page: nothing; su
 (`DestinationSource::Learned`) is not in the recents. The service of the assistant: names only, and only when the
 driver asks (`usual_destinations`, or "take me to work"); a client of the MCP server gets none. Waze or Google Maps:
 the destination, when Go is tapped.
+
+### 3.9a The start intro
+
+What one sees is in the [style guide, 13a](design/STYLEGUIDE.md#13a-the-start). Three parts, and none waits for another:
+
+| Part | Does |
+|---|---|
+| `carlink-airplay` | publishes `CoreEvent::PictureStarted` after the first picture of a stream went out |
+| `carlinkd::intro` | decides once for each connection, at the first link phase after the car took the USB role, and sends `ShellEvent::Intro`: `wait`, then `run { since_ms }` with the first picture, or `off` |
+| `carlink-shell`, `ui/intro.rs` | draws it over the real screen, works out every place from the time since the first picture, and ends it |
+
+* It plays when `shell.intro` is on, nothing more important is in front, and the car had no picture in this boot or none for
+  `resume::CAR_AWAY` (120 s). `<runtime_dir>/intro` remembers the first of these over a restart of the daemon.
+* `<data_dir>/intro` lies there from 3 to 60 s after an intro began. Found at the start of the daemon, it means that the power went
+  in that minute: that one start is without the intro. It is written beside everything else, after the busy seconds.
+* A shell without this message, or a daemon that never sends it, starts with the home screen. If the shell waits and nobody
+  speaks, it begins 600 ms after `Streaming`; without a car it gives the screen back after 10 s; a stream without a picture (the
+  car shows its camera) cancels it after 3 s. A shell that comes more than 250 ms late only fades.
+* The shown name is `carlink_core::SHOWN_NAME`, in this one place.
+* **The name of the owner** (`shell.greet_name`, empty by default) is a `GreetName`: trimmed, without control and direction
+  marks, 24 letters at most, `Debug` says only "set" or "empty". It lives in `<data_dir>/settings.json` (0600) and goes to the shell over
+  loopback, nowhere else: not to a log, the assistant, a service or the car. The setup page learns only that there is one.
+* Two log lines to judge it on the Pi. Daemon: `first picture to the car` with `after_stream_ms` and `intro`. Shell:
+  `start intro ended` with `form`, `pictures`, `longest_gap_ms`, `first_move_ms` and `reason`.
 
 ### 3.10 Power cuts
 
@@ -750,6 +774,7 @@ module; the summary below is what other crates may rely on.
 | `services` | traits `Navigator`, `MusicPlayer`, `VideoPlayer`, `Telephony`, `AppLauncher`, `VehicleDataSource`, `SpeechAudio`, `SpeechControl`, `LocalAudio`; `SpeechStream`, `SpeechRequest`, `SpeechKind`, `SpeechDirection`, `SpeechCloseReason`, `AudioNode`. Methods with a `NotSupported` default body: `Telephony::{reject_waiting, swap_calls, hang_up_all, read_lists}`, `AppLauncher::open_sign_in_page`, `LocalAudio::find_nodes_by_property`, `Navigator::{add_stop, remove_stops, route_options, choose_route, set_route_preferences, turn_map_with_car, report, progress}`, `AppLauncher::restart_all`, `MusicPlayer::restart` |
 | `ipc` | `ShellCommand`, `ShellEvent`, `MusicCommand`, `VideoCommand`, `CallCommand`, `SpotifyCommand`, `PairingCommand`, `DestinationInput`, `PairingState`, `PairedDevice`, `SettingsSnapshot`; `encode_line`, `decode_line`, `LineBuffer`, `IPC_VERSION`, `MAX_LINE_BYTES` |
 | `event` | `CoreEvent`, `EventBus` (broadcast), `LinkPhase`, `LinkStatus`, `ToastLevel` |
+| `intro` | `IntroStep`, `GreetName`, the times that daemon and shell share; `SHOWN_NAME` in the root |
 | `transport` | `BytePipe { rx, tx }` (+ `pair`), `NetLink { ifname, ifindex, mac }`, `HostReattach { generation, iap2, net }`, `CarPlayStartHint` |
 | `shutdown` | `ShutdownHandle::new() -> (ShutdownHandle, Shutdown)`, `Shutdown::wait()`, `is_triggered()`, `never()` |
 | `fsutil` | `write_atomic`, `write_atomic_private` (0600), `read_optional`, `append_line_synced`, `write_out` (the whole file system, `syncfs`) |
@@ -1620,7 +1645,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 | `[iap2]`, `[iap2.link]` | iap2 | `start_strategy = "reject_start_session" \| "modern"`, strategy persistence, `device_name = "FordPiLink"`, device UUID and its file, optional transport identifiers, the UNCONFIRMED protocol switches (`send_gate`, `auth_first`, `advertised_*`, `ack_session_mode`, `echo_detect_when_open`, `eak_without_unacked_is_fatal`, `challenge_ladder_rsa`), time update and offsets, location sentences, vehicle status request, fake battery, deadlines, link parameters, trace switches |
 | `[carplay]`, `.identity`, `.video`, `.audio`, `.voice` | airplay | identity constants of spec 03 §13, `security_order`, `pairing_pin = "3939"`, pairing store, `start_trigger`, `setup_path`, `record_before_streams`, `initial_screen_sync`, `audio_sync_packets`, `view_areas`, `always_content_length`, `identity.name = "FordPiLink"`, forced size / fps / bitrate / keyframe interval / `extended_video_config = false`, RTP packet size, rate preferences, jitter, gesture and speech timers, `single_speech_mode` |
 | `[media]` | media | Wayland socket, capture and encoder back ends, encoder core/threads, `ffmpeg_path`, `x264_preset`, captured `output_name` and its rate `output_hz` (0: as the car), uinput device, `pw-*` paths, sink and source names, block size, silence gate |
-| `[shell]` | shell, daemon | `title = "FordPiLink"`, `ipc_addr` (loopback only), spawn command, bench size, theme, `map_quality = "automatic"` (or `sharp`, `balanced`, `smooth`), scale, minimum touch target, banner time |
+| `[shell]` | shell, daemon | `title = "FordPiLink"`, `ipc_addr` (loopback only), spawn command, bench size, theme, `map_quality = "automatic"` (or `sharp`, `balanced`, `smooth`), scale, minimum touch target, banner time, `intro = true`, `greet_name = ""` |
 | `[apps.waydroid]`, `[apps.youtube]`, `[apps.spotify]` | apps | commands, timeouts, `dock_px = 148`, intent method, mock location method (`auto`, `companion`, `shell`) and companion package, `smooth_location = true`, `location_hz = 2` (1 to 5), `car_position_delay_ms = 800` (0 to 3000), `quiet_apps = true` (no banners, no floating maps), `redraw_after_resize = false`, Chromium profile / DevTools port / allowed hosts / quality cap, `shorts_autoplay = false` (the next Short comes by itself; the switch in the page and in Settings changes it), Spotify client id, `refresh_token_file`, device name, Connect device switch |
 | `[apps.starlink]` | apps, daemon | `account_url`, `profile_dir`, `dish_addr = "192.168.100.1:9200"`, `page_scale_pct`, `dark`, `close_after_min = 10` |
 | `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules; `.control`: operating the apps by voice (`enabled`), corrected Waze labels (`waze_labels`), `diagnostic` |

@@ -73,7 +73,9 @@ The design is in [docs/design/STYLEGUIDE.md](../../docs/design/STYLEGUIDE.md).
   not made.
 - **Settings, Display:** day, night or automatic colours, the size of the Android apps (100, 125 or
   150 percent), the quality of the maps, reduced motion, and a reset of the app layout. `carlinkd` keeps these choices
-  (`shell.theme`, `shell.app_size_pct`, `shell.map_quality`, `shell.reduce_motion`, `shell.home`).
+  (`shell.theme`, `shell.app_size_pct`, `shell.map_quality`, `shell.reduce_motion`, `shell.home`, `shell.intro`, `shell.greet_name`).
+- **Settings, Startup:** the start intro on or off, the name it greets (typed here or on the setup page), and
+  "Play it now".
 - **Settings, Apps:** ends an app and opens it again. An app with a running route, and all apps at once
   (Spotify and YouTube too), take a second tap. The switch below YouTube lets the next Short come by itself
   (`apps.youtube.shorts_autoplay`). **Settings, Driving:** "Fix" takes the map of Waze back to the
@@ -86,7 +88,7 @@ cargo run -p carlink-shell --example snapshot -- 1920x720 home night home.ppm
 ```
 
 Screens: `home`, `arrange`, `arrange-bar`, `arrange-order`, `arrange-off`, `side-bar`, `opening`, `assistant`, `arrival`, `badge`, `setup`, `setup-expired`, the settings
-pages `apps`, `apps-asks`, `driving`, `spotify`, `vehicle` and `about`, `wifi` and its pages (`wifi-password`, `wifi-wrong` and more, see `PAGES` in the example), `phone-keypad`, `phone-filter`, `music-results`, the calls
+pages `apps`, `apps-asks`, `driving`, `spotify`, `vehicle`, `about`, `startup` and `startup-name`, the start intro ([style guide, 13a](../../docs/design/STYLEGUIDE.md#13a-the-start)), `wifi` and its pages (`wifi-password`, `wifi-wrong` and more, see `PAGES` in the example), `phone-keypad`, `phone-filter`, `music-results`, the calls
 (`call-active`, `call-map` and more, see the example) and the names of `--screen`.
 
 ## Layout

@@ -41,6 +41,7 @@ What was tried, what happened, what we do now. The details of the problems are i
 | Speech | Drop the oldest sound when the buffer is full | Words were lost | Slow the sender down, drop nothing | SEEN, [42f4341](https://github.com/Vergona1/FordPiLink/commit/42f4341) |
 | Prepare for the cut | Close the apps in P | P does not mean that the drive is over | Only write and copy. Nothing closes | [d830520](https://github.com/Vergona1/FordPiLink/commit/d830520), [4bca96f](https://github.com/Vergona1/FordPiLink/commit/4bca96f) |
 | Files that survive | A read-only system, `data=journal`, the browser cache in memory, a card for constant writing | Considered, not built | See [ARCHITECTURE.md, 3.10](ARCHITECTURE.md#310-power-cuts) | |
+| Start intro | A film in the video stream; a splash program; drawn live by the shell | Not tried in the truck. A film has to be hidden when somebody touches, and it ends in a picture that may differ from the real one | Live over the real home screen, so that a touch counts from the first picture and the end is exact ([3.9a](ARCHITECTURE.md#39a-the-start-intro)) | CODE. What SYNC shows just before our first picture, and the load of the first 2 s, were never measured |
 | Restart without losing power | Leave the Pi as host for the next process | Not built, the reaction of SYNC is unknown | Open: experiment E1 | |
 
 **Lessons**
