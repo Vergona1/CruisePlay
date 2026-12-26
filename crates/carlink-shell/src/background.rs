@@ -57,14 +57,15 @@ pub(crate) const FADE: [(f32, f32); 5] = [
 ];
 
 /// When the light of each curve starts, and how long it takes to the end, ms.
-const RUNS: [(f32, f32); 4] = [(0.0, 560.0), (100.0, 700.0), (33.0, 520.0), (267.0, 500.0)];
+const RUNS: [(f32, f32); 4] = [(0.0, 700.0), (100.0, 700.0), (33.0, 600.0), (267.0, 600.0)];
 /// The curve whose light passes below the name.
 pub(crate) const NAME_CURVE: usize = 1;
 /// The head goes on past the end of its curve, so that its tail gets there too.
 const PAST: f32 = 1.12;
 /// The line begins this far behind the head, and the light is that long, as shares of
-/// the curve.
-const TAPER: f32 = 0.05;
+/// the curve. The soft tip is longer than the way of the head in one picture, so that it
+/// runs and does not jump.
+const TAPER: f32 = 0.08;
 const TAIL: f32 = 0.20;
 /// The colour below a curve comes this long after the head, and takes that long, ms.
 const FILL_AFTER: f32 = 60.0;
@@ -360,6 +361,10 @@ mod tests {
                 .collect();
             assert!(xs.windows(2).all(|x| x[0] < x[1]), "curve {n} turns back");
             assert!((run(1.0) - PAST).abs() < 1e-6);
+            for ms in (0..1_000).map(|ms| ms as f32) {
+                let head = |ms| Light { ms, settle: 0.0 }.head(n);
+                assert!(head(ms + 100.0 / 3.0) - head(ms) < TAPER, "curve {n} jumps");
+            }
             let mut last = 0.0;
             for i in 0..=20 {
                 let along = i as f32 / 20.0;

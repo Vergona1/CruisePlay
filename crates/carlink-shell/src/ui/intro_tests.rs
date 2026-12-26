@@ -10,6 +10,7 @@ use egui::{Color32, Pos2, Rect, Shape, pos2, vec2};
 use super::*;
 use crate::app::UiAction;
 use crate::screen::SettingsPage;
+use crate::state::ShellInput;
 use crate::ui::motion_tests::Reel;
 use crate::ui::testing::take_targets;
 
@@ -93,9 +94,16 @@ fn it_ends_in_the_normal_home_screen_on_every_screen() {
             for (name, end) in [("", END_MS[0]), (ALEX, END_MS[1])] {
                 let mut reel = home(wide, theme, name);
                 start(&mut reel);
-                go(&mut reel, 0, end - 1);
-                assert!(reel.app.intro.is_some() || reel.app.intro_now.is_none());
-                reel.draw(1, vec![]);
+                // The last picture before that is as good as the normal screen.
+                go(&mut reel, 0, end - 2);
+                assert!(reel.app.intro.is_some(), "not before its time");
+                let lit = reel.app.lit().expect("it still runs");
+                // Row and column of the last icon together.
+                for (off, share) in [lit.bar(), lit.icon(6)] {
+                    assert!(off.length() < 1.0 && share == 1.0, "{off:?} {share}");
+                }
+                assert!(lit.name() == 0.0 && lit.greeting().is_none());
+                reel.draw(2, vec![]);
                 assert!(reel.app.intro.is_none(), "{wide} {theme:?} {name}");
                 let last = drawn(&reel);
                 reel.step();
@@ -358,6 +366,30 @@ fn what_moves_goes_in_small_steps_and_never_back() {
 }
 
 #[test]
+fn the_parts_are_seen_well_before_they_are_in_their_places() {
+    for times in [FULL, GREETS] {
+        let at = |ms: f32| Lit {
+            ms,
+            times,
+            settle: 0.0,
+            palette: Palette::DARK,
+        };
+        // A picture where they are clearly there has still some way to go.
+        let (off, share) = at(times.bar + 100.0).bar();
+        assert!(share > 0.8 && off.length() > 8.0, "{off:?} {share}");
+        let (off, share) = at(times.screen + 100.0).icon(0);
+        assert!(share > 0.8 && off.length() > 6.0, "{off:?} {share}");
+        // One text goes as the other comes: no picture is empty, and they do not mix.
+        let last = times.greets.map_or(times.name_goes, |(_, goes)| goes);
+        for ms in (700..=last as u32).step_by(5) {
+            let lit = at(ms as f32);
+            let seen = lit.name() + lit.greeting().map_or(0.0, |(_, share)| share);
+            assert!((0.05..=1.0).contains(&seen), "{seen} at {ms}");
+        }
+    }
+}
+
+#[test]
 fn a_slow_pi_sees_the_same_end_at_the_same_time() {
     // 30 and 15 pictures a second, and one gap that is too long.
     for steps in [vec![33], vec![66], vec![33, 33, 100, 33, 33, 33]] {
@@ -508,6 +540,27 @@ fn it_begins_alone_waits_for_no_car_and_a_late_one_only_fades() {
 }
 
 #[test]
+fn a_daemon_that_is_gone_leaves_no_intro_behind() {
+    let mut reel = usual("");
+    let now = reel.now;
+    // All of it between two pictures.
+    tell(&mut reel, IntroStep::Wait { greet: false });
+    let state = &mut reel.app.state;
+    state.apply(ShellInput::Disconnected("eof".into()), now);
+    state.apply(ShellInput::Connected, now);
+    let hello = ShellEvent::Hello {
+        version: carlink_core::ipc::IPC_VERSION,
+    };
+    state.apply(ShellInput::Event(Box::new(hello)), now);
+    reel.step();
+    assert!(reel.app.intro.is_none() && reel.app.intro_now.is_none());
+    // What the new one says counts.
+    tell(&mut reel, IntroStep::Wait { greet: false });
+    reel.step();
+    assert!(reel.app.intro.is_some());
+}
+
+#[test]
 fn it_plays_from_the_settings_and_comes_back_to_them() {
     let mut reel = usual(ALEX);
     set(&mut reel, "shell.intro", false.into());
@@ -526,8 +579,10 @@ fn it_plays_from_the_settings_and_comes_back_to_them() {
 
 /// The lines of the greeting, or of the project, on a screen.
 fn words(wide: bool, draw: impl Fn(&Painter, &Layout) -> Vec<Line>) -> (Vec<Line>, Layout) {
-    let app = crate::ui::testing::demo();
-    let l = app.layout(if wide { 1_920 } else { 1_334 }, 882);
+    let width = if wide { 1_920 } else { 1_334 };
+    let app = crate::ui::testing::demo_sized(&format!("{width}x882"));
+    let l = app.layout(width, 882);
+    assert_eq!(l.screen().size(), vec2(width as f32, 882.0));
     let ctx = egui::Context::default();
     let mut lines = Vec::new();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -598,9 +653,17 @@ fn the_name_of_the_project_comes_from_one_place_and_fits() {
 }
 
 #[test]
-fn the_words_stand_between_the_lines() {
+fn the_words_stand_clear_of_the_lines() {
+    // Further away hardly anything is left of the shine of the light.
+    const CLEAR: f32 = 24.0;
+    let mut close = Vec::new();
     for wide in [false, true] {
-        for name in ["", ALEX, "Alexandra-Maximiliane W"] {
+        for name in [
+            "",
+            ALEX,
+            "Alexandra-Maximiliane W",
+            "Alexandra-Maximiliane Gy",
+        ] {
             let name = GreetName::new(name);
             let p = &Palette::DARK;
             let (lines, l) = words(wide, |painter, l| {
@@ -611,19 +674,23 @@ fn the_words_stand_between_the_lines() {
             for line in &lines {
                 let bounds = line.galley.mesh_bounds.translate(line.at.to_vec2());
                 for (curve, below) in [(0, false), (NAME_CURVE, true)] {
-                    for at in background::points(curve, l.screen()) {
+                    let points = background::points(curve, l.screen());
+                    for at in &points {
                         let beside = at.x < bounds.left() || at.x > bounds.right();
-                        let clear = if below {
-                            at.y > bounds.bottom()
-                        } else {
-                            at.y < bounds.top()
-                        };
-                        assert!(beside || clear, "{wide} {curve} {at:?} {bounds:?}");
+                        let its_side = (at.y > bounds.center().y) == below;
+                        assert!(beside || its_side, "{wide} {curve} {at:?} {bounds:?}");
+                    }
+                    let far = points.iter().map(|at| bounds.distance_to_pos(*at));
+                    let far = far.fold(f32::MAX, f32::min);
+                    let text = line.galley.text();
+                    if far < CLEAR {
+                        close.push(format!("{wide} {curve} {far:.1} {text}"));
                     }
                 }
             }
         }
     }
+    assert!(close.is_empty(), "{close:?}");
 }
 
 #[test]

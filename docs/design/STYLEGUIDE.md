@@ -478,19 +478,20 @@ It takes 1.40 s, with a name 1.97 s. It is drawn live over the real home screen 
 | Part | Without a name, ms | With a name, ms |
 |---|---|---|
 | Plain ground, also while the car is awaited | up to 33 | the same |
-| Light along the four curves; colour fills up behind it | 0 to 800 | the same |
+| Light along the four curves; colour fills up behind it | 0 to 850 | the same |
 | Name of the project, uncovered from left to right by the light below it | 190 to 660 | the same |
-| It fades out | 900 to 1033 | 833 to 967 |
-| "Welcome, Alex" comes 24 px from below, stays, fades out | not there | 950, 1467 to 1600 |
-| Side bar comes 32 px from the left, with a fade | 833 to 1100 | 1400 to 1667 |
-| Icons come 24 px from below, each column and row 20 ms later | from 1000 | from 1567 |
+| It fades out | 900 to 1033 | the same |
+| "Welcome, Alex" comes 24 px from below, stays, fades out | not there | 1000, 1500 to 1633 |
+| Side bar comes 32 px from the left, with a fade | 833 to 1133 | 1400 to 1700 |
+| Icons come 24 px from below, each column and row 20 ms later | from 1000 | from 1600 |
 | The normal home screen | 1400 | 1967 |
 
 - **One light, one cause.** The light leaves the line behind it, the line its colour, and the light passes below
   the name. White with a violet shine by night, violet by day. No sound: it would take the place of the radio.
-- **Type.** The project 104 px, the greeting 84, in the middle at 36.5 % of the height, at most 46 % (wide) or
+- **Type.** The project 104 px, the greeting 84, in the middle at 35.2 % of the height, at most 46 % (wide) or
   52 % (small) of the width, down to 64 px. A longer name stands below a small "Welcome", down to 52 px, then
-  with an ellipsis. A name that our letters cannot draw rightly is left out ("Welcome"), never shown as boxes.
+  with an ellipsis. All of it stays 24 px clear of the lines. A name that our letters cannot draw rightly is left out ("Welcome"), never shown as boxes.
+- **Settling.** Side bar and icons are seen after 133 ms and come to rest after 300 and 333: one sees them arrive.
 - **The driver comes first.** Any touch, a button of the steering wheel, a call, the assistant, a card, a map or
   another app ends it with the next picture, and the touch counts as always. A note, a page that opens early or
   a Pi that is too slow let it fade to its end in 133 ms.

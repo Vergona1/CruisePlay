@@ -48,11 +48,13 @@ const EARLY_PAGE_MS: f32 = 100.0;
 
 /// The side bar and the icons: how far they come, px, how long they move and fade, ms.
 const BAR_WAY: f32 = 32.0;
-const BAR_MOVE_MS: f32 = 267.0;
+const BAR_MOVE_MS: f32 = 300.0;
 const ICON_WAY: f32 = 24.0;
-const ICON_MOVE_MS: f32 = 300.0;
+const ICON_MOVE_MS: f32 = 333.0;
 /// Each column and row comes this much later, ms.
 const ICON_LATER_MS: f32 = 20.0;
+/// They are seen well before they are there: that is what makes them settle.
+const SEEN_MS: f32 = 133.0;
 const PAGE_MS: f32 = 167.0;
 const FADE_MS: f32 = 167.0;
 /// The greeting.
@@ -74,9 +76,10 @@ const LONG_NAME: [f32; 2] = [84.0, 52.0];
 const WORD: f32 = 44.0;
 const WORD_SHARE: f32 = 0.86;
 /// Where the middle of the capitals is, as a share of the height.
-const TEXT_Y: f32 = 0.365;
-const WORD_Y: f32 = 0.300;
-const LONG_NAME_Y: f32 = 0.375;
+const TEXT_Y: f32 = 0.352;
+/// The same for the word and the long name below it.
+const WORD_Y: f32 = 0.272;
+const LONG_NAME_Y: f32 = 0.342;
 /// Widest line, as a share of the width: on the wide and on the small screen.
 const WIDEST: [f32; 2] = [0.46, 0.52];
 /// Half the height of a capital of Inter, for a text of size 1.
@@ -102,10 +105,10 @@ const FULL: Times = Times {
     end: END_MS[0] as f32,
 };
 const GREETS: Times = Times {
-    name_goes: 833.0,
-    greets: Some((950.0, 1_467.0)),
+    name_goes: 900.0,
+    greets: Some((1_000.0, 1_500.0)),
     bar: BAR_MS[1] as f32,
-    screen: 1_567.0,
+    screen: 1_600.0,
     end: END_MS[1] as f32,
 };
 /// A page of ours is open already.
@@ -229,16 +232,16 @@ impl Lit {
     /// How far the side bar is from its place, design px, and how much one sees of it.
     pub(crate) fn bar(self) -> (Vec2, f32) {
         let since = self.since(self.times.bar);
-        let there = self.to_end(ease(since / BAR_MOVE_MS, 5));
-        let share = self.to_end(smooth(since / FADE_MS));
+        let there = self.to_end(ease(since / BAR_MOVE_MS, 3));
+        let share = self.to_end(smooth(since / SEEN_MS));
         (vec2(-BAR_WAY * (1.0 - there), 0.0), share)
     }
 
     /// The same for an icon, by its column and row together.
     pub(crate) fn icon(self, order: usize) -> (Vec2, f32) {
         let since = self.since(self.times.screen + order as f32 * ICON_LATER_MS);
-        let there = self.to_end(ease(since / ICON_MOVE_MS, 5));
-        let share = self.to_end(smooth(since / FADE_MS));
+        let there = self.to_end(ease(since / ICON_MOVE_MS, 3));
+        let share = self.to_end(smooth(since / SEEN_MS));
         (vec2(0.0, ICON_WAY * (1.0 - there)), share)
     }
 
