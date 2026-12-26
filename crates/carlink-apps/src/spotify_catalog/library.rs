@@ -185,6 +185,11 @@ impl Sending<'_> {
             .push((account, change));
         self.over = true;
     }
+
+    /// Spotify took it, and it was for another set than this one.
+    pub(super) fn elsewhere(mut self) {
+        self.over = true;
+    }
 }
 
 impl Drop for Sending<'_> {

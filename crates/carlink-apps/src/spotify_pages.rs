@@ -7,21 +7,32 @@
 //! when the player is not connected, are read here as well.
 //!
 //! A page is bounded in size and time: what did not come within [`PAGE_TIME`]
-//! is left out, and only complete pages are kept for the way back.
+//! is left out, and the page says so. Only complete pages are kept for the way back.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::future::Future;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use carlink_core::apps::{MusicItem, MusicKind, MusicPage, MusicSection, NowPlaying};
+use carlink_core::apps::{MusicItem, MusicKind, MusicPage, MusicSection};
 use carlink_core::{ServiceError, ServiceResult};
 use serde_json::Value;
 
 use crate::spotify::{parse_item, parse_spotify_uri, text_at};
 use crate::spotify_local::search_uri;
+
+mod clock;
+mod library;
+mod lists;
+mod lyrics;
+mod memory;
+mod own;
+
+use clock::Clock;
+pub(crate) use memory::Kept;
+pub use memory::Pages;
+pub use own::{Fit, best_first, fold, own};
+
+pub(crate) use lyrics::read as read_lyrics;
 
 /// Longest time a page, a search or the choice of a radio takes.
 pub const PAGE_TIME: Duration = Duration::from_secs(8);
@@ -40,17 +51,11 @@ const RECENT: &str = "Recently played";
 const MAX_RELATED: usize = 12;
 /// Artists and albums derived from a search for anything.
 const MAX_DERIVED: usize = 6;
-/// Items under "Recently played".
-const MAX_RECENT: usize = 12;
 
 /// Width asked for in a list, pixels.
 pub const ITEM_COVER: u32 = 300;
 /// Width asked for of the playing song, pixels.
 pub const PLAYING_COVER: u32 = 640;
-
-/// How many pages are kept, and for how long.
-const KEPT_PAGES: usize = 16;
-const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// Cover Spotify itself shows for the liked songs.
 const LIKED_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-300.png";
@@ -97,6 +102,50 @@ pub struct TrackRecord {
     pub alternatives: Vec<String>,
     /// The number of the recording, the same for every release of it.
     pub isrc: Option<String>,
+    /// Marked as explicit.
+    pub explicit: bool,
+    /// Spotify does not offer it here, and that is certain.
+    pub gone: bool,
+    /// Its number on the disc; 0 when not known.
+    pub number: u32,
+    /// The disc of the album; 0 when not known.
+    pub disc: u32,
+}
+
+/// A podcast.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShowRecord {
+    /// `spotify:show:…`
+    pub uri: String,
+    /// Name.
+    pub name: String,
+    /// Who makes it.
+    pub publisher: String,
+    /// Cover.
+    pub image: Option<String>,
+    /// URIs of the episodes, in the order Spotify names them.
+    pub episodes: Vec<String>,
+}
+
+/// An episode of a podcast.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EpisodeRecord {
+    /// `spotify:episode:…`
+    pub uri: String,
+    /// Title.
+    pub title: String,
+    /// Its podcast, without the episodes.
+    pub show: Option<ShowRecord>,
+    /// Year, month and day; 0 where not known.
+    pub released: (i32, i32, i32),
+    /// Length, when known.
+    pub duration_ms: Option<u64>,
+    /// Its own picture.
+    pub image: Option<String>,
+    /// Marked as explicit.
+    pub explicit: bool,
+    /// Spotify does not offer it here, and that is certain.
+    pub gone: bool,
 }
 
 /// An album or single.
@@ -144,14 +193,82 @@ pub struct ListRecord {
     pub name: String,
     /// Made by Spotify itself.
     pub by_spotify: bool,
+    /// It belongs to the owner of the account, who can change it.
+    pub own: bool,
     /// What kind of generated list it is; empty for an ordinary one.
     pub format: String,
     /// Number of songs, when known.
     pub length: Option<u32>,
     /// Cover.
     pub image: Option<String>,
-    /// URIs of what is in it; empty when only the list of lists was read.
-    pub tracks: Vec<String>,
+    /// When it came into the library, ms since the Unix epoch; 0 when not known.
+    pub added: i64,
+    /// What is in it; empty when only the list of lists was read.
+    pub entries: Vec<ListEntry>,
+    /// Spotify did not send all of it.
+    pub cut: bool,
+}
+
+impl ListRecord {
+    /// The URIs of what is in it.
+    pub fn uris(&self) -> Vec<String> {
+        self.entries.iter().map(|e| e.uri.clone()).collect()
+    }
+}
+
+/// One line of a playlist.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListEntry {
+    /// The song or episode.
+    pub uri: String,
+    /// Tells it from another line with the same song.
+    pub uid: Option<String>,
+    /// When it was added, ms since the Unix epoch; 0 when not known.
+    pub added: i64,
+}
+
+/// A change of a playlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListChange {
+    /// These come at its end.
+    Add(Vec<String>),
+    /// This line goes, the one with the `uid` when it has one.
+    Remove {
+        /// The song or episode.
+        uri: String,
+        /// See [`ListEntry::uid`].
+        uid: Option<String>,
+    },
+}
+
+/// What some requests found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found<T> {
+    /// It, in no special order.
+    pub all: Vec<T>,
+    /// None of the requests failed.
+    pub whole: bool,
+}
+
+impl<T> From<Vec<T>> for Found<T> {
+    fn from(all: Vec<T>) -> Self {
+        Self { all, whole: true }
+    }
+}
+
+impl<T> std::ops::Deref for Found<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.all
+    }
+}
+
+impl<T> IntoIterator for Found<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.into_iter()
+    }
 }
 
 /// What plays for a context.
@@ -172,14 +289,20 @@ pub struct SavedItems {
     pub whole: bool,
 }
 
+/// Stands for a playlist that is made when something is added to it.
+pub const NEW_LIST: &str = "spotify:new-playlist";
+
 /// What the player's connection to Spotify can look up. Lists of records may
 /// come back shorter and in another order than asked for.
+///
+/// `NotSupported` always means that Spotify was there and does not want the question. A
+/// connection that fails, a time limit or too many requests are other errors.
 #[async_trait]
 pub trait Catalog: Send + Sync {
     /// Tells accounts apart. Only compared, never logged or sent.
     fn account(&self) -> String;
     /// The playlists in the owner's library.
-    async fn lists(&self) -> ServiceResult<Vec<ListRecord>>;
+    async fn lists(&self) -> ServiceResult<Found<ListRecord>>;
     /// One playlist with its songs.
     async fn list(&self, uri: &str) -> ServiceResult<ListRecord>;
     /// What plays for a context URI, [`MusicPage::LIKED`] included.
@@ -187,23 +310,36 @@ pub trait Catalog: Send + Sync {
     /// The radio playlist for a seed, as Spotify's JSON.
     async fn radio(&self, seed: &str) -> ServiceResult<Value>;
     /// Songs.
-    async fn tracks(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>>;
+    async fn tracks(&self, uris: &[String]) -> ServiceResult<Found<TrackRecord>>;
     /// Songs, in a single request that is not repeated in parts. A song that is missing in
     /// the answer was asked for and got none; a request that failed is an error.
     async fn recordings(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>>;
     /// Albums.
-    async fn albums(&self, uris: &[String]) -> ServiceResult<Vec<AlbumRecord>>;
+    async fn albums(&self, uris: &[String]) -> ServiceResult<Found<AlbumRecord>>;
     /// Artists.
-    async fn artists(&self, uris: &[String]) -> ServiceResult<Vec<ArtistRecord>>;
+    async fn artists(&self, uris: &[String]) -> ServiceResult<Found<ArtistRecord>>;
+    /// Podcasts, with the URIs of their episodes.
+    async fn shows(&self, uris: &[String]) -> ServiceResult<Found<ShowRecord>>;
+    /// Episodes.
+    async fn episodes(&self, uris: &[String]) -> ServiceResult<Found<EpisodeRecord>>;
     /// The liked songs and saved albums.
     async fn saved(&self) -> ServiceResult<SavedItems>;
     /// URIs of the followed artists, the last one first.
     async fn followed(&self) -> ServiceResult<Vec<String>>;
+    /// URIs of the followed podcasts, the last one first.
+    async fn podcasts(&self) -> ServiceResult<Vec<String>>;
     /// URIs of the lists, albums and artists played last on any device, the last
     /// one first.
     async fn played(&self) -> ServiceResult<Vec<String>>;
-    /// Likes a song or saves an album, or takes it back.
+    /// Likes a song, saves an album, follows an artist, a podcast or a playlist, or takes it
+    /// back.
     async fn save(&self, uri: &str, on: bool) -> ServiceResult<()>;
+    /// Changes a playlist of the owner.
+    async fn change_list(&self, uri: &str, change: &ListChange) -> ServiceResult<()>;
+    /// Makes an empty playlist in the owner's library; returns its URI.
+    async fn create_list(&self, name: &str) -> ServiceResult<String>;
+    /// The words of a song, as Spotify's JSON. `NotFound` when it has none.
+    async fn lyrics(&self, uri: &str) -> ServiceResult<Value>;
     /// Plays a song after the one that plays now.
     async fn queue(&self, uri: &str) -> ServiceResult<()>;
 }
@@ -213,13 +349,7 @@ pub fn played_lists(answer: &Value) -> Vec<String> {
     let mut seen = HashSet::new();
     json_items(answer, &["playContexts"])
         .filter_map(|c| text_at(c, &["uri"]))
-        .filter_map(|uri| {
-            if uri == MusicPage::LIKED || uri.ends_with(":collection") {
-                Some(MusicPage::LIKED.to_string())
-            } else {
-                plain_uri(&uri).map(|(_, uri)| uri).filter(|u| is_list(u))
-            }
-        })
+        .filter_map(|uri| list_uri(&uri))
         .filter(|u| seen.insert(u.clone()))
         .collect()
 }
@@ -243,7 +373,14 @@ fn of_kind(uri: &str, kind: MusicKind) -> Option<String> {
 
 /// `true` for a URI that has a page.
 pub fn has_page(uri: &str) -> bool {
-    uri == MusicPage::HOME || uri == MusicPage::LIBRARY || is_list(uri)
+    [
+        MusicPage::HOME,
+        MusicPage::LIBRARY,
+        MusicPage::RECENTS,
+        MusicPage::ADD_TO,
+    ]
+    .contains(&uri)
+        || is_list(uri)
 }
 
 /// `true` for a URI that stands for several songs.
@@ -252,10 +389,27 @@ pub fn is_list(uri: &str) -> bool {
         || matches!(
             parse_spotify_uri(uri),
             Some((
-                MusicKind::Artist | MusicKind::Album | MusicKind::Playlist,
+                MusicKind::Artist | MusicKind::Album | MusicKind::Playlist | MusicKind::Show,
                 _
             ))
         )
+}
+
+/// `true` for a list that can play in random order. Nobody wants that of a podcast.
+pub fn can_shuffle(uri: &str) -> bool {
+    is_list(uri) && !matches!(parse_spotify_uri(uri), Some((MusicKind::Show, _)))
+}
+
+/// The list a context stands for: Spotify names the liked songs by the account.
+pub fn list_uri(context: &str) -> Option<String> {
+    if context == MusicPage::LIKED
+        || (context.starts_with("spotify:user:") && context.ends_with(":collection"))
+    {
+        return Some(MusicPage::LIKED.into());
+    }
+    plain_uri(context)
+        .map(|(_, uri)| uri)
+        .filter(|u| is_list(u))
 }
 
 /// The picture nearest above the wanted width, else the widest. A width of 0
@@ -332,6 +486,8 @@ fn track_item(t: &TrackRecord) -> Option<MusicItem> {
         image_url: t.album.as_ref().and_then(|a| a.image.clone()),
         artist_uri: first_artist(&t.artists),
         album_uri: t.album.as_ref().and_then(|a| known(&a.uri)),
+        explicit: t.explicit,
+        gone: t.gone,
         ..MusicItem::default()
     })
 }
@@ -354,6 +510,17 @@ fn artist_item(uri: &str, name: &str, image: Option<String>) -> Option<MusicItem
         uri: uri.into(),
         title: name.into(),
         image_url: image,
+        ..MusicItem::default()
+    })
+}
+
+fn show_item(s: &ShowRecord) -> Option<MusicItem> {
+    (!s.name.is_empty()).then(|| MusicItem {
+        kind: MusicKind::Show,
+        uri: s.uri.clone(),
+        title: s.name.clone(),
+        subtitle: known(&s.publisher),
+        image_url: s.image.clone(),
         ..MusicItem::default()
     })
 }
@@ -404,16 +571,6 @@ fn section(title: &str, items: Vec<MusicItem>) -> Option<MusicSection> {
     })
 }
 
-/// The songs of a list; says so when they are not all.
-fn song_section(items: Vec<MusicItem>, all: usize) -> Option<MusicSection> {
-    let title = if all > MAX_TRACKS && items.len() < all {
-        format!("The first {} songs", items.len())
-    } else {
-        String::new()
-    };
-    section(&title, items)
-}
-
 /// The name of the liked songs.
 const LIKED_TITLE: &str = "Liked Songs";
 
@@ -440,11 +597,24 @@ fn list_item(l: ListRecord) -> MusicItem {
     }
 }
 
+/// A song or an episode by its URI, when it is there in time.
+pub async fn item(from: &dyn Catalog, uri: &str, limit: Duration) -> Option<MusicItem> {
+    let asked = [uri.to_string()];
+    let ask = async {
+        match plain_uri(uri)?.0 {
+            MusicKind::Track => track_item(from.tracks(&asked).await.ok()?.first()?),
+            MusicKind::Episode => lists::episode_item(from.episodes(&asked).await.ok()?.first()?),
+            _ => None,
+        }
+    };
+    tokio::time::timeout(limit, ask).await.ok()?
+}
+
 /// The address of the cover for a list without a picture: that of its first song.
 pub async fn list_cover(from: &dyn Catalog, uri: &str) -> ServiceResult<String> {
-    let clock = Clock::start();
+    let clock = Clock::of(PAGE_TIME);
     let list = clock.need(from.list(uri)).await?;
-    let wanted = first(&songs(&list.tracks), 3);
+    let wanted = first(&songs(&list.uris()), 3);
     let tracks = clock.tracks(from, &wanted).await;
     let mut covers = tracks
         .iter()
@@ -504,22 +674,24 @@ async fn named(from: &dyn Catalog, clock: &Clock, uris: &[String]) -> Vec<MusicI
         wanted.cloned().collect::<Vec<_>>()
     };
     let (albums, artists) = (of(MusicKind::Album), of(MusicKind::Artist));
+    let shows = of(MusicKind::Show);
     let lists = of(MusicKind::Playlist);
     let lists = futures_util::future::join_all(lists.iter().map(|u| async move {
         // One that is gone must not hold up the page or keep it from being kept.
         let found = tokio::time::timeout_at(clock.end, from.list(u)).await;
         let mut list = found.ok()?.ok().filter(|l| !l.name.is_empty())?;
         if list.image.is_none() {
-            let first = first(&songs(&list.tracks), 1);
+            let first = first(&songs(&list.uris()), 1);
             let song = clock.tracks(from, &first).await;
             list.image = song.first().and_then(|t| t.album.as_ref()?.image.clone());
         }
         Some(list_item(list))
     }));
-    let (lists, albums, artists) = tokio::join!(
+    let (lists, albums, artists, shows) = tokio::join!(
         lists,
         clock.albums(from, &albums),
-        clock.artists(from, &artists)
+        clock.artists(from, &artists),
+        clock.shows(from, &shows),
     );
     let mut found: Vec<MusicItem> = lists.into_iter().flatten().collect();
     found.extend(
@@ -529,54 +701,24 @@ async fn named(from: &dyn Catalog, clock: &Clock, uris: &[String]) -> Vec<MusicI
     );
     let artists = artists.iter();
     found.extend(artists.filter_map(|a| artist_item(&a.uri, &a.name, a.image.clone())));
+    found.extend(shows.iter().filter_map(show_item));
+    if uris.iter().any(|uri| uri == MusicPage::LIKED) {
+        found.push(liked_item(None));
+    }
     in_order(uris, found, |i| &i.uri)
 }
 
-async fn start_page(from: &dyn Catalog, clock: &Clock) -> MusicPage {
+async fn start_page(reading: &Reading<'_>) -> ServiceResult<MusicPage> {
+    let Reading { pages, from, clock } = reading;
+    let from = *from;
     let played = async {
         let played = clock.want(from.played()).await;
         let played = played.into_iter().filter(|u| u != MusicPage::LIKED);
         named(from, clock, &played.take(MAX_SHELF).collect::<Vec<_>>()).await
     };
-    let (lists, played) = tokio::join!(clock.want(from.lists()), played);
-    home_page(lists, played)
-}
-
-/// The library: the liked songs and playlists, artists, albums.
-async fn library_page(from: &dyn Catalog, clock: &Clock) -> MusicPage {
-    let artists = async {
-        let uris = first(&clock.want(from.followed()).await, MAX_TRACKS);
-        named(from, clock, &uris).await
-    };
-    let saved = async {
-        let saved = clock.want(from.saved()).await.uris;
-        let liked = songs(&saved).len();
-        let albums = saved.iter().filter_map(|u| of_kind(u, MusicKind::Album));
-        let albums: Vec<_> = albums.take(MAX_TRACKS).collect();
-        (liked, named(from, clock, &albums).await)
-    };
-    let (lists, artists, (liked, albums)) = tokio::join!(clock.want(from.lists()), artists, saved);
-    let mut seen = HashSet::new();
-    let lists = lists
-        .into_iter()
-        .filter(|l| !l.name.is_empty() && seen.insert(l.uri.clone()))
-        .map(list_item);
-    let lists = std::iter::once(liked_item((liked > 0).then_some(liked)))
-        .chain(lists)
-        .collect();
-    MusicPage {
-        uri: MusicPage::LIBRARY.into(),
-        title: "Your Library".into(),
-        sections: [
-            section("Playlists", lists),
-            section("Artists", artists),
-            section("Albums", albums),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        ..MusicPage::default()
-    }
+    let (lists, played) = tokio::join!(clock.found(pages.owned(from)), played);
+    clock.check()?;
+    Ok(home_page(lists, played))
 }
 
 /// Each URI once: the names with most of the words first, then the most
@@ -616,63 +758,11 @@ fn derive(query: &str, tracks: &[TrackRecord]) -> (Vec<ArtistRef>, Vec<AlbumReco
     )
 }
 
-/// The time a page has left, and whether anything is missing from it.
-struct Clock {
-    end: tokio::time::Instant,
-    gaps: AtomicBool,
-}
-
-impl Clock {
-    fn start() -> Self {
-        Self {
-            end: tokio::time::Instant::now() + PAGE_TIME,
-            gaps: AtomicBool::new(false),
-        }
-    }
-
-    /// What a page cannot do without.
-    async fn need<T>(&self, work: impl Future<Output = ServiceResult<T>>) -> ServiceResult<T> {
-        tokio::time::timeout_at(self.end, work)
-            .await
-            .unwrap_or_else(|_| Err(ServiceError::timeout("Spotify did not answer in time")))
-    }
-
-    /// What a page can leave out.
-    async fn want<T: Default>(&self, work: impl Future<Output = ServiceResult<T>>) -> T {
-        match self.need(work).await {
-            Ok(got) => got,
-            Err(e) => {
-                tracing::debug!(kind = e.kind(), "part of a Spotify page is missing");
-                self.gaps.store(true, Ordering::Relaxed);
-                T::default()
-            }
-        }
-    }
-
-    fn complete(&self) -> bool {
-        !self.gaps.load(Ordering::Relaxed)
-    }
-
-    async fn tracks(&self, from: &dyn Catalog, uris: &[String]) -> Vec<TrackRecord> {
-        if uris.is_empty() {
-            return Vec::new();
-        }
-        in_order(uris, self.want(from.tracks(uris)).await, |t| &t.uri)
-    }
-
-    async fn albums(&self, from: &dyn Catalog, uris: &[String]) -> Vec<AlbumRecord> {
-        if uris.is_empty() {
-            return Vec::new();
-        }
-        in_order(uris, self.want(from.albums(uris)).await, |a| &a.uri)
-    }
-
-    async fn artists(&self, from: &dyn Catalog, uris: &[String]) -> Vec<ArtistRecord> {
-        if uris.is_empty() {
-            return Vec::new();
-        }
-        in_order(uris, self.want(from.artists(uris)).await, |a| &a.uri)
-    }
+/// A page that is being read.
+struct Reading<'a> {
+    pages: &'a Pages,
+    from: &'a dyn Catalog,
+    clock: Clock,
 }
 
 /// The first `n`, for a request.
@@ -688,80 +778,15 @@ fn gone() -> ServiceError {
     ServiceError::not_found("Spotify does not have that any more")
 }
 
-async fn liked_page(from: &dyn Catalog, clock: &Clock) -> ServiceResult<MusicPage> {
-    let mut more = false;
-    let mut uris = match clock.need(from.saved()).await {
-        Ok(saved) => songs(&saved.uris),
-        Err(_) => Vec::new(),
-    };
-    if uris.is_empty() {
-        let context = clock.need(from.context(MusicPage::LIKED)).await?;
-        uris = songs(&context.tracks);
-        more = context.more;
-    }
-    let tracks = clock.tracks(from, &first(&uris, MAX_TRACKS)).await;
-    Ok(MusicPage {
-        uri: MusicPage::LIKED.into(),
-        title: "Liked Songs".into(),
-        subtitle: (!more).then(|| song_count(uris.len())),
-        image_url: Some(LIKED_COVER.into()),
-        play_uri: (!uris.is_empty()).then(|| MusicPage::LIKED.into()),
-        sections: song_section(items(&tracks), uris.len())
-            .into_iter()
-            .collect(),
-        ..MusicPage::default()
-    })
-}
-
-async fn list_page(from: &dyn Catalog, clock: &Clock, uri: &str) -> ServiceResult<MusicPage> {
-    let list = clock.need(from.list(uri)).await?;
-    let uris = songs(&list.tracks);
-    let songs = items(&clock.tracks(from, &first(&uris, MAX_TRACKS)).await);
-    Ok(MusicPage {
-        uri: uri.into(),
-        subtitle: list_subtitle(&list),
-        image_url: list
-            .image
-            .or_else(|| songs.iter().find_map(|s| s.image_url.clone())),
-        title: known(&list.name).unwrap_or_else(|| "Playlist".into()),
-        play_uri: Some(uri.into()),
-        sections: song_section(songs, uris.len()).into_iter().collect(),
-        ..MusicPage::default()
-    })
-}
-
-async fn album_page(from: &dyn Catalog, clock: &Clock, uri: &str) -> ServiceResult<MusicPage> {
+async fn artist_page(reading: &Reading<'_>, uri: &str) -> ServiceResult<MusicPage> {
+    let Reading { from, clock, .. } = reading;
+    let from = *from;
     let asked = [uri.to_string()];
-    let album = clock.need(from.albums(&asked)).await?;
-    let album = album.into_iter().next().ok_or_else(gone)?;
-    let uris = songs(&album.tracks);
-    let mut songs = items(&clock.tracks(from, &first(&uris, MAX_TRACKS)).await);
-    for song in &mut songs {
-        if song.image_url.is_none() {
-            song.image_url.clone_from(&album.image);
-        }
-    }
-    let parts: Vec<String> = names(&album.artists)
-        .into_iter()
-        .chain(year(&album))
-        .collect();
-    let artist_uri = first_artist(&album.artists);
-    Ok(MusicPage {
-        uri: uri.into(),
-        title: album.title,
-        subtitle: (!parts.is_empty()).then(|| parts.join(" • ")),
-        image_url: album.image,
-        play_uri: Some(uri.into()),
-        radio: true,
-        artist_uri,
-        sections: song_section(songs, uris.len()).into_iter().collect(),
-        ..MusicPage::default()
-    })
-}
-
-async fn artist_page(from: &dyn Catalog, clock: &Clock, uri: &str) -> ServiceResult<MusicPage> {
-    let asked = [uri.to_string()];
-    let artist = clock.need(from.artists(&asked)).await?;
+    let (artist, followed) = tokio::join!(
+        clock.need(from.artists(&asked)),
+        clock.ask(Duration::from_millis(1500), from.followed()),
+    );
+    let artist = artist?;
     let artist = artist.into_iter().next().ok_or_else(gone)?;
     let popular = async {
         let mut uris = songs(&artist.top_tracks);
@@ -791,6 +816,7 @@ async fn artist_page(from: &dyn Catalog, clock: &Clock, uri: &str) -> ServiceRes
         image_url: artist.image,
         play_uri: Some(uri.into()),
         radio: true,
+        saved: followed.map(|all| all.iter().any(|u| u == uri)),
         sections: [
             section("Popular", items(&popular)),
             section("Albums", album_shelf(albums)),
@@ -812,7 +838,7 @@ pub async fn search(
     kinds: &[MusicKind],
     limit: usize,
 ) -> ServiceResult<Vec<MusicItem>> {
-    let clock = Clock::start();
+    let clock = Clock::of(PAGE_TIME);
     let limit = limit.clamp(1, MAX_TRACKS);
     let wants = |kind| kinds.is_empty() || kinds.contains(&kind);
     let derived = if kinds.is_empty() {
@@ -826,7 +852,7 @@ pub async fn search(
         return Ok(Vec::new());
     }
     let tracks = clock.need(from.tracks(&uris)).await?;
-    let tracks = in_order(&uris, tracks, |t| &t.uri);
+    let tracks = in_order(&uris, tracks.all, |t| &t.uri);
     let (mut artists, albums) = derive(query, &tracks);
     let mut out = Vec::new();
     if wants(MusicKind::Track) {
@@ -852,7 +878,7 @@ pub async fn search(
 pub async fn radio(from: &dyn Catalog, uri: &str) -> ServiceResult<String> {
     let (kind, uri) =
         plain_uri(uri).ok_or_else(|| ServiceError::invalid("There is no radio for this"))?;
-    let clock = Clock::start();
+    let clock = Clock::of(PAGE_TIME);
     if let Some(found) = radio_of(from, &clock, &uri).await? {
         return Ok(found);
     }
@@ -882,240 +908,6 @@ async fn radio_of(from: &dyn Catalog, clock: &Clock, seed: &str) -> ServiceResul
     let station = seed.replacen("spotify:", "spotify:station:", 1);
     let context = clock.want(from.context(&station)).await;
     Ok((!songs(&context.tracks).is_empty()).then_some(station))
-}
-
-/// The values used last, each for a limited time.
-pub(crate) struct Kept<V> {
-    most: usize,
-    age: Duration,
-    /// The one used last is at the back.
-    items: VecDeque<(String, Instant, V)>,
-}
-
-impl<V> Kept<V> {
-    pub(crate) fn new(most: usize, age: Duration) -> Self {
-        Self {
-            most,
-            age,
-            items: VecDeque::new(),
-        }
-    }
-
-    pub(crate) fn get(&mut self, key: &str) -> Option<&V> {
-        let age = self.age;
-        self.items.retain(|(_, at, _)| at.elapsed() < age);
-        let at = self.items.iter().position(|(k, ..)| k == key)?;
-        let found = self.items.remove(at)?;
-        self.items.push_back(found);
-        self.items.back().map(|(.., v)| v)
-    }
-
-    pub(crate) fn put(&mut self, key: &str, value: V) {
-        self.items.retain(|(k, ..)| k != key);
-        if self.items.len() >= self.most {
-            self.items.pop_front();
-        }
-        self.items
-            .push_back((key.to_string(), Instant::now(), value));
-    }
-}
-
-struct Memory {
-    /// Whose pages these are.
-    account: Option<String>,
-    pages: Kept<MusicPage>,
-    /// Lists started from the car, the last one first.
-    started: VecDeque<MusicItem>,
-    /// Albums that songs were heard from, the last one first.
-    heard: VecDeque<MusicItem>,
-}
-
-impl Memory {
-    /// Another account must not see what the last one had.
-    fn of(&mut self, account: &str) {
-        if self.account.as_deref() != Some(account) {
-            if self.account.is_some() {
-                *self = Self::default();
-            }
-            self.account = Some(account.to_string());
-        }
-    }
-
-    /// The start page also shows what was played since it was made.
-    fn finish(&self, mut page: MusicPage) -> MusicPage {
-        if page.uri == MusicPage::HOME {
-            let quick = page.sections.iter().take(1).flat_map(|s| &s.items);
-            let mut seen: HashSet<_> = quick.map(|i| i.uri.clone()).collect();
-            let here = self.started.iter().chain(&self.heard);
-            let mut recent: Vec<_> = here
-                .filter(|i| seen.insert(i.uri.clone()))
-                .take(MAX_RECENT)
-                .cloned()
-                .collect();
-            match page.sections.iter_mut().find(|s| s.title == RECENT) {
-                Some(shelf) => {
-                    let older = std::mem::take(&mut shelf.items).into_iter();
-                    recent.extend(older.filter(|i| seen.insert(i.uri.clone())));
-                    shelf.items = recent;
-                }
-                None => page.sections.extend(section(RECENT, recent)),
-            }
-        }
-        page
-    }
-}
-
-fn to_front(list: &mut VecDeque<MusicItem>, item: MusicItem) {
-    list.retain(|i| i.uri != item.uri);
-    list.push_front(item);
-    list.truncate(MAX_RECENT);
-}
-
-/// The pages seen last and the music heard last, in memory only.
-#[derive(Default)]
-pub struct Pages(Mutex<Memory>);
-
-impl Default for Memory {
-    fn default() -> Self {
-        Self {
-            account: None,
-            pages: Kept::new(KEPT_PAGES, KEPT_FOR),
-            started: VecDeque::new(),
-            heard: VecDeque::new(),
-        }
-    }
-}
-
-impl std::fmt::Debug for Pages {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // What somebody listens to stays out of the log.
-        f.debug_struct("Pages").finish_non_exhaustive()
-    }
-}
-
-impl Pages {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Memory> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// A page from the player's own connection.
-    pub async fn browse(&self, from: &dyn Catalog, uri: &str) -> ServiceResult<MusicPage> {
-        if !has_page(uri) {
-            return Err(ServiceError::invalid("There is no page for this"));
-        }
-        let account = from.account();
-        if let Some(page) = self.kept(&account, uri) {
-            return Ok(page);
-        }
-        let clock = Clock::start();
-        let page = match parse_spotify_uri(uri) {
-            None if uri == MusicPage::LIKED => liked_page(from, &clock).await?,
-            None if uri == MusicPage::LIBRARY => library_page(from, &clock).await,
-            None => start_page(from, &clock).await,
-            Some((MusicKind::Artist, _)) => artist_page(from, &clock, uri).await?,
-            Some((MusicKind::Album, _)) => album_page(from, &clock, uri).await?,
-            Some(_) => list_page(from, &clock, uri).await?,
-        };
-        Ok(self.keep(&account, page, clock.complete()))
-    }
-
-    /// A page that was seen a short time ago.
-    pub fn kept(&self, account: &str, uri: &str) -> Option<MusicPage> {
-        let mut memory = self.lock();
-        memory.of(account);
-        let page = memory.pages.get(uri).cloned()?;
-        Some(memory.finish(page))
-    }
-
-    /// Finishes a page and keeps it for the way back when nothing is missing.
-    pub fn keep(&self, account: &str, page: MusicPage, complete: bool) -> MusicPage {
-        let mut memory = self.lock();
-        if memory.account.as_deref() != Some(account) {
-            // Somebody else signed in while the page was on its way.
-            return page;
-        }
-        if complete {
-            memory.pages.put(&page.uri, page.clone());
-        }
-        memory.finish(page)
-    }
-
-    /// Another account signed in to the Web API.
-    pub fn forget(&self) {
-        *self.lock() = Memory::default();
-    }
-
-    /// The songs of a page that is still kept.
-    pub fn songs(&self, uri: &str) -> Vec<String> {
-        let mut memory = self.lock();
-        let page = memory.pages.get(uri);
-        page.into_iter()
-            .flat_map(|p| p.sections.iter().flat_map(|s| &s.items))
-            .filter(|i| i.kind == MusicKind::Track)
-            .map(|i| i.uri.clone())
-            .collect()
-    }
-
-    /// The name of a page and its songs, while it is kept.
-    pub fn list(&self, uri: &str) -> Option<(String, Vec<String>)> {
-        let title = self.lock().pages.get(uri)?.title.clone();
-        Some((title, self.songs(uri)))
-    }
-
-    /// The library changed: what shows it is read again.
-    pub fn library_changed(&self) {
-        let mut memory = self.lock();
-        let stale = [MusicPage::LIKED, MusicPage::LIBRARY];
-        let pages = &mut memory.pages.items;
-        pages.retain(|(uri, ..)| !stale.contains(&uri.as_str()));
-    }
-
-    /// A list was started from the car. Known when it was on a page before.
-    pub fn started(&self, uri: &str) {
-        let Some((kind, _)) = parse_spotify_uri(uri).filter(|_| is_list(uri)) else {
-            return;
-        };
-        let mut memory = self.lock();
-        let pages: Vec<&MusicPage> = memory.pages.items.iter().map(|(.., p)| p).collect();
-        let own = pages.iter().find(|p| p.uri == uri).map(|p| MusicItem {
-            kind,
-            uri: uri.into(),
-            title: p.title.clone(),
-            subtitle: p.subtitle.clone(),
-            image_url: p.image_url.clone(),
-            artist_uri: p.artist_uri.clone(),
-            ..MusicItem::default()
-        });
-        let mut items = pages
-            .iter()
-            .flat_map(|p| &p.sections)
-            .flat_map(|s| &s.items);
-        let found = own.or_else(|| items.find(|i| i.uri == uri).cloned());
-        if let Some(item) = found {
-            to_front(&mut memory.started, item);
-        }
-    }
-
-    /// A song plays, no matter who started it.
-    pub fn heard(&self, now: &NowPlaying) {
-        let (true, Some(uri), Some(title)) = (now.playing, &now.album_uri, &now.album) else {
-            return;
-        };
-        let mut memory = self.lock();
-        if memory.heard.front().is_some_and(|i| i.uri == *uri) {
-            return;
-        }
-        let item = MusicItem {
-            kind: MusicKind::Album,
-            uri: uri.clone(),
-            title: title.clone(),
-            subtitle: now.artist.clone(),
-            image_url: now.image_url.clone(),
-            artist_uri: now.artist_uri.clone(),
-            ..MusicItem::default()
-        };
-        to_front(&mut memory.heard, item);
-    }
 }
 
 // ---- The Web API's JSON ----
@@ -1179,11 +971,12 @@ pub fn web_liked(v: &Value) -> MusicPage {
     let total = total.map_or(songs.len(), |n| n as usize);
     MusicPage {
         uri: MusicPage::LIKED.into(),
-        title: "Liked Songs".into(),
+        title: LIKED_TITLE.into(),
         subtitle: Some(song_count(total)),
         image_url: Some(LIKED_COVER.into()),
         play_uri: (!songs.is_empty()).then(|| MusicPage::LIKED.into()),
-        sections: song_section(songs, total).into_iter().collect(),
+        total: Some(total as u32),
+        sections: section("", songs).into_iter().collect(),
         ..MusicPage::default()
     }
 }
@@ -1207,7 +1000,8 @@ pub fn web_list(v: &Value, uri: &str) -> Option<MusicPage> {
     };
     let parts: Vec<String> = by.into_iter().chain(release_year(v)).collect();
     let total = v.get(holder).and_then(|t| t.get("total"));
-    let total = total.and_then(Value::as_u64).unwrap_or(0) as usize;
+    let total = total.and_then(Value::as_u64);
+    let total = total.unwrap_or(0).max(songs.len() as u64);
     let mut artists = json_items(v, &["artists"]);
     Some(MusicPage {
         uri: uri.into(),
@@ -1216,9 +1010,24 @@ pub fn web_list(v: &Value, uri: &str) -> Option<MusicPage> {
         image_url: image,
         play_uri: Some(uri.into()),
         artist_uri: artists.next().and_then(|a| text_at(a, &["uri"])),
-        sections: song_section(songs, total).into_iter().collect(),
+        total: Some(total as u32),
+        sections: section("", songs).into_iter().collect(),
         ..MusicPage::default()
     })
+}
+
+/// A later part of `GET /me/tracks` or `GET /playlists/{id}/tracks` under what the first
+/// part said of the list.
+pub fn web_part(v: &Value, from: u32, uri: &str) -> MusicPage {
+    let total = v.get("total").and_then(Value::as_u64);
+    let songs = web_songs(v, &["items"], None);
+    MusicPage {
+        uri: uri.into(),
+        from,
+        total: total.map(|n| n as u32),
+        sections: section("", songs).into_iter().collect(),
+        ..MusicPage::default()
+    }
 }
 
 /// `GET /artists/{id}` with its albums and, where Spotify still gives them,
@@ -1259,7 +1068,8 @@ pub fn web_artist(v: &Value, uri: &str, albums: &Value, top: &Value) -> Option<M
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     /// A URI of a kind with a readable end.
     pub(crate) fn uri(kind: &str, name: &str) -> String {
@@ -1308,6 +1118,19 @@ pub(crate) mod fake {
         pub(crate) cut: bool,
         /// Seconds until the library is there.
         pub(crate) slow: AtomicU64,
+        /// Half of the records do not come.
+        pub(crate) half: AtomicBool,
+        /// Spotify does not want this player to do or see that: `save`, `list`, `new`, `words`,
+        /// `podcasts`.
+        pub(crate) refused: Mutex<Vec<&'static str>>,
+        /// The playlist of the owner that has these lines, with their marks.
+        pub(crate) entries: Mutex<Vec<ListEntry>>,
+        /// Podcasts name their oldest episode first.
+        pub(crate) oldest_first: bool,
+        /// An album has two discs with three songs each.
+        pub(crate) discs: bool,
+        /// The answer with the words of a song.
+        pub(crate) words: Option<Value>,
     }
 
     impl FakeCatalog {
@@ -1316,6 +1139,31 @@ pub(crate) mod fake {
                 return Err(ServiceError::unavailable("Spotify did not answer"));
             }
             Ok(())
+        }
+
+        fn allow(&self, what: &str) -> ServiceResult<()> {
+            if self.refused.lock().unwrap().contains(&what) {
+                return Err(ServiceError::not_supported("Spotify does not allow that"));
+            }
+            self.up()
+        }
+
+        fn place(&self, song: &str) -> (u32, u32) {
+            let at = self.songs.iter().position(|s| s == song).unwrap_or(0) as u32;
+            if self.discs {
+                (1 + at / 3, 1 + at % 3)
+            } else {
+                (1, 1 + at)
+            }
+        }
+
+        /// All of them, or the first half with a request that failed.
+        fn part<T>(&self, mut all: Vec<T>, asked: usize) -> Found<T> {
+            let whole = !self.half.load(Ordering::SeqCst);
+            if !whole {
+                all.truncate(asked.div_ceil(2));
+            }
+            Found { all, whole }
         }
 
         fn records(&self, uris: &[String]) -> Vec<TrackRecord> {
@@ -1340,6 +1188,9 @@ pub(crate) mod fake {
                     duration_ms: Some(1000),
                     alternatives: release(u).0,
                     isrc: Some(release(u).1.to_string()).filter(|isrc| !isrc.is_empty()),
+                    disc: self.place(u).0,
+                    number: self.place(u).1,
+                    ..TrackRecord::default()
                 })
                 .collect()
         }
@@ -1351,17 +1202,31 @@ pub(crate) mod fake {
             self.who.lock().unwrap().clone()
         }
 
-        async fn lists(&self) -> ServiceResult<Vec<ListRecord>> {
+        async fn lists(&self) -> ServiceResult<Found<ListRecord>> {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            Ok(self.lists.clone())
+            self.up()?;
+            Ok(self.lists.clone().into())
         }
 
         async fn list(&self, uri: &str) -> ServiceResult<ListRecord> {
+            self.up()?;
+            let known = self.lists.iter().find(|l| l.uri == uri);
+            let own = known.is_some_and(|l| l.own);
+            let plain = |uri: &String| ListEntry {
+                uri: uri.clone(),
+                ..ListEntry::default()
+            };
+            let entries = if own {
+                self.entries.lock().unwrap().clone()
+            } else {
+                self.songs.iter().map(plain).collect()
+            };
             Ok(ListRecord {
                 uri: uri.into(),
-                name: "Road".into(),
-                length: Some(self.songs.len() as u32),
-                tracks: self.songs.clone(),
+                name: known.map_or("Road".into(), |l| l.name.clone()),
+                length: Some(entries.len() as u32),
+                own,
+                entries,
                 ..ListRecord::default()
             })
         }
@@ -1380,13 +1245,13 @@ pub(crate) mod fake {
             Ok(serde_json::json!({"total": 1, "mediaItems": [{"uri": uri("playlist", "mix")}]}))
         }
 
-        async fn tracks(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>> {
+        async fn tracks(&self, uris: &[String]) -> ServiceResult<Found<TrackRecord>> {
             if self.stuck {
                 std::future::pending::<()>().await;
             }
             self.up()?;
             self.asked.lock().unwrap().extend_from_slice(uris);
-            Ok(self.records(uris))
+            Ok(self.part(self.records(uris), uris.len()))
         }
 
         async fn recordings(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>> {
@@ -1396,8 +1261,9 @@ pub(crate) mod fake {
             Ok(self.records(uris))
         }
 
-        async fn albums(&self, uris: &[String]) -> ServiceResult<Vec<AlbumRecord>> {
-            Ok(uris
+        async fn albums(&self, uris: &[String]) -> ServiceResult<Found<AlbumRecord>> {
+            self.up()?;
+            let all = uris
                 .iter()
                 .enumerate()
                 .map(|(i, u)| AlbumRecord {
@@ -1408,7 +1274,79 @@ pub(crate) mod fake {
                     image: None,
                     tracks: self.songs.clone(),
                 })
-                .collect())
+                .collect();
+            Ok(self.part(all, uris.len()))
+        }
+
+        async fn shows(&self, uris: &[String]) -> ServiceResult<Found<ShowRecord>> {
+            self.up()?;
+            let mut episodes: Vec<_> = (0..5).map(|n| uri("episode", &n.to_string())).collect();
+            if !self.oldest_first {
+                episodes.reverse();
+            }
+            let all = uris.iter().map(|u| ShowRecord {
+                uri: u.clone(),
+                name: "Made Up Talk".into(),
+                publisher: "Somebody".into(),
+                image: Some("https://i.scdn.co/image/s".into()),
+                episodes: episodes.clone(),
+            });
+            Ok(all.collect::<Vec<_>>().into())
+        }
+
+        async fn episodes(&self, uris: &[String]) -> ServiceResult<Found<EpisodeRecord>> {
+            self.up()?;
+            let all = uris.iter().map(|u| {
+                let number = u[u.len() - 1..].parse().unwrap_or(0);
+                EpisodeRecord {
+                    uri: u.clone(),
+                    title: format!("Talk {number}"),
+                    show: Some(ShowRecord {
+                        uri: uri("show", "talk"),
+                        name: "Made Up Talk".into(),
+                        ..ShowRecord::default()
+                    }),
+                    released: (2026, 1, 1 + number),
+                    duration_ms: Some(1_800_000),
+                    ..EpisodeRecord::default()
+                }
+            });
+            Ok(all.collect::<Vec<_>>().into())
+        }
+
+        async fn podcasts(&self) -> ServiceResult<Vec<String>> {
+            self.allow("podcasts")?;
+            Ok(vec![uri("show", "talk")])
+        }
+
+        async fn change_list(&self, uri: &str, change: &ListChange) -> ServiceResult<()> {
+            self.allow("list")?;
+            let mut entries = self.entries.lock().unwrap();
+            match change {
+                ListChange::Add(songs) => {
+                    let next = entries.len();
+                    entries.extend(songs.iter().enumerate().map(|(n, song)| ListEntry {
+                        uri: song.clone(),
+                        uid: Some(format!("m{}", next + n)),
+                        added: 1000 + (next + n) as i64,
+                    }));
+                }
+                ListChange::Remove { uid, .. } => entries.retain(|e| e.uid != *uid),
+            }
+            self.changes.lock().unwrap().push(format!("{uri} list"));
+            Ok(())
+        }
+
+        async fn create_list(&self, _name: &str) -> ServiceResult<String> {
+            self.allow("new")?;
+            self.changes.lock().unwrap().push("new".into());
+            Ok(uri("playlist", "new"))
+        }
+
+        async fn lyrics(&self, _uri: &str) -> ServiceResult<Value> {
+            self.allow("words")?;
+            let none = || ServiceError::not_found("There are no words for this song");
+            self.words.clone().ok_or_else(none)
         }
 
         async fn saved(&self) -> ServiceResult<SavedItems> {
@@ -1431,10 +1369,12 @@ pub(crate) mod fake {
         }
 
         async fn followed(&self) -> ServiceResult<Vec<String>> {
+            self.up()?;
             Ok(vec![uri("artist", "Tom")])
         }
 
         async fn played(&self) -> ServiceResult<Vec<String>> {
+            self.up()?;
             Ok(self.played.clone())
         }
 
@@ -1442,6 +1382,7 @@ pub(crate) mod fake {
             if self.closed {
                 return Err(ServiceError::unavailable("Spotify asks to wait a moment"));
             }
+            self.allow("save")?;
             self.changes.lock().unwrap().push(format!("{uri} {on}"));
             Ok(())
         }
@@ -1451,8 +1392,9 @@ pub(crate) mod fake {
             Ok(())
         }
 
-        async fn artists(&self, uris: &[String]) -> ServiceResult<Vec<ArtistRecord>> {
-            Ok(uris
+        async fn artists(&self, uris: &[String]) -> ServiceResult<Found<ArtistRecord>> {
+            self.up()?;
+            let all = uris
                 .iter()
                 .map(|u| ArtistRecord {
                     uri: u.clone(),
@@ -1463,7 +1405,8 @@ pub(crate) mod fake {
                     related: vec![uri("artist", "r1")],
                     ..ArtistRecord::default()
                 })
-                .collect())
+                .collect();
+            Ok(self.part(all, uris.len()))
         }
     }
 }
@@ -1472,7 +1415,10 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{FakeCatalog, uri};
     use super::*;
+    use carlink_core::apps::NowPlaying;
+    use carlink_core::music::{MusicSort, PageRequest};
     use serde_json::json;
+    use std::sync::atomic::Ordering;
 
     fn songs_of(n: usize) -> Vec<String> {
         (0..n).map(|i| uri("track", &format!("{i:02}"))).collect()
@@ -1604,31 +1550,138 @@ mod tests {
         crate::spotify::parse_now_playing(&v, 0).unwrap()
     }
 
-    #[tokio::test]
-    async fn lists_are_ordered_bounded_and_without_doubles() {
-        let mut songs = songs_of(MAX_TRACKS + 20);
-        songs.insert(1, songs[0].clone());
-        songs.insert(1, uri("episode", "e"));
+    #[tokio::test(start_paused = true)]
+    async fn everything_that_was_played_is_in_the_recents() {
+        for count in [5usize, 7, 12] {
+            let mut played: Vec<_> = (0..count)
+                .map(|i| uri("album", &format!("{i:02}")))
+                .collect();
+            played.insert(1, MusicPage::LIKED.into());
+            let from = FakeCatalog {
+                played: played.clone(),
+                ..FakeCatalog::default()
+            };
+            let pages = Pages::default();
+            let uris = |page: &MusicPage| -> Vec<String> {
+                let items = page.sections.iter().flat_map(|s| &s.items);
+                items.map(|i| i.uri.clone()).collect()
+            };
+            let page = pages.browse(&from, MusicPage::RECENTS).await.unwrap();
+            assert_eq!(page.sections[0].title, "");
+            assert_eq!(uris(&page), played, "{count}");
+
+            // What plays now is on top at once, and once only.
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let mut now = parse_now(&uri("album", "wild"));
+            now.context_uri = Some(uri("album", "04"));
+            pages.heard(&now);
+            now.context_uri = None;
+            pages.heard(&now);
+            let page = pages.browse(&from, MusicPage::RECENTS).await.unwrap();
+            let shown = uris(&page);
+            assert_eq!(shown[..2], [uri("album", "wild"), uri("album", "04")]);
+            assert_eq!(shown.len(), played.len() + 1);
+            // Similar songs after a list are nobody's choice.
+            now.origin = Some(carlink_core::music::MusicOrigin::Similar);
+            now.album_uri = Some(uri("album", "zz"));
+            pages.heard(&now);
+            let page = pages.browse(&from, MusicPage::RECENTS).await.unwrap();
+            assert_eq!(uris(&page), shown);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_page_is_shown_and_asked_for_anew() {
         let from = FakeCatalog {
-            songs,
+            songs: songs_of(2),
             ..FakeCatalog::default()
         };
         let pages = Pages::default();
-        for asked in [MusicPage::LIKED.to_string(), uri("playlist", "p")] {
-            let page = pages.browse(&from, &asked).await.unwrap();
-            assert_eq!(page.play_uri.as_deref(), Some(asked.as_str()));
-            assert_eq!(titles(&page), [format!("The first {MAX_TRACKS} songs")]);
-            let names = names_in(&page, 0);
-            assert_eq!(names.len(), MAX_TRACKS);
-            assert_eq!(names[..2], ["Song 00", "Song 01"]);
-            assert_eq!(page.sections[0].items[0].subtitle.as_deref(), Some("Tom"));
-            assert!(page.image_url.is_some());
+        let home = PageRequest::of(MusicPage::HOME);
+        assert!(!pages.page(&from, &home).await.unwrap().stale);
+        assert!(!pages.page(&from, &home).await.unwrap().stale);
+        tokio::time::advance(Duration::from_secs(40)).await;
+        assert!(pages.page(&from, &home).await.unwrap().stale);
+        assert_eq!(from.calls.load(Ordering::Relaxed), 1);
+        let fresh = PageRequest {
+            fresh: true,
+            ..home.clone()
+        };
+        assert!(!pages.page(&from, &fresh).await.unwrap().stale);
+        assert_eq!(from.calls.load(Ordering::Relaxed), 2);
+        assert!(!pages.page(&from, &home).await.unwrap().stale);
+        // A change here asks anew by itself.
+        pages.library_changed();
+        assert!(pages.kept("", MusicPage::LIBRARY).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_library_can_be_searched_and_put_in_order() {
+        use MusicSort::{Added, Own, Title};
+        let mut lists = vec![
+            list("Zebra", false, ""),
+            list("The Road", false, ""),
+            list("Alpha", false, ""),
+        ];
+        for (n, list) in lists.iter_mut().enumerate() {
+            list.added = [10, 30, 20][n];
         }
-        assert_eq!(pages.songs(MusicPage::LIKED).len(), MAX_TRACKS);
-        let page = pages.browse(&from, &uri("album", "aa")).await.unwrap();
-        assert_eq!(page.subtitle.as_deref(), Some("Tom • 1990"));
-        assert_eq!(page.artist_uri, Some(uri("artist", "Tom")));
-        assert!(pages.browse(&from, "spotify:track:x").await.is_err());
+        let from = FakeCatalog {
+            lists,
+            songs: songs_of(2),
+            ..FakeCatalog::default()
+        };
+        let pages = Pages::default();
+        let ask = |sort, find: &str| PageRequest {
+            sort,
+            find: find.into(),
+            ..PageRequest::of(MusicPage::LIBRARY)
+        };
+        let page = pages.page(&from, &ask(Own, "")).await.unwrap();
+        assert_eq!(
+            titles(&page),
+            ["Playlists", "Artists", "Albums", "Podcasts"]
+        );
+        assert_eq!(names_in(&page, 3), ["Made Up Talk"]);
+        assert!(page.sorts.contains(&Added));
+        let page = pages.page(&from, &ask(Title, "")).await.unwrap();
+        let sorted = ["Liked Songs", "Alpha", "The Road", "Zebra"];
+        assert_eq!(names_in(&page, 0), sorted);
+        let page = pages.page(&from, &ask(Added, "")).await.unwrap();
+        let sorted = ["Liked Songs", "The Road", "Alpha", "Zebra"];
+        assert_eq!(names_in(&page, 0), sorted);
+        let page = pages.page(&from, &ask(Own, "made talk")).await.unwrap();
+        assert_eq!((titles(&page), page.total), (vec!["Podcasts"], Some(1)));
+        // Spotify may keep the podcasts to itself: the rest is there all the same.
+        from.refused.lock().unwrap().push("podcasts");
+        let page = Pages::default().browse(&from, MusicPage::LIBRARY).await;
+        let page = page.unwrap();
+        assert!(!page.incomplete);
+        assert_eq!(titles(&page), ["Playlists", "Artists", "Albums"]);
+    }
+
+    #[tokio::test]
+    async fn a_huge_library_still_fits_into_one_message() {
+        let lists = (0..1900).map(|n| ListRecord {
+            image: Some(format!("https://i.scdn.co/image/{}", "a".repeat(40))),
+            ..list(&format!("A list with a rather long name {n}"), false, "")
+        });
+        let from = FakeCatalog {
+            lists: lists.collect(),
+            ..FakeCatalog::default()
+        };
+        let pages = Pages::default();
+        let page = pages.browse(&from, MusicPage::LIBRARY).await.unwrap();
+        let line = serde_json::to_vec(&page).unwrap();
+        assert!(line.len() < carlink_core::ipc::MAX_LINE_BYTES * 9 / 10);
+        assert!(page.sections[0].items.len() > 500);
+        assert!(page.subtitle.is_some(), "it says that something is missing");
+        let last = PageRequest {
+            find: "name 1899".into(),
+            ..PageRequest::of(MusicPage::LIBRARY)
+        };
+        let page = pages.page(&from, &last).await.unwrap();
+        assert_eq!(page.sections[0].items.len(), 1);
     }
 
     #[tokio::test]
@@ -1717,20 +1770,6 @@ mod tests {
         for none in [seed.as_str(), &uri("album", "a"), "spotify:home"] {
             assert!(radio(&from, none).await.is_err());
         }
-    }
-
-    #[test]
-    fn only_the_last_used_are_kept() {
-        let mut kept = Kept::new(2, Duration::from_secs(60));
-        kept.put("a", 1);
-        kept.put("b", 2);
-        assert_eq!(kept.get("a"), Some(&1));
-        kept.put("c", 3);
-        assert_eq!(kept.get("b"), None);
-        assert_eq!(kept.get("a"), Some(&1));
-        let mut old = Kept::new(2, Duration::ZERO);
-        old.put("a", 1);
-        assert_eq!(old.get("a"), None);
     }
 
     #[test]
