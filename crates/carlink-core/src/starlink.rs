@@ -64,6 +64,10 @@ pub enum DishAlert {
     NotUpright,
     /// It is not where its plan allows it.
     WrongPlace,
+    /// It is not where it is expected.
+    UnexpectedPlace,
+    /// It does not know where it is, and has no service for that.
+    PlaceUnknown,
     /// Its cable is slow.
     SlowCable,
     /// Nothing answers at the other end of its cable.
@@ -76,7 +80,7 @@ pub enum DishAlert {
     PowerSupplyHot,
     /// It works less to save power.
     SavingPower,
-    /// Its signal is weaker than it should be at this place.
+    /// Its signal is weaker than was predicted.
     WeakSignal,
     /// It started its map of the sky anew.
     MapReset,
@@ -84,12 +88,14 @@ pub enum DishAlert {
     WaterInDish,
     /// There is water in the router.
     WaterInRouter,
-    /// The plan or its owner limits the speed.
+    /// The speed is limited, by the plan or by the owner.
     SpeedLimited,
     /// It moves too fast for its plan.
     TooFast,
     /// The account does not let it work: no plan, or its data is used up.
     AccountStopped,
+    /// The service is off for another reason.
+    ServiceOff,
     /// A message of a newer version.
     #[serde(other)]
     Other,

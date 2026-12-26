@@ -1726,7 +1726,9 @@ impl ShellApp {
             self.state.starlink = status;
             self.state.starlink_history = history;
             self.state.starlink_map = map;
-            self.starlink_view.details = name.ends_with("-details");
+            let more = name.ends_with("-more");
+            self.starlink_view.details = more || name.ends_with("-details");
+            self.starlink_view.more_lines = more;
             return true;
         }
         let settings = match name {

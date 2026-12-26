@@ -230,7 +230,7 @@ pub(crate) fn special(name: &str) -> Option<(StarlinkStatus, StarlinkHistory, St
         "starlink-off" => without(DishContact::Unreachable),
         "starlink-new" => without(DishContact::Unreadable),
         "starlink-asking" | "starlink-asking-details" => without(DishContact::Asking),
-        "starlink-details" => well(),
+        "starlink-details" | "starlink-more" => well(),
         // One on a mobile plan: the map turns with it, and it lies flat on a roof.
         "starlink-roof" | "starlink-roof-details" => {
             let (mut status, history, mut map) = well();
@@ -268,7 +268,7 @@ pub(crate) fn special(name: &str) -> Option<(StarlinkStatus, StarlinkHistory, St
             });
             (status, history_of(runs, Second::at), map)
         }
-        "starlink-trouble" | "starlink-trouble-details" => {
+        "starlink-trouble" | "starlink-trouble-details" | "starlink-trouble-more" => {
             let status = StarlinkStatus {
                 contact: DishContact::Reached,
                 state: DishState::Obstructed,
@@ -287,7 +287,7 @@ pub(crate) fn special(name: &str) -> Option<(StarlinkStatus, StarlinkHistory, St
                     elevation: Some(31.0),
                     tilt: Some(59.0),
                     wanted_azimuth: Some(12.0),
-                    wanted_elevation: Some(68.0),
+                    wanted_elevation: Some(72.0),
                     uncertainty: Some(4.0),
                     motors: Some(false),
                 },

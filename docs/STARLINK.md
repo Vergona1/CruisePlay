@@ -63,18 +63,22 @@ answers of one real dish and with the description of its messages that the dish 
 | Alert | Number | Alert | Number |
 |---|---|---|---|
 | motors stuck | 1 | too hot, turned off | 2 |
-| hot, works slower | 3 | not allowed at this place | 4 |
+| hot, works slower | 3 | not where it is expected | 4 |
 | not upright | 5 | slow cable | 6, 18, 22 |
 | update waits | 8 | melts snow | 9 |
 | power supply hot | 10 | saves power | 11 |
-| signal weaker than expected | 17 | sky map started anew | 19 |
+| signal weaker than predicted | 17 | sky map started anew | 19 |
 | water in the dish, in the router | 20, 21 | no contact in the cable | 23 |
 
-Three more warnings come from the reason why the service is off and from the limits: too fast for the plan, the
-account, and a limited speed. Alerts 14 and 16 are about parts inside the dish and are left out, and so is a number
-that nobody knows yet. **ASSUMED:** only one of the alerts and none of the outages, limits or updates was seen
-"on". Their numbers come from the description; the words on the page are our reading of their names. The progress
-of an update is read as a share from 0 to 1.
+More warnings come from the reason why the service is off (not allowed at this place, place not known, too fast for the
+plan, the account, or just "The service is off" for any other one) and from the limits (a limited speed). Alerts 14 and
+16 are about parts inside the dish and are left out, and so is 7, "roaming" in old versions. Any other alert that this
+version does not know is shown as "The dish has a warning", so "No warnings" is only said when there is none. "Wants a
+restart" counts only when no update is being loaded or written.
+
+**ASSUMED:** only one of the alerts and none of the outages, limits or updates was seen "on". Their numbers come from
+the description; the words on the page are our reading of their names. The progress of an update is read as a share
+from 0 to 1.
 
 ### History
 

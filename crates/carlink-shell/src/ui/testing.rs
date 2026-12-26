@@ -433,7 +433,10 @@ mod screens {
                 app.forgets.is_some(),
                 app.contact_shown.is_some(),
                 app.wifi,
-                (app.starlink_view.details, app.starlink_view.warnings_from),
+                {
+                    let view = &app.starlink_view;
+                    (view.details, view.warnings_from, view.more_lines)
+                },
             )
         }
     }

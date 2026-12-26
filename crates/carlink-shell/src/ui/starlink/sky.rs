@@ -61,6 +61,8 @@ pub(super) struct Sky {
     /// What was seen, and what of it is blocked.
     masks: Option<[TextureHandle; 2]>,
     young: bool,
+    /// The dish has not looked anywhere yet.
+    empty: bool,
     blocked: String,
     /// How often a picture was made.
     #[cfg(test)]
@@ -82,7 +84,7 @@ impl Sky {
         }
         self.map = map.clone();
         self.masks = None;
-        (self.young, self.blocked) = (false, String::new());
+        (self.young, self.empty, self.blocked) = (false, false, String::new());
         if !map.is_known() {
             return;
         }
@@ -90,6 +92,7 @@ impl Sky {
             masks(map).map(|image| ctx.load_texture("starlink sky", image, TextureOptions::LINEAR)),
         );
         self.young = is_young(map);
+        self.empty = map.cells.iter().all(|cell| *cell == 0);
         self.blocked = blocked_towards(map);
         #[cfg(test)]
         {
@@ -99,17 +102,22 @@ impl Sky {
 
     pub(super) fn verdict(&self, status: &StarlinkStatus) -> Verdict {
         let known = self.masks.is_some();
-        let share = status.obstructed_pct;
+        let share = share_told(status, status.obstructed_pct);
+        let now = status.obstructed == Some(true);
+        // Nobody has looked yet: that is no reason to praise it.
+        let unseen = self.empty || share.is_none() && (self.young || !known);
         let title = match share {
-            _ if status.obstructed == Some(true) => "Blocked now".to_owned(),
+            Some(share) if now && share >= 0.5 => format!("Blocked now, {}", percent(share)),
+            _ if now => "Blocked now".to_owned(),
             Some(share) if share >= 0.5 => format!("{} blocked", percent(share)),
-            _ if known && self.young => "Clear so far".to_owned(),
+            _ if unseen => "Sky view".to_owned(),
+            _ if self.young => "Clear so far".to_owned(),
             Some(share) if share > 0.05 => "Almost clear".to_owned(),
             Some(_) => "Clear view".to_owned(),
             None if status.obstructed.is_some() => "Clear now".to_owned(),
             None => "Sky view".to_owned(),
         };
-        let some = share.is_some_and(|share| share > 0.05) || status.obstructed == Some(true);
+        let some = share.is_some_and(|share| share > 0.05) || now;
         let place = if !known {
             "No map yet"
         } else if self.young {
@@ -225,6 +233,13 @@ impl SkyInk {
             blocked: p.warning,
         }
     }
+}
+
+/// A share of the view or of the time that is blocked. A 0 only counts when the dish has
+/// watched the sky for a while: before that it says 0 because it knows nothing.
+pub(super) fn share_told(status: &StarlinkStatus, share: Option<f32>) -> Option<f32> {
+    let watched = status.watched_s.is_some_and(|seconds| seconds > 0);
+    share.filter(|share| watched || *share > 0.0)
 }
 
 /// A share in percent, short.
@@ -435,6 +450,8 @@ mod tests {
         assert_eq!(said(&sky, &status), "Sky view. No map yet");
         status.obstructed = Some(false);
         status.obstructed_pct = Some(0.0);
+        assert_eq!(said(&sky, &status), "Sky view. No map yet");
+        status.watched_s = Some(600);
         assert_eq!(said(&sky, &status), "Clear view. No map yet");
 
         sky.follow(&ctx, &map(SkyFrame::North, |_, _| false));
@@ -447,8 +464,13 @@ mod tests {
         status.obstructed_pct = Some(4.23);
         assert_eq!(said(&sky, &status), "4.2% blocked. To the west");
         status.obstructed = Some(true);
-        assert_eq!(said(&sky, &status), "Blocked now. To the west");
+        assert_eq!(said(&sky, &status), "Blocked now, 4.2%. To the west");
         sky.follow(&ctx, &map(SkyFrame::Dish, west));
+        assert_eq!(
+            said(&sky, &status),
+            "Blocked now, 4.2%. The map turns with the dish"
+        );
+        status.obstructed_pct = Some(0.2);
         assert_eq!(
             said(&sky, &status),
             "Blocked now. The map turns with the dish"
@@ -464,6 +486,16 @@ mod tests {
             said(&sky, &status),
             "Clear so far. The map is still being made"
         );
+        let nothing_yet = "Sky view. The map is still being made";
+        status.obstructed_pct = None;
+        assert_eq!(said(&sky, &status), nothing_yet);
+        // Right after a start: a map in which nothing was seen, and a 0 without any worth.
+        status.obstructed_pct = Some(0.0);
+        young.cells.fill(0);
+        sky.follow(&ctx, &young);
+        assert_eq!(said(&sky, &status), nothing_yet);
+        status.watched_s = Some(0);
+        assert_eq!(said(&sky, &status), nothing_yet);
     }
 
     #[test]

@@ -12,14 +12,16 @@ use crate::ui::testing::{demo_sized, take_targets};
 
 const SIZES: [(u32, u32); 2] = [(1334, 882), (1920, 882)];
 /// Every state that the page has a look for.
-const STATES: [&str; 11] = [
+const STATES: [&str; 13] = [
     "starlink-details",
+    "starlink-more",
     "starlink-young",
     "starlink-young-details",
     "starlink-roof",
     "starlink-roof-details",
     "starlink-trouble",
     "starlink-trouble-details",
+    "starlink-trouble-more",
     "starlink-asking",
     "starlink-asking-details",
     "starlink-off",
@@ -106,6 +108,9 @@ impl Stage {
 fn numbers_are_short_and_keep_their_unit() {
     let said = [124.3, 9.96, 4.26, 0.94, 0.02, -1.0].map(mbps);
     assert_eq!(said, ["124", "10", "4.3", "0.9", "0", "0"]);
+    assert_eq!(speed(998.7), ("999".to_owned(), "Mbps"));
+    assert_eq!(speed(999.6), ("1.0".to_owned(), "Gbps"));
+    assert_eq!(speed(1_240.0), ("1.2".to_owned(), "Gbps"));
     assert_eq!(delay(31.4), ("31".to_owned(), "ms"));
     assert_eq!(delay(1_240.0), ("1.2".to_owned(), "s"));
     assert_eq!(runs_for(20), "1 min");
@@ -122,6 +127,28 @@ fn mere_news_is_not_counted_as_a_warning() {
     assert_eq!(count_words(&[news, news]), "2 notes");
     assert_eq!(count_words(&[bad, news]), "1 warning");
     assert_eq!(count_words(&[bad, bad, news]), "2 warnings");
+    assert_eq!(count_all(&[bad, bad, news]), "2 warnings, 1 note");
+    assert_eq!(count_all(&[bad]), "1 warning");
+    assert_eq!(count_all(&[news, news]), "2 notes");
+}
+
+#[test]
+fn the_words_for_lost_pings_go_with_the_marks() {
+    let said = |breaks: Option<u32>, peak: f32| {
+        let point = carlink_core::DishPoint { mean: 1.0, peak };
+        let history = StarlinkHistory {
+            breaks,
+            drop_pct: vec![Some(point); 3],
+            ..StarlinkHistory::default()
+        };
+        let (words, mark) = dropouts(&history);
+        (words, mark)
+    };
+    assert_eq!(said(None, 40.0), (String::new(), None));
+    assert_eq!(said(Some(0), 5.0), ("No dropouts".to_owned(), None));
+    assert_eq!(said(Some(0), 40.0), ("Some loss".to_owned(), Some(false)));
+    assert_eq!(said(Some(1), 100.0), ("1 dropout".to_owned(), Some(true)));
+    assert_eq!(said(Some(9), 100.0), ("9 dropouts".to_owned(), Some(true)));
 }
 
 #[test]
@@ -130,6 +157,11 @@ fn a_dish_that_tells_little_is_not_praised() {
     assert_eq!(state_words(&status).2, Mood::Waits);
     status.state = DishState::Online;
     assert_eq!(state_words(&status).2, Mood::Good);
+    status.drop_pct = Some(3.0);
+    assert_eq!(state_words(&status).2, Mood::Good);
+    status.drop_pct = Some(62.0);
+    let lossy = ("Online", "Many pings get lost", Mood::Waits);
+    assert_eq!(state_words(&status), lossy);
     status.obstructed = Some(true);
     assert_eq!(state_words(&status).2, Mood::Waits, "it is not all well");
 }
@@ -162,6 +194,92 @@ fn no_words_are_cut_or_lie_over_others_in_any_state() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The largest numbers and those of a dish that has just started.
+#[test]
+fn rare_numbers_have_room_too() {
+    for size in SIZES {
+        for name in ["starlink-trouble", "starlink-trouble-details"] {
+            for more_lines in [false, true] {
+                let mut stage = Stage::new(size, name);
+                stage.app.starlink_view.more_lines = more_lines;
+                let state = &mut stage.app.state;
+                let (status, history) = (&mut state.starlink, &mut state.starlink_history);
+                (status.down_bps, status.up_bps) = (Some(8.4e9), Some(999e6));
+                history.down_mbps[9] = Some([90.0, 1_240.0].into());
+                history.up_mbps[9] = Some([90.0, 1_240.0].into());
+                (history.watts_now, history.energy_wh) = (Some(137.0), Some(36.9));
+                history.watts[9] = Some([90.0, 137.0].into());
+                history.breaks = Some(450);
+                (history.down_bytes, history.up_bytes) = (Some(123_000_000_000), Some(990_000_000));
+                history.lost_s = Some(899.0);
+                let words = stage.words();
+                for (n, (word, r)) in words.iter().enumerate() {
+                    assert!(!word.contains('…'), "{size:?} {name}: {word}");
+                    for (other, by) in &words[..n] {
+                        let shared = r.intersect(*by);
+                        let over = shared.width() > 0.0 && shared.height() > 0.0;
+                        assert!(!over, "{size:?} {name}: {word} over {other}");
+                    }
+                }
+                let said = |what: &str| words.iter().any(|(words, _)| words == what);
+                assert!(name.ends_with("details") || said("Peak 1.2 Gbps") && said("Gbps"));
+            }
+        }
+    }
+}
+
+/// The small picture has all that the wide one says, on the second side of its list.
+#[test]
+fn every_line_of_the_wide_picture_can_be_reached_in_the_small_one() {
+    let mut wide = Stage::new(SIZES[1], "starlink-trouble-details");
+    let names = [
+        "Pings lost now",
+        "Signal",
+        "GPS",
+        "Cable",
+        "Software",
+        "Running",
+        "View blocked",
+        "Time blocked",
+        "Sky watched for",
+        "Best aim",
+        "Tilt of the dish",
+        "Accuracy",
+        "Turned",
+    ];
+    assert!(names.iter().all(|name| wide.says(name)));
+    let mut small = Stage::new(SIZES[0], "starlink-trouble-details");
+    let mut seen: Vec<&str> = names.into_iter().filter(|name| small.says(name)).collect();
+    assert!(small.says("Downloaded, 15 min"));
+    small.tap("more lines");
+    assert!(!small.says("Downloaded, 15 min") && small.says("27%"));
+    seen.extend(names.into_iter().filter(|name| small.says(name)));
+    assert_eq!(seen, names);
+    small.tap("more lines");
+    assert!(small.says("Downloaded, 15 min"));
+    // Opened again it begins with the first side.
+    small.tap("more lines");
+    small.tap("\"Overview\"");
+    small.tap("\"Details\"");
+    assert!(small.says("Downloaded, 15 min"));
+}
+
+/// Right after a start the dish says 0 for all that it does not know yet.
+#[test]
+fn a_sky_that_nobody_has_seen_is_not_praised() {
+    for size in SIZES {
+        let mut stage = Stage::new(size, "starlink-young");
+        let state = &mut stage.app.state;
+        state.starlink.watched_s = Some(0);
+        state.starlink_map.cells.fill(0);
+        assert!(stage.says("Sky view") && !stage.says("Clear so far"));
+        stage.tap("\"Details\"");
+        stage.app.starlink_view.more_lines = true;
+        let unknown = stage.words().iter().filter(|(w, _)| w == NOTHING).count();
+        assert_eq!(unknown, 3, "view, time and how long");
+    }
+}
+
 /// Every warning alone in the line of the state, and in the list of the details.
 #[test]
 fn every_warning_and_every_state_has_room() {
@@ -171,6 +289,8 @@ fn every_warning_and_every_state_has_room() {
         DishAlert::TooHot,
         DishAlert::NotUpright,
         DishAlert::WrongPlace,
+        DishAlert::UnexpectedPlace,
+        DishAlert::PlaceUnknown,
         DishAlert::SlowCable,
         DishAlert::NoCable,
         DishAlert::UpdateWaiting,
@@ -184,6 +304,7 @@ fn every_warning_and_every_state_has_room() {
         DishAlert::SpeedLimited,
         DishAlert::TooFast,
         DishAlert::AccountStopped,
+        DishAlert::ServiceOff,
         DishAlert::Other,
     ];
     let states = [
@@ -281,19 +402,32 @@ fn new_numbers_move_nothing() {
     for size in SIZES {
         for name in ["starlink-roof", "starlink-roof-details"] {
             let mut stage = Stage::new(size, name);
-            let mut places = |down: f32, ms: f32, watts: f32| {
+            let mut places = |down: f32, ms: f32, watts: f32, energy: f32| {
                 let state = &mut stage.app.state;
                 state.starlink.down_bps = Some(down * 1e6);
                 state.starlink.latency_ms = Some(ms);
                 state.starlink_history.watts_now = Some(watts);
+                state.starlink_history.energy_wh = Some(energy);
                 let words = stage.words();
                 let figures = |word: &str| word.chars().all(|c| c.is_ascii_digit() || c == '.');
-                let words = words.into_iter().filter(|(word, _)| !figures(word));
+                // This one says another number itself, and keeps its right end.
+                let words = words.into_iter().map(|(word, r)| match word.as_str() {
+                    day if day.ends_with("kWh a day") => (String::new(), r.with_min_x(0.0)),
+                    _ => (word, r),
+                });
+                let words = words.filter(|(word, _)| word.is_empty() || !figures(word));
                 words.collect::<Vec<_>>()
             };
-            let first = places(54.0, 31.0, 65.0);
-            assert_eq!(first, places(212.0, 128.0, 61.0), "{size:?} {name}");
-            assert_eq!(first, places(4.3, 9.0, 99.0), "{size:?} {name}");
+            let first = places(54.0, 31.0, 65.0, 17.0);
+            for [down, ms, watts, energy] in [
+                [212.0, 128.0, 61.0, 16.0],
+                [4.3, 9.0, 99.0, 5.1],
+                [98.0, 24.0, 137.0, 36.9],
+                [54.0, 31.0, 22.0, 5.5],
+            ] {
+                let next = places(down, ms, watts, energy);
+                assert_eq!(first, next, "{size:?} {name}: {watts} W, {energy} Wh");
+            }
         }
     }
 }
@@ -330,6 +464,34 @@ fn nothing_is_worked_out_twice() {
     let (maps, graphs) = made(&stage);
     assert_eq!(maps, 1);
     assert!(graphs[0] > 2, "it is day");
+}
+
+/// The worst case is not an empty graph.
+#[test]
+fn a_quarter_of_an_hour_without_internet_is_one_full_block() {
+    for size in SIZES {
+        let mut stage = Stage::new(size, "starlink-young");
+        let made = stage.app.starlink_view.graphs[2].made;
+        let history = &mut stage.app.state.starlink_history;
+        history.latency_ms.fill(None);
+        history.drop_pct.fill(Some([100.0, 100.0].into()));
+        let warning = stage.app.palette().warning;
+        let steps = stage.app.state.starlink_history.steps() as f32;
+        let shapes = stage.draw(vec![]);
+        assert_eq!(stage.app.starlink_view.graphs[2].made, made + 1);
+        let blocks: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill == warning && r.rect.height() > 60.0 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        let [block] = blocks.as_slice() else {
+            panic!("{size:?}: {blocks:?}");
+        };
+        // All of the short time that the dish runs.
+        assert!(block.width() > steps, "{size:?}: {block:?}");
+    }
 }
 
 /// `cargo test --release -p carlink-shell --lib time_to_draw_starlink -- --ignored --nocapture`

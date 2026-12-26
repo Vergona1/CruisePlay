@@ -528,18 +528,20 @@ fn inter(path: &std::path::Path) -> std::io::Result<egui::FontDefinitions> {
 /// The pages that `ShellApp::show_page` knows.
 /// `toast` (two messages), `toast-app` (one over an app) and `unsure` (no clock, no
 /// internet) are made here.
-const PAGES: [&str; 69] = [
+const PAGES: [&str; 71] = [
     "starlink-off",
     "starlink-new",
     "starlink-asking",
     "starlink-asking-details",
     "starlink-details",
+    "starlink-more",
     "starlink-young",
     "starlink-young-details",
     "starlink-roof",
     "starlink-roof-details",
     "starlink-trouble",
     "starlink-trouble-details",
+    "starlink-trouble-more",
     "places",
     "places-none",
     "places-off",

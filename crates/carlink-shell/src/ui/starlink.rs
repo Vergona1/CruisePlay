@@ -48,6 +48,8 @@ const SKY_WIDE: [f32; 2] = [500.0, 940.0];
 const NUMBER: f32 = 222.0;
 /// The words below the graphs.
 const AXIS: f32 = 58.0;
+/// From so many lost pings on the internet is hardly of use, percent.
+const LOSSY: f32 = 20.0;
 /// What stands for a number that the dish did not tell.
 const NOTHING: &str = "–";
 
@@ -58,6 +60,8 @@ pub(crate) struct StarlinkView {
     pub details: bool,
     /// The first of the warnings that is shown there.
     pub warnings_from: usize,
+    /// The small picture shows the second half of the list there.
+    pub more_lines: bool,
     sky: Sky,
     /// Download, upload, delay and power.
     graphs: [Graph; 4],
@@ -66,7 +70,12 @@ pub(crate) struct StarlinkView {
 impl StarlinkView {
     /// The page is opened: from its first view.
     pub(crate) fn begin(&mut self) {
-        (self.details, self.warnings_from) = (false, 0);
+        self.turn_to(false);
+    }
+
+    /// Shows the first view or the details, those from their beginning.
+    fn turn_to(&mut self, details: bool) {
+        (self.details, self.warnings_from, self.more_lines) = (details, 0, false);
     }
 }
 
@@ -88,6 +97,7 @@ fn state_words(status: &StarlinkStatus) -> (&'static str, &'static str, Mood) {
         DishState::Online if status.obstructed == Some(true) => {
             ("Online", "Something is in the way now", Mood::Waits)
         }
+        DishState::Online if is_lossy(status) => ("Online", "Many pings get lost", Mood::Waits),
         DishState::Online => ("Online", "The dish is connected", Mood::Good),
         DishState::Searching => ("Searching", "Looking for satellites", Mood::Waits),
         DishState::Starting => ("Starting", "This can take a few minutes", Mood::Waits),
@@ -100,6 +110,11 @@ fn state_words(status: &StarlinkStatus) -> (&'static str, &'static str, Mood) {
     }
 }
 
+/// So much gets lost right now that all is not well.
+fn is_lossy(status: &StarlinkStatus) -> bool {
+    status.drop_pct.is_some_and(|lost| lost >= LOSSY)
+}
+
 /// One of its warnings, short enough for a third of the wide page.
 fn warning_words(alert: DishAlert) -> &'static str {
     match alert {
@@ -108,19 +123,22 @@ fn warning_words(alert: DishAlert) -> &'static str {
         DishAlert::TooHot => "Too hot, turned itself off",
         DishAlert::NotUpright => "The dish is not upright",
         DishAlert::WrongPlace => "Not allowed at this place",
+        DishAlert::UnexpectedPlace => "Not where it is expected",
+        DishAlert::PlaceUnknown => "Its place is not known",
         DishAlert::SlowCable => "The cable is slow",
         DishAlert::NoCable => "The cable has no contact",
         DishAlert::UpdateWaiting => "Update after a restart",
         DishAlert::Heating => "Melting snow",
         DishAlert::PowerSupplyHot => "The power supply is hot",
         DishAlert::SavingPower => "Saving power",
-        DishAlert::WeakSignal => "Weaker signal than usual",
+        DishAlert::WeakSignal => "Signal below expected",
         DishAlert::MapReset => "The sky map starts anew",
         DishAlert::WaterInDish => "Water in the dish",
         DishAlert::WaterInRouter => "Water in the router",
-        DishAlert::SpeedLimited => "Your plan limits the speed",
+        DishAlert::SpeedLimited => "The speed is limited",
         DishAlert::TooFast => "Too fast for your plan",
         DishAlert::AccountStopped => "Look at your account",
+        DishAlert::ServiceOff => "The service is off",
         DishAlert::Other => "The dish has a warning",
     }
 }
@@ -137,12 +155,22 @@ fn is_mere_news(alert: DishAlert) -> bool {
     )
 }
 
-/// A speed without its unit, which is always Mbps: a unit that changes is easily missed.
+/// A number with two figures or more, as for a speed in Mbps.
 fn mbps(value: f32) -> String {
     match value.max(0.0) {
         v if v < 0.05 => "0".to_owned(),
         v if v < 9.95 => format!("{v:.1}"),
         v => format!("{v:.0}"),
+    }
+}
+
+/// A speed and its unit. That is Mbps for all that a dish usually does: a unit that
+/// changes is easily missed.
+fn speed(mega: f32) -> (String, &'static str) {
+    if mega < 999.5 {
+        (mbps(mega), "Mbps")
+    } else {
+        (mbps(mega / 1000.0), "Gbps")
     }
 }
 
@@ -154,13 +182,16 @@ fn delay(ms: f32) -> (String, &'static str) {
     }
 }
 
-/// How often the internet was gone.
-fn dropouts(history: &StarlinkHistory) -> String {
+/// How often the internet was gone, and the mark that the graph has for it. A smaller loss
+/// is named only when there was nothing worse.
+fn dropouts(history: &StarlinkHistory) -> (String, Option<bool>) {
+    let marked = graph::peak(&history.drop_pct).is_some_and(|lost| lost >= graph::LOST);
     match history.breaks {
-        None => String::new(),
-        Some(0) => "No dropouts".to_owned(),
-        Some(1) => "1 dropout".to_owned(),
-        Some(n) => format!("{n} dropouts"),
+        None => (String::new(), None),
+        Some(0) if marked => ("Some loss".to_owned(), Some(false)),
+        Some(0) => ("No dropouts".to_owned(), None),
+        Some(1) => ("1 dropout".to_owned(), Some(true)),
+        Some(n) => (format!("{n} dropouts"), Some(true)),
     }
 }
 
@@ -197,22 +228,17 @@ fn card(pen: &Pen<'_>, r: Rect) {
     pen.edge(r, RADIUS);
 }
 
-/// A large number and its unit, whose left or right end is at `x`. The figures have cells of
-/// one width: they do not shiver, and at the right end nothing moves when one more comes.
-fn number(pen: &Pen<'_>, x: f32, cy: f32, at_left: bool, value: &str, unit: &str) {
+/// A large number and its unit, whose right end is at `x`. The figures have cells of one
+/// width: they do not shiver, and nothing else moves when one more comes.
+fn number(pen: &Pen<'_>, x: f32, cy: f32, value: &str, unit: &str) {
     let p = &pen.p;
     let font = widgets::bold_font(&pen.painter, pen.g.text(TITLE));
-    let wide =
-        |value: &str| widgets::figures_width(&pen.painter, value, &font) / pen.g.px(1.0) + 12.0;
     let of_unit = pen.width(unit, BODY) + 2.0;
-    let (align, at, unit_x) = if at_left {
-        // One figure or two, the unit has the same place.
-        let unit_x = x + wide(value).max(wide("00"));
-        (Align2::LEFT_CENTER, x, unit_x)
-    } else if unit.is_empty() {
-        (Align2::RIGHT_CENTER, x, x)
+    let align = Align2::RIGHT_CENTER;
+    let (at, unit_x) = if unit.is_empty() {
+        (x, x)
     } else {
-        (Align2::RIGHT_CENTER, x - of_unit - 10.0, x - of_unit + 2.0)
+        (x - of_unit - 10.0, x - of_unit + 2.0)
     };
     widgets::figures(&pen.painter, pen.g.at(at, cy), align, value, &font, p.text);
     let from = Align2::LEFT_CENTER;
@@ -255,8 +281,7 @@ impl ShellApp {
                 view.sky.follow(ui.ctx(), &self.state.starlink_map);
                 let chosen = Some(usize::from(view.details));
                 if let Some(tapped) = widgets::tabs(pen, motion, "starlink", &VIEWS, chosen, TABS) {
-                    view.details = tapped == 1;
-                    view.warnings_from = 0;
+                    view.turn_to(tapped == 1);
                 }
                 let history = &self.state.starlink_history;
                 if view.details {
@@ -286,7 +311,7 @@ fn overview(
     let (left, end) = (frame::LEFT, rows::right(&pen.g));
     let r = area(left, frame::TOP, end - left, STATE_HIGH);
     if state_line(pen, r, status) {
-        view.details = true;
+        view.turn_to(true);
     }
     let top = r.bottom() + frame::TILE_GAP;
     let wide = pen.g.width >= WIDE_FROM;
@@ -339,7 +364,11 @@ fn state_line(pen: &Pen<'_>, r: Rect, status: &StarlinkStatus) -> bool {
             [] if pen.width(warning_words(*first), BODY) + 60.0 < right - x - needs => {
                 warning_words(*first).to_owned()
             }
-            _ => count_words(all),
+            _ => {
+                let both = count_all(all);
+                let fits = pen.width(&both, BODY) + 60.0 < right - x - needs;
+                if fits { both } else { count_words(all) }
+            }
         };
         let wide = pen.width(&words, BODY);
         pen.text(right, cy, ends, &words, BODY, p.text, wide + 2.0);
@@ -358,14 +387,32 @@ fn state_line(pen: &Pen<'_>, r: Rect, status: &StarlinkStatus) -> bool {
     response.is_some_and(|response| response.clicked())
 }
 
+/// So many are warnings, and so many mere news.
+fn counted(all: &[DishAlert]) -> [usize; 2] {
+    let news = all.iter().filter(|alert| is_mere_news(**alert)).count();
+    [all.len() - news, news]
+}
+
+fn plural(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
 /// How many warnings there are, or notes when all of them are mere news.
 fn count_words(all: &[DishAlert]) -> String {
-    let news = all.iter().filter(|alert| is_mere_news(**alert)).count();
-    let (count, what) = match all.len() - news {
-        0 => (news, "note"),
-        bad => (bad, "warning"),
-    };
-    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+    match counted(all) {
+        [0, news] => plural(news, "note"),
+        [bad, _] => plural(bad, "warning"),
+    }
+}
+
+/// The warnings and the notes, as many as the details have.
+fn count_all(all: &[DishAlert]) -> String {
+    match counted(all) {
+        [bad, news] if bad > 0 && news > 0 => {
+            format!("{}, {}", plural(bad, "warning"), plural(news, "note"))
+        }
+        _ => count_words(all),
+    }
 }
 
 /// The card with the map of the sky and what it means.
@@ -377,8 +424,9 @@ fn sky_card(pen: &Pen<'_>, r: Rect, wide: bool, sky: &Sky, status: &StarlinkStat
     if !wide {
         let across = 456.0;
         let (cx, cy) = (r.center().x, r.top() + 22.0 + across / 2.0);
+        // Without the sign for the direction: there is no room to say what it is, and the
+        // details have a compass.
         sky.draw(pen, cx, cy, across, &ink);
-        sky.mark_aim(pen, cx, cy, across, status);
         let room = r.width() - 40.0;
         let middle = Align2::CENTER_CENTER;
         let y = r.bottom() - 74.0;
@@ -402,20 +450,22 @@ fn sky_card(pen: &Pen<'_>, r: Rect, wide: bool, sky: &Sky, status: &StarlinkStat
 
     // What the colours mean, from below.
     let mut y = r.bottom() - 48.0;
-    let mut mark = |ink: Option<Color32>, words: &str| {
+    let mut mark = |colour: Color32, aim: bool, words: &str| {
         let cx = x + 14.0;
-        match ink {
-            Some(ink) => pen.fill(around(cx, y, 24.0, 24.0), 12.0, ink),
-            None => sky::aim_sign(pen, cx, y),
+        // The sign lies on the clear sky, as on the map.
+        let across = if aim { 28.0 } else { 24.0 };
+        pen.fill(around(cx, y, across, across), across / 2.0, colour);
+        if aim {
+            sky::aim_sign(pen, cx, y);
         }
         pen.text(x + 42.0, y, left, words, BODY, p.text_dim, room - 42.0);
         y -= 50.0;
     };
     if aimed {
-        mark(None, "Dish aim");
+        mark(ink.clear, true, "Dish aim");
     }
-    mark(Some(ink.blocked), "Blocked");
-    mark(Some(ink.clear), "Clear");
+    mark(ink.blocked, false, "Blocked");
+    mark(ink.clear, false, "Clear");
 }
 
 /// Bold words on two lines at most, from the top of `r`. Returns where they end.
@@ -448,31 +498,32 @@ fn graphs(
     let ends = Align2::RIGHT_CENTER;
     let plot_wide = right - NUMBER - x;
     let of = |bps: Option<f32>| match bps {
-        Some(bps) => (mbps(bps / 1e6), "Mbps"),
+        Some(bps) => speed(bps / 1e6),
         None => (NOTHING.to_owned(), ""),
     };
-    let most = |graph: &DishGraph| match graph::peak(graph) {
-        Some(peak) => format!("Peak {}", mbps(peak)),
+    let (down, up) = (of(status.down_bps), of(status.up_bps));
+    // Its unit is the one above it, and is said only when it is another one.
+    let most = |graph: &DishGraph, above: &str| match graph::peak(graph).map(speed) {
+        Some((peak, unit)) if unit == above || above.is_empty() && unit == "Mbps" => {
+            format!("Peak {peak}")
+        }
+        Some((peak, unit)) => format!("Peak {peak} {unit}"),
         None => String::new(),
     };
+    let most = [
+        most(&history.down_mbps, down.1),
+        most(&history.up_mbps, up.1),
+    ];
+    let [most_down, most_up] = most;
+    let (dropouts, marked) = dropouts(history);
     let lost = Some(&history.drop_pct);
     let all = [
-        (
-            "Download",
-            of(status.down_bps),
-            most(&history.down_mbps),
-            (&history.down_mbps, None, 5.0),
-        ),
-        (
-            "Upload",
-            of(status.up_bps),
-            most(&history.up_mbps),
-            (&history.up_mbps, None, 2.0),
-        ),
+        ("Download", down, most_down, (&history.down_mbps, None, 5.0)),
+        ("Upload", up, most_up, (&history.up_mbps, None, 2.0)),
         (
             "Delay",
             status.latency_ms.map_or((NOTHING.to_owned(), ""), delay),
-            dropouts(history),
+            dropouts,
             (&history.latency_ms, lost, 50.0),
         ),
     ];
@@ -482,8 +533,17 @@ fn graphs(
             hairline(pen, x, right, top);
         }
         pen.text(right, top + 38.0, ends, name, BODY, p.text_dim, NUMBER);
-        number(pen, right, top + 90.0, false, &value, unit);
-        pen.text(right, top + 141.0, ends, &below, BODY, p.text_dim, NUMBER);
+        number(pen, right, top + 90.0, &value, unit);
+        let y = top + 141.0;
+        pen.text(right, y, ends, &below, BODY, p.text_dim, NUMBER);
+        if let Some(gone) = marked.filter(|_| lost.is_some()) {
+            // What the bars in the graph mean.
+            let at = right - pen.width(&below, BODY) - 14.0;
+            if at > right - NUMBER + 12.0 {
+                let ink = graph::lost_ink(p.warning, gone);
+                pen.fill(around(at, y, 8.0, 26.0), 2.0, ink);
+            }
+        }
         let plot = area(x, top + 22.0, plot_wide, each - 34.0);
         let name = ["down", "up", "delay"][n];
         view.graphs[n].draw(pen, motion, name, plot, history, line, lost, least);

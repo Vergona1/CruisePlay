@@ -394,20 +394,30 @@ Tapping YouTube opens the real website in its own window, not a control screen o
 ## 9a. Starlink
 
 - **The page of the dish** has two views, with the tabs of the phone and the music. Neither scrolls. The button
-  "Open account" is always there at the right end of the same row.
+  "Open account" is always there: at the right end of the same row, and without the dish as the main button in the
+  middle of the page.
 - **Overview**: a line with a round sign, one word and one sentence for the state, and at its right end the warnings
-  (a tap shows them in the details) or how long the dish runs. Below it the map of the sky with what it means in
-  words, and the graphs of download, upload and delay with the number of now, 52 bold, at their "now" end.
-- **Details**: power, the direction and tilt of the dish, what was used in the shown time, signal, GPS, cable,
-  software and all warnings. If there are more warnings than room, a tap shows the next ones.
+  (a tap shows them in the details) or how long the dish runs. The sign is no green check while something is in the
+  way or 20 % of the pings or more get lost. Below it the map of the sky with what it means in words, and the graphs
+  of download, upload and delay with the number of now, 52 bold, at their "now" end. The sky is called clear only when
+  the dish has looked at it.
+- **Details**: power with its peak and what the shown time would be in a day, the direction and tilt of the dish, what
+  was used in the shown time, signal, GPS, cable, software and all warnings. If there are more warnings than room, a
+  tap shows the next ones. In the small picture the list has two sides, and a tap turns it over; only the
+  number of dropouts is on the first view alone.
+- **The two dials** show the direction and the height. The line is the dish, and the pale fan around it on the compass
+  how sure that is. The green arc on the edge is the best aim. The same green mark stands before "Best aim" or
+  "Better: …"; the arc is drawn only together with one of them.
 - **Map of the sky**: what was seen clear is violet, what is blocked has the colour of a warning, what was never seen
-  stays the ground. By day the violet is paler so that the warning stands out. N, E, S and W are written only
-  when the top of the map is known to be north, and only then, and with enough of the map, is a direction named.
+  stays the ground. By day the violet is paler so that the warning stands out. N, E, S and W are written only when the
+  top of the map is known to be north, and only then, and with enough of the map, is a direction named. The white ring
+  for the aim of the dish is only on the wide picture, which has the words for it.
 - **Graphs**: the line is the mean of a step, the pale part above it the peak. Lost pings are bars in the colour of a
-  warning, as high as the share that was lost. The top is a round number that suits the highest value. A graph
+  warning, as high as the share that was lost: a dropout (more than half) in the full colour, a smaller loss (15 % or
+  more) paler. The words beside them have the same mark. The top is a round number that suits the highest value. A graph
   moves by whole pixels, once for each new step; only a new scale glides.
-- A number that is not known is "–". While the dish is looked for, the page stands already. Units stay at one place, so
-  that a new number moves nothing.
+- A number that is not known is "–". While the dish is looked for, the page stands already. Units stay at one place,
+  so that a new number moves nothing. Speeds are in Mbps, and in Gbps only from 1000 on.
 - Without the dish: what can be the reason in plain words, and that the account still works.
 - **The account** is the website, as large as YouTube's, dark where the site can be. A bar at the right edge has
   the start page and "load again", both 90 or larger; it goes away while the page moves down.

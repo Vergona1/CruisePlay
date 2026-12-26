@@ -18,7 +18,11 @@ pub(super) const SPAN_S: f32 = 900.0;
 /// A thin line in the ground of a graph every so many seconds.
 const EVERY_S: f32 = 300.0;
 /// Fewer lost pings than this in the worst second of a step are not marked, percent.
-const LOST: f32 = 15.0;
+pub(super) const LOST: f32 = 15.0;
+/// With more than this the internet was gone: a dropout, as the daemon counts them.
+const GONE: f32 = 50.0;
+/// How much paler the mark of a smaller loss is.
+const PALE: f32 = 0.45;
 /// The most points of a line in one area. A longer line goes on in the next.
 const PIECE: usize = 100;
 
@@ -64,6 +68,15 @@ pub(super) fn peak(graph: &DishGraph) -> Option<f32> {
     graph.iter().flatten().map(|p| p.peak).reduce(f32::max)
 }
 
+/// The colour of a mark for lost pings. A loss that was no dropout is paler.
+pub(super) fn lost_ink(warning: Color32, gone: bool) -> Color32 {
+    if gone {
+        warning
+    } else {
+        warning.gamma_multiply(PALE)
+    }
+}
+
 impl Graph {
     /// Draws the values into `r`, whose lower edge is 0. `lost` marks lost pings.
     #[allow(clippy::too_many_arguments)]
@@ -79,7 +92,12 @@ impl Graph {
         least: f32,
     ) {
         grid_lines(pen, r);
-        let Some(most) = peak(line) else { return };
+        // With no answer at all there is no line, and still much to mark.
+        let most = match (peak(line), lost.and_then(peak)) {
+            (Some(most), _) => most,
+            (None, Some(_)) => 0.0,
+            (None, None) => return,
+        };
         let top = motion.level(name, scale_top(most, least));
         let place = pen.g.rect(r);
         let p = &pen.p;
@@ -184,16 +202,18 @@ impl Shown {
         }
         let bars = self.bars();
         // A dark edge parts them from the line, and not from each other.
-        let edges = bars.iter().map(|bar| bar.expand2([1.5, 0.0].into()));
+        let edges = bars.iter().map(|(bar, _)| bar.expand2([1.5, 0.0].into()));
         shapes.extend(edges.map(|bar| Shape::rect_filled(bar, 0.0, ground)));
-        shapes.extend(bars.iter().map(|bar| Shape::rect_filled(*bar, 0.0, bad)));
+        let inked = bars.iter().map(|(bar, gone)| (*bar, lost_ink(bad, *gone)));
+        shapes.extend(inked.map(|(bar, ink)| Shape::rect_filled(bar, 0.0, ink)));
         shapes
     }
 
     /// Marks for lost pings, as high as the part of them that got lost in the worst second
-    /// of a step. Steps beside each other with the same loss have one together.
-    fn bars(&self) -> Vec<Rect> {
-        let mut bars: Vec<Rect> = Vec::new();
+    /// of a step, and whether that was a dropout. Steps beside each other with the same loss
+    /// have one together.
+    fn bars(&self) -> Vec<(Rect, bool)> {
+        let mut bars: Vec<(Rect, bool)> = Vec::new();
         for (i, point) in self.lost.iter().enumerate() {
             let Some(point) = point.filter(|point| point.peak >= LOST) else {
                 continue;
@@ -202,12 +222,13 @@ impl Shown {
             let wide = (end - begin).max(self.thick * 1.4);
             let high = self.place.height() * (point.peak / 100.0).clamp(0.0, 1.0);
             let foot = self.place.bottom();
-            let bar = Rect::from_min_max(pos2(end - wide, foot - high), pos2(end, foot));
+            let left = (end - wide).max(self.place.left());
+            let bar = Rect::from_min_max(pos2(left, foot - high), pos2(end, foot));
             match bars.last_mut() {
-                Some(last) if last.right() >= bar.left() - 0.5 && last.top() == bar.top() => {
+                Some((last, _)) if last.right() >= bar.left() - 0.5 && last.top() == bar.top() => {
                     last.max.x = bar.right();
                 }
-                _ => bars.push(bar),
+                _ => bars.push((bar, point.peak > GONE)),
             }
         }
         bars
@@ -306,10 +327,33 @@ mod tests {
             .collect();
         assert_eq!(lines, [61, 120]);
         assert_eq!(graph.bars().len(), 1, "one long time without internet");
+        // Now without a line: the mark is still there, from edge to edge.
+        graph.line = vec![None; 180];
+        assert_eq!(graph.bars(), [(graph.place, true)]);
+        assert_eq!(graph.shapes().len(), 2);
         for shape in &shapes {
             let r = shape.visual_bounding_rect();
             let place = graph.place.expand(6.0);
             assert!(r.is_negative() || place.contains_rect(r), "{r:?}");
         }
+    }
+
+    #[test]
+    fn only_a_dropout_has_the_full_colour() {
+        let mut graph = shown(1000, 900, vec![None; 180]);
+        let lost = |i: usize| match i {
+            20 => 10.0,
+            40 => 40.0,
+            60 => 50.0,
+            80 => 51.0,
+            _ => 0.0,
+        };
+        let point = |peak: f32| Some(DishPoint { mean: peak, peak });
+        graph.lost = (0..180).map(|i| point(lost(i))).collect();
+        let gone: Vec<bool> = graph.bars().iter().map(|(_, gone)| *gone).collect();
+        assert_eq!(gone, [false, false, true]);
+        let ink = Color32::from_rgb(255, 180, 40);
+        assert_eq!(lost_ink(ink, true), ink);
+        assert!(lost_ink(ink, false).a() < 128);
     }
 }

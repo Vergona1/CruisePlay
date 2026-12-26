@@ -114,13 +114,12 @@ pub(super) mod number {
     pub const MAP_FRAME: u32 = 6;
 }
 
-/// The alerts by their number, and what each says. Not here, because the driver can do
-/// nothing with them: 14 (old data inside the dish) and 16 (little current of a motor).
+/// The alerts by their number, and what each says.
 const ALERTS: [(u32, DishAlert); 17] = [
     (1, DishAlert::MotorsStuck),
     (2, DishAlert::TooHot),
     (3, DishAlert::Hot),
-    (4, DishAlert::WrongPlace),
+    (4, DishAlert::UnexpectedPlace),
     (5, DishAlert::NotUpright),
     (6, DishAlert::SlowCable),
     (8, DishAlert::UpdateWaiting),
@@ -136,15 +135,23 @@ const ALERTS: [(u32, DishAlert); 17] = [
     (23, DishAlert::NoCable),
 ];
 
-/// Why the service is off, by the number of the reason. 1 is "all well".
+/// Alerts that are not shown, because the driver can do nothing with them: 7 (roaming, only
+/// in old versions), 14 (old data inside the dish) and 16 (little current of a motor).
+const QUIET: [u32; 3] = [7, 14, 16];
+
+/// Why the service is off, by the number of the reason.
 const fn service_off(number: u64) -> Option<DishAlert> {
     match number {
+        // Not told, and all well.
+        0 | 1 => None,
         // Too far away, at sea, a country, an area or a cell without service.
-        3 | 4 | 6 | 8 | 10 | 11 | 16 | 17 => Some(DishAlert::WrongPlace),
+        3 | 4 | 6 | 8 | 10 | 16 | 17 => Some(DishAlert::WrongPlace),
+        11 => Some(DishAlert::PlaceUnknown),
         14 => Some(DishAlert::TooFast),
         // No plan, its data used up, the account turned off.
         2 | 7 | 12 => Some(DishAlert::AccountStopped),
-        _ => None,
+        // 13 (version too old), 15 (limits for aircraft), and what a newer version adds.
+        _ => Some(DishAlert::ServiceOff),
     }
 }
 
@@ -433,13 +440,13 @@ fn update_of(status: Message<'_>) -> (DishUpdate, Option<f32>) {
     let now = more
         .and_then(|more| more.whole(number::UPDATE_NOW))
         .or_else(|| status.whole(number::UPDATE_STATE));
-    if more.is_some_and(|more| more.is_set(number::UPDATE_WANTS_RESTART))
-        || status.is_set(number::RESTART_READY)
-    {
-        return (DishUpdate::NeedsRestart, None);
-    }
     let now = update(now.unwrap_or(0));
     let runs = matches!(now, DishUpdate::Loading | DishUpdate::Installing);
+    // While it loads, "wants a restart" only says that this update will need one.
+    let wants = more.is_some_and(|more| more.is_set(number::UPDATE_WANTS_RESTART));
+    if status.is_set(number::RESTART_READY) || wants && !runs {
+        return (DishUpdate::NeedsRestart, None);
+    }
     let progress = more.and_then(|more| more.field(number::UPDATE_PROGRESS)?.percent());
     (now, progress.filter(|_| runs))
 }
@@ -458,11 +465,17 @@ fn alerts_of(status: Message<'_>) -> Vec<DishAlert> {
                 add(alert);
             }
         }
+        // One of a newer version. Never "no warnings" while there is one.
+        let known = |n: &u32| QUIET.contains(n) || ALERTS.iter().any(|(known, _)| known == n);
+        let mut others = alerts.fields().map(|(n, _)| n).filter(|n| !known(n));
+        if others.any(|n| alerts.whole(n) == Some(1)) {
+            add(DishAlert::Other);
+        }
     }
     if let Some(alert) = status.whole(number::SERVICE).and_then(service_off) {
         add(alert);
     }
-    // 1 is "no limit".
+    // 1 is "no limit". The others are the plan, the owner, used up data and a slow plan.
     let limited = |n| matches!(status.whole(n), Some(2 | 3 | 5 | 6));
     if limited(number::DOWN_LIMIT) || limited(number::UP_LIMIT) {
         add(DishAlert::SpeedLimited);
@@ -740,7 +753,7 @@ mod tests {
                 },
                 update: DishUpdate::UpToDate,
                 update_pct: None,
-                alerts: vec![DishAlert::Hot],
+                alerts: vec![DishAlert::Hot, DishAlert::Other],
             }
         );
         let kept = format!("{status:?}");
@@ -762,13 +775,18 @@ mod tests {
             let alerts = message(|out| put_whole(out, number, 1));
             with(|out| put_bytes(out, number::ALERTS, &alerts)).alerts
         };
-        // Off because of the heat is not the same as slower because of it, and a wrong
+        // Off because of the heat is not the same as slower because of it, and another
         // place is not a wrong posture.
         assert_eq!(alert(2), [DishAlert::TooHot]);
         assert_eq!(alert(3), [DishAlert::Hot]);
-        assert_eq!(alert(4), [DishAlert::WrongPlace]);
+        assert_eq!(alert(4), [DishAlert::UnexpectedPlace]);
         assert_eq!(alert(5), [DishAlert::NotUpright]);
-        assert_eq!(alert(7), [], "exists no more");
+        for quiet in [7, 14, 16] {
+            assert_eq!(alert(quiet), [], "{quiet}: nothing to do about it");
+        }
+        assert_eq!(alert(24), [DishAlert::Other], "of a newer version");
+        let none = message(|out| put_whole(out, 24, 0));
+        assert_eq!(with(|out| put_bytes(out, number::ALERTS, &none)).alerts, []);
         assert_eq!(alert(20), [DishAlert::WaterInDish]);
         assert_eq!(alert(23), [DishAlert::NoCable]);
         let slow = message(|out| {
@@ -783,11 +801,14 @@ mod tests {
     #[test]
     fn what_the_plan_does_not_allow_is_a_warning() {
         let service = |n| with(|out| put_whole(out, number::SERVICE, n)).alerts;
-        assert_eq!(service(1), []);
+        assert_eq!((service(0), service(1)), (vec![], vec![]));
         assert_eq!(service(3), [DishAlert::WrongPlace]);
         assert_eq!(service(12), [DishAlert::AccountStopped]);
         assert_eq!(service(14), [DishAlert::TooFast]);
-        assert_eq!(service(99), []);
+        assert_eq!(service(11), [DishAlert::PlaceUnknown]);
+        for other in [13, 15, 99] {
+            assert_eq!(service(other), [DishAlert::ServiceOff], "{other}");
+        }
         let limit = |n| with(|out| put_whole(out, number::UP_LIMIT, n)).alerts;
         assert_eq!(limit(1), []);
         assert_eq!(limit(6), [DishAlert::SpeedLimited]);
@@ -808,6 +829,10 @@ mod tests {
         assert_eq!(update(4, 7.0, 0), (DishUpdate::Installing, None));
         assert_eq!(update(1, 1.0, 0), (DishUpdate::UpToDate, None));
         assert_eq!(update(1, 1.0, 1), (DishUpdate::NeedsRestart, None));
+        // Said from the start of an update that will need a restart.
+        assert_eq!(update(2, 0.25, 1), (DishUpdate::Loading, Some(25.0)));
+        assert_eq!(update(4, 0.5, 1), (DishUpdate::Installing, Some(50.0)));
+        assert_eq!(update(6, 1.0, 0), (DishUpdate::NeedsRestart, None));
         assert_eq!(update(77, 0.5, 0), (DishUpdate::Unknown, None));
         let old = with(|out| put_whole(out, number::UPDATE_STATE, 6));
         assert_eq!(old.update, DishUpdate::NeedsRestart);
