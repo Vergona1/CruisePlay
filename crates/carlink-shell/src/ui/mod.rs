@@ -23,7 +23,7 @@ pub mod search;
 pub mod settings;
 mod settings_bar;
 pub(crate) mod setup;
-mod starlink;
+pub(crate) mod starlink;
 mod startup;
 pub(crate) mod turn;
 pub mod widgets;

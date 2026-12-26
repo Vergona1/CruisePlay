@@ -15,7 +15,8 @@ use carlink_core::wifi::WifiState;
 use carlink_core::{
     AndroidStatus, AppId, AppInfo, AssistantUiState, CallState, CoreEvent, Destination,
     DisplayInfo, EventBus, IntroStep, LinkStatus, MotionState, NavStatus, NowPlaying, PhoneLists,
-    ShellEvent, SpotifyStatus, StarlinkStatus, TextField, VehicleState, VideoStatus,
+    ShellEvent, SpotifyStatus, StarlinkHistory, StarlinkMap, StarlinkStatus, TextField,
+    VehicleState, VideoStatus,
 };
 use tokio::sync::broadcast;
 
@@ -66,6 +67,8 @@ pub struct Snapshot {
     pub video: VideoStatus,
     pub sign_in_field: Option<TextField>,
     pub starlink: StarlinkStatus,
+    pub starlink_history: StarlinkHistory,
+    pub starlink_map: StarlinkMap,
     pub call: CallState,
     pub phone_lists: PhoneLists,
     pub assistant: AssistantUiState,
@@ -149,6 +152,8 @@ impl Snapshot {
             field: self.sign_in_field.clone(),
         });
         out.push(ShellEvent::Starlink(self.starlink.clone()));
+        out.push(ShellEvent::StarlinkHistory(self.starlink_history.clone()));
+        out.push(ShellEvent::StarlinkMap(self.starlink_map.clone()));
         out.push(ShellEvent::Call(self.call.clone()));
         out.push(ShellEvent::PhoneLists(self.phone_lists.clone()));
         out.push(ShellEvent::Assistant(self.assistant.clone()));
@@ -349,6 +354,8 @@ impl Hub {
             ShellEvent::Video(v) => put(&mut now.video, v.clone()),
             ShellEvent::SignInField { field } => put(&mut now.sign_in_field, field.clone()),
             ShellEvent::Starlink(v) => put(&mut now.starlink, v.clone()),
+            ShellEvent::StarlinkHistory(v) => put(&mut now.starlink_history, v.clone()),
+            ShellEvent::StarlinkMap(v) => put(&mut now.starlink_map, v.clone()),
             ShellEvent::Call(v) => put(&mut now.call, v.clone()),
             ShellEvent::PhoneLists(v) => put(&mut now.phone_lists, v.clone()),
             ShellEvent::Assistant(v) => put(&mut now.assistant, v.clone()),

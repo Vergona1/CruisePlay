@@ -460,6 +460,9 @@ fn situations() -> Vec<Situation> {
         ("bluetooth", |b| b.app.open(Screen::BluetoothSwitches)),
         ("wi-fi", |b| b.app.open(Screen::Wifi)),
         ("starlink", |b| b.app.open(Screen::Starlink)),
+        ("starlink details", |b| {
+            assert!(b.app.show_page("starlink-trouble-details"));
+        }),
         ("starlink off", |b| assert!(b.app.show_page("starlink-off"))),
         ("password", |b| assert!(b.app.show_page("wifi-typed"))),
         ("other network", |b| assert!(b.app.show_page("wifi-other"))),

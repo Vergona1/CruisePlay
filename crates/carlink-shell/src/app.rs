@@ -18,9 +18,9 @@ use carlink_core::ipc::{
 };
 use carlink_core::vehicle::MotionState;
 use carlink_core::{
-    AndroidPhase, AppId, AssistantPhase, CallState, CallStatus, ContactsRead, DishAlert,
-    DishContact, DishState, DisplayInfo, NavAction, NavApp, NavDelivery, NavOutcome, Place,
-    ServiceError, ShellCommand, StarlinkStatus, TextField, ToastLevel, WaitingCall,
+    AndroidPhase, AppId, AssistantPhase, CallState, CallStatus, ContactsRead, DisplayInfo,
+    NavAction, NavApp, NavDelivery, NavOutcome, Place, ServiceError, ShellCommand, TextField,
+    ToastLevel, WaitingCall,
 };
 
 use crate::args::{ExternalMode, Options, SIZE_RANGE};
@@ -286,6 +286,8 @@ pub struct ShellApp {
     pub(crate) places: crate::ui::places::PlacesView,
     /// The name to greet, while it is typed.
     pub(crate) typed_name: String,
+    /// The page of the Starlink dish.
+    pub(crate) starlink_view: crate::ui::starlink::StarlinkView,
     /// The device whose button was tapped once to forget it, and when, ms.
     pub(crate) forgets: Option<(String, u64)>,
     /// The finger on Home.
@@ -399,6 +401,7 @@ impl ShellApp {
             wifi: crate::ui::wifi::WifiView::default(),
             places: crate::ui::places::PlacesView::default(),
             typed_name: String::new(),
+            starlink_view: crate::ui::starlink::StarlinkView::default(),
             forgets: None,
             home_press: HomePress::Up,
             turn: crate::ui::turn::TurnWatch::default(),
@@ -958,6 +961,9 @@ impl ShellApp {
         if screen == Screen::NowPlaying && self.stack.current() != screen {
             // The first picture decides between the player and the start page.
             self.music.leave();
+        }
+        if screen == Screen::Starlink && self.stack.current() != screen {
+            self.starlink_view.begin();
         }
         self.contact_shown = None;
         self.adding_call = false;
@@ -1727,6 +1733,17 @@ impl ShellApp {
         if self.show_places_page(name) {
             return true;
         }
+        if let Some((status, history, map)) = crate::demo::dish::special(name) {
+            self.open(Screen::Starlink);
+            self.still_demo();
+            self.state.starlink = status;
+            self.state.starlink_history = history;
+            self.state.starlink_map = map;
+            let more = name.ends_with("-more");
+            self.starlink_view.details = more || name.ends_with("-details");
+            self.starlink_view.more_lines = more;
+            return true;
+        }
         let settings = match name {
             "apps" | "apps-asks" | "apps-route" => Some(SettingsPage::Apps),
             "driving" => Some(SettingsPage::Driving),
@@ -1832,29 +1849,6 @@ impl ShellApp {
                     lists.favourites_read = ContactsRead::NotYet;
                     lists.calls_read = ContactsRead::NotYet;
                 }
-            }
-            (None, "starlink-off" | "starlink-new" | "starlink-asking" | "starlink-trouble") => {
-                self.open(Screen::Starlink);
-                self.state.starlink = match name {
-                    "starlink-off" => StarlinkStatus::without_answer(DishContact::Unreachable),
-                    "starlink-new" => StarlinkStatus::without_answer(DishContact::Unreadable),
-                    "starlink-asking" => StarlinkStatus::default(),
-                    _ => StarlinkStatus {
-                        contact: DishContact::Reached,
-                        state: DishState::Obstructed,
-                        obstructed: Some(true),
-                        obstructed_pct: Some(12.0),
-                        down_bps: Some(380_000.0),
-                        latency_ms: Some(1_240.0),
-                        uptime_s: Some(100 * 3600),
-                        alerts: vec![
-                            DishAlert::UpdateWaiting,
-                            DishAlert::TooHot,
-                            DishAlert::NotUpright,
-                        ],
-                        ..StarlinkStatus::default()
-                    },
-                };
             }
             (None, "bluetooth-switches") => {
                 self.open(Screen::Bluetooth);

@@ -34,7 +34,7 @@ use crate::nav::{
     Destination, Guidance, NavAction, NavApp, NavOutcome, NavStatus, Place, PlaceSuggestion,
 };
 use crate::routine::{PlaceCard, RoutineCommand, UsualPlace};
-use crate::starlink::StarlinkStatus;
+use crate::starlink::{StarlinkHistory, StarlinkMap, StarlinkStatus};
 use crate::vehicle::{MotionState, VehicleState};
 use crate::wifi::{WifiCommand, WifiState};
 
@@ -681,6 +681,10 @@ pub enum ShellEvent {
     Video(VideoStatus),
     /// The state of the Starlink dish. Only read while its page is shown.
     Starlink(StarlinkStatus),
+    /// The last 15 minutes of the dish. Empty when nothing is known.
+    StarlinkHistory(StarlinkHistory),
+    /// Its map of the sky. Empty when there is none.
+    StarlinkMap(StarlinkMap),
     /// The text field the user tapped on the page of an app for which
     /// [`AppId::is_web_page`] holds.
     SignInField {
@@ -1049,8 +1053,23 @@ mod tests {
                 contact: crate::starlink::DishContact::Reached,
                 state: crate::starlink::DishState::Online,
                 latency_ms: Some(31.5),
-                alerts: vec![crate::starlink::DishAlert::Roaming],
+                signal: crate::starlink::DishSignal::Good,
+                alerts: vec![crate::starlink::DishAlert::MapReset],
                 ..StarlinkStatus::default()
+            }),
+            ShellEvent::StarlinkHistory(StarlinkHistory {
+                step_s: 5,
+                first: 1_000,
+                seconds: 7,
+                down_mbps: vec![Some([84.5, 120.25].into()), None],
+                ..StarlinkHistory::default()
+            }),
+            ShellEvent::StarlinkMap(StarlinkMap {
+                frame: crate::starlink::SkyFrame::North,
+                rows: 2,
+                cols: 3,
+                edge_deg: Some(80.0),
+                cells: vec![0, 0, 15, 15, 1, 0],
             }),
             ShellEvent::Android(crate::android::AndroidStatus {
                 phase: crate::android::AndroidPhase::Restarting,

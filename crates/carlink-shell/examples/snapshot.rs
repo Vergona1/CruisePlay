@@ -25,6 +25,9 @@
 //! runs over the player. `SNAPSHOT_AT=500` draws the picture 500 ms after its start. As
 //! a film (`SNAPSHOT_FILM=44`) it has 30 pictures a second to the millisecond.
 //!
+//! With `SNAPSHOT_EVENTS=file` it is told every event of that file, one in a line as the
+//! daemon sends them. So the Starlink page can be seen with the answers of a real dish.
+//!
 //! With `SNAPSHOT_FILM=8` it writes the first 8 pictures of the way to that screen,
 //! 33 ms apart, as `out-00.ppm` and so on. A name that `--screen` knows is there from
 //! the start and has no way.
@@ -283,6 +286,12 @@ fn main() -> anyhow::Result<()> {
         }
         if i == 2 {
             app.show_page(screen);
+            if let Some(file) = std::env::var_os("SNAPSHOT_EVENTS") {
+                let lines = std::fs::read_to_string(file).context("SNAPSHOT_EVENTS")?;
+                for line in lines.lines().filter(|line| !line.trim().is_empty()) {
+                    app.show_event(serde_json::from_str(line).context("SNAPSHOT_EVENTS")?);
+                }
+            }
             if let Some(event) = over_home(screen)? {
                 app.show_event(event);
             }
@@ -562,11 +571,20 @@ fn inter(path: &std::path::Path) -> std::io::Result<egui::FontDefinitions> {
 /// The pages that `ShellApp::show_page` knows.
 /// `toast` (two messages), `toast-app` (one over an app) and `unsure` (no clock, no
 /// internet) are made here.
-const PAGES: [&str; 64] = [
+const PAGES: [&str; 73] = [
     "starlink-off",
     "starlink-new",
     "starlink-asking",
+    "starlink-asking-details",
+    "starlink-details",
+    "starlink-more",
+    "starlink-young",
+    "starlink-young-details",
+    "starlink-roof",
+    "starlink-roof-details",
     "starlink-trouble",
+    "starlink-trouble-details",
+    "starlink-trouble-more",
     "places",
     "places-none",
     "places-off",
