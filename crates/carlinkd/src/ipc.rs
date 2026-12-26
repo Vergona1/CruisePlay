@@ -275,7 +275,10 @@ fn lane(command: &ShellCommand) -> Lane {
         | C::Music(
             MusicCommand::Search { .. }
             | MusicCommand::Browse { .. }
-            | MusicCommand::Picture { .. },
+            | MusicCommand::Picture { .. }
+            // It is for the song that plays now, and Spotify may take seconds: it must not
+            // wait, nor hold up the next song. The player puts several taps in order.
+            | MusicCommand::SetLiked { .. },
         )
         | C::Video(VideoCommand::Search { .. })
         | C::Spotify(SpotifyCommand::SignIn { .. })
@@ -1111,6 +1114,8 @@ pub(crate) mod tests {
         assert_eq!(lane(&ShellCommand::SwitchScreenSize), Lane::Free);
         assert_eq!(lane(&ShellCommand::Zoom { percent: 125 }), Lane::Setup);
         assert_eq!(lane(&ShellCommand::Music(MusicCommand::Next)), Lane::Music);
+        let like = MusicCommand::SetLiked { liked: true };
+        assert_eq!(lane(&ShellCommand::Music(like)), Lane::Free);
     }
 
     #[test]
