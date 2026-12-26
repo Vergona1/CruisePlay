@@ -316,7 +316,7 @@ turn_map_with_car, trip_progress, cancel_navigation)
        Waze:        waze.rs (the driver) ─► AppScreen ─► app_link.rs, TCP 2948 on the Waydroid bridge
                       ◄─ our app in Android connects out, hello with token
                     ScreenService (accessibility) ─► looks at Waze and presses its buttons
-                    TurnListener (notifications) ─► turns.rs, the next turn; off unless nav.control.turns
+                    TurnListener (notifications) ─► turns.rs, the next turn, with nav.control.turns
                     PanelWatch (Waze's turn panel, only while Waze is in front) ─► turns.rs
        Google Maps: stops and roads to avoid: the route is fired again with Google's documented URL;
                     the state of the drive: its notification, else its screen
@@ -1586,6 +1586,25 @@ telephony format) nothing preempts media, so the daemon pauses the active player
 `CallState::status` is not `Idle` and resumes it afterwards.
 
 ---
+
+### 6.1 Turns on the car's own displays
+
+`directions.rs` decides whether turns may go to the car. Nobody has seen a car take them from us, so the first ones of
+each connection are a **trial**. They wait until the switch (`iap2.guidance`) is on, the car has asked, a route runs, CarPlay has a picture,
+and the trial is noted in `<data_dir>/car-directions.json`. When the card does not take the note, no turns go out.
+The trial is passed when the car acknowledged the first turns and CarPlay went on for 30 s; the note goes away.
+
+| What happens in the trial | Next connections |
+|---|---|
+| The car resets the link, starts it over or breaks its rules, not in Park | no turns |
+| The pipe closes, the car falls silent or asleep, CarPlay loses its picture, the power goes, or the car ends the link in Park. Ignition off, an engine start and a pulled cable look the same | the next one without turns. When that one has run for 30 s, the one after it has one more trial; a second break means no turns |
+| We stop, or switch turns off | as before |
+
+After the trial a break counts only when the car itself ends the link within 10 s of a turn and the car is known to drive.
+"No turns" lasts until another build of the program runs or somebody taps the switch, which then shows as off with the reason. A tap also counts on the
+running connection.
+
+Turns never fill a queue: they use at most half of the commands channel, and the session sends one message at a time, only on a quiet link.
 
 ## 7. Threading, latency and RAM
 

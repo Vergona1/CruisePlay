@@ -199,7 +199,7 @@ else, except `1Dxx` and `AAxx`.
 | `4154` | Wants call state | flags 0 to 4, 6 to 12 | `4155` |
 | `4157` | Wants phone state | flags 0, 1, 2, 4 to 17 | `4158` |
 | `4170` | Wants lists | 1 group, 3 u16, 4 u8, 6 group, 8 u16 | `4171`, "none" |
-| `5200` | Wants turns | 0 u16 display, twice. Flags 1, 2, 5 | none, guidance is off. The log says "unhandled" |
+| `5200` | Wants turns | 0 u16 display, twice. Flags 1, 2, 5 | nothing before the first route, then `5202` and `5201` ([section 3.5](#35-turns-on-the-cars-own-displays), CODE) |
 | `A101` | Vehicle status | [section 10.1](#101-vehicle-status) | none |
 | `FFFB` | Position | 0 text, one or more sentences | none |
 
@@ -262,16 +262,26 @@ After `AA05` we send, in this order: `4E0C`, `4E0A`, `4E09`, `4E0E`, `FFFA`, `A1
 
 ### 3.5 Turns on the car's own displays
 
-**CODE, off by default, never tried in the truck.** SYNC 4 asks for turns at every start (SEEN), so this is a promising
-[experiment](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments). Code: [guidance.rs](../crates/carlink-iap2/src/guidance.rs).
+**CODE, on by default, never tried in the truck.** SYNC 4 asks for turns at every start (SEEN), so this is a promising
+[experiment](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments). Code: [guidance.rs](../crates/carlink-iap2/src/guidance.rs) for the messages,
+[directions.rs](../crates/carlinkd/src/directions.rs) for when they may go out.
 
 - **Display**, a group in field 30 of `1D01`: 0 u16 id, longest texts in bytes for 2 road, 3 destination, 4 road of a turn, and 6 most turns.
 - **`5201` overview**: 0 display, 1 u8 state (0 none, 1 active, 2 arrived, 3 loading, 4 locating, 5 new route), 3 road, 4 destination, 5 u64 arrival, 6 u64 seconds
-  left, 7 u32 metres left with 8 text and 9 unit, 10 u32 metres to the turn with 11 text and 12 unit, 13 list of turn numbers, 14 u16 count, 20 bool.
+  left, 7 u32 metres left with 8 text and 9 unit, 10 u32 metres to the turn with 11 text and 12 unit, 13 list of turn numbers, 14 u16 count, 19 name of the app, 20 bool.
 - **`5202` one turn**: 0 display, 1 u16 number, 3 u8 kind, 4 road, 5 u32 metres, 6 text, 7 unit.
 - **Kinds**: 0 unknown, 1 left, 2 right, 4 U-turn, 5 straight, 6 roundabout, 12 arrive, 22 and 23 exit left and right, 28 to 46 roundabout exit 1 to 19, 47 and 48 sharp left and
-  right, 49 and 50 slight left and right. **Units**: 1 miles, 4 feet.
-- We send new turns first, then the overview, once a second at most and ten turns at most.
+  right, 49 and 50 slight left and right. **Units**: 0 km, 1 miles, 2 m, 4 feet.
+- We send new turns first, then the overview, once a second at most and ten turns at most. 13 holds only the turn to show now. 14 is one more than the
+  highest number so far, because an open source receiver, [LIVI](https://github.com/f-io/LIVI), drops every turn from the count on and every turn
+  before the first in the list. Whether SYNC 4 does the same is ASSUMED.
+- **19 and 20** go out only when the car set flag 1 or 2 in `5200` (SEEN: it sets 1, 2 and 5). We have nothing for 5, the charge of an electric car.
+- **State 0** takes a route off the displays: at once when the app stops telling it, 5 s after the last telling, and 10 s after "arrived".
+- One message at a time, and only while nothing else waits or is unacknowledged. All other messages go first.
+
+**First drive, what the log says** (no roads, no places). In this order: `the car's own displays ask for turns`, `the first turns go to the car's own displays`,
+`the car acknowledged the first turns`, and after 30 s `the car took the turns for its displays, and CarPlay still runs`. The last two mean that the messages did no
+harm, not that a display drew them: look at the cluster. `want no more turns` soon after the first ones means that the car gave up on them.
 
 ---
 

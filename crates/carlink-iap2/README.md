@@ -44,8 +44,9 @@ Events the daemon should handle:
 - `Hid(CarHidMessage)`: 0x6800, 0x6802 and 0x6803, the raw descriptor and
   reports. Decoding is up to `carlink-airplay`.
 - `RouteGuidance { wanted }`: the car's own displays want the next turns
-  (0x5200), or no longer (0x5203). Only with `guidance` or `guidance_demo`;
-  with both off 0x5200 is reported as `Unhandled`.
+  (0x5200), or no longer (0x5203).
+- `GuidanceTaken`: the car acknowledged every message about the first route of
+  this link. What its displays draw nobody tells.
 - `Unhandled { id, payload }`: a message this crate does not act on, or one of
   the three kinds above that could not be decoded. Once per id and session.
   `payload` is the whole encoded message; decode it with
@@ -74,24 +75,29 @@ burst. Other messages the car does not list are logged once and dropped.
 `RouteGuidance(Some(route))` gives the next turns to the displays the car asked
 for: at most once a second, and only what changed (spec 02 §6.9). It may be sent
 before the car asks. Send it again at least every 3 s, also when nothing
-changed: after 8 s without it the car is told that there is no route.
+changed: after 5 s without it the car is told that there is no route.
 `Guidance::counted_down` says what may still be shown of an old reading.
-`RouteGuidance(None)` clears the displays at once.
+`RouteGuidance(None)` clears the displays at once. `MetricUnits(true)` tells the
+distances in kilometres and metres.
+
+These messages do not wait in the send queue. The session takes one at a time,
+and only while nothing else waits or is unacknowledged. So they never hold up
+another message, and a route that is over goes before what still waits.
 
 A direction that is not certain is `TurnKind::Unknown`. "Keep left" and "keep
 right" have no kind, because the spec has no name for their codes: they are
 `Unknown` too.
 
-Both switches are off by default. The command is then ignored and nothing new
-goes to the car.
+Without this command nothing about routes goes to the car. When to send it is up
+to `carlinkd` ([ARCHITECTURE 6.1](../../docs/ARCHITECTURE.md#61-turns-on-the-cars-own-displays)):
 
-- `guidance`: turns are sent, and 0x5200 without a route is answered with "no
-  route". Real turns come from `carlink-apps`, and only when `nav.control.turns` is on
-  as well (off by default).
+- `guidance` (on by default, a switch in the settings): real turns, which come from
+  `carlink-apps` while `nav.control.turns` is on as well.
 - `guidance_demo`: `carlinkd` shows a made-up route of 60 s, once for each link,
   from when the car asks and stands still: straight, left, right, the second
   exit of a roundabout, arrival. Every name begins with "TEST". It ends at the
-  first movement, or when the speed is no longer known. Plug the cable in again
+  first movement, or when the speed is no longer known. Off by default; no real
+  turns are sent meanwhile. Plug the cable in again
   to repeat it.
 
 ### Re-attach
@@ -128,7 +134,7 @@ From `carlink_core::config::Iap2Config`:
 | `initial_retransmit_ms`, `max_negotiation_rounds` | Link tuning. |
 | `link_open_deadline_ms`, `identification_deadline_ms`, `authentication_deadline_ms` | Bring-up deadlines. |
 | `link.max_outstanding`, `link.max_packet_len` | Send-side caps. |
-| `guidance`, `guidance_demo` | The next turns on the car's own displays (see "Turns"). Off. |
+| `guidance`, `guidance_demo` | The next turns on the car's own displays (see "Turns"). On; the made-up route is off. |
 | `trace_packets`, `trace_messages` | Packet (with hex dump) and message tracing. |
 
 The remaining keys are the switches under "Tunables".
@@ -238,7 +244,7 @@ first-contact log if a car disagrees:
   later 0xAE00 be answered again.
 - Turns (`guidance_demo`, parked): what each display draws for each kind of
   turn, whether it takes the order, the pace and the texts, and whether lengths
-  count bytes. A wrong arrow or a disturbed link: switch it off.
+  count bytes. A wrong arrow: switch it off.
 - Vehicle status units are unconfirmed; the integers are passed through.
 
 ## Not implemented

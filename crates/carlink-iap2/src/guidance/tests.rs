@@ -19,17 +19,15 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(guidance: bool, demo: bool) -> Self {
-        Self::with(guidance, demo, |_| {})
+    fn new() -> Self {
+        Self::with(|_| {})
     }
 
-    fn with(guidance: bool, demo: bool, prepare: impl FnOnce(&mut FakeCar)) -> Self {
+    fn with(prepare: impl FnOnce(&mut FakeCar)) -> Self {
         let cfg = Iap2Config {
             device_uuid: Some("00000000-0000-4000-8000-000000000001".into()),
             // The name in the recorded hash below.
             device_name: "FordPiLink".into(),
-            guidance,
-            guidance_demo: demo,
             ..Iap2Config::default()
         };
         let now = Instant::now();
@@ -159,7 +157,7 @@ fn list(message: &Message) -> Vec<u16> {
 
 #[test]
 fn the_bytes_are_those_of_the_specification() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.route(Some(Guidance {
         state: GuidanceState::Active,
         app: None,
@@ -220,15 +218,13 @@ fn the_bytes_are_those_of_the_specification() {
 
 #[test]
 fn the_car_may_ask_before_and_after_the_route_starts() {
-    let mut before = Rig::new(true, false);
+    let mut before = Rig::new();
     before.ask(&[1, 2]);
-    let told = before.told();
-    assert_eq!(shape(&told), [(UPDATE, 1), (UPDATE, 2)]);
-    assert_eq!(states(&told), [Some(0), Some(0)]);
     before.wait(1_000);
+    assert_eq!(before.told(), [], "nothing before the first route");
     before.route(Some(two_turns()));
 
-    let mut after = Rig::new(true, false);
+    let mut after = Rig::new();
     after.route(Some(two_turns()));
     assert_eq!(after.told(), []);
     after.ask(&[1, 2]);
@@ -237,7 +233,8 @@ fn the_car_may_ask_before_and_after_the_route_starts() {
         let told = rig.told();
         let one = |display| [(TURN, display), (TURN, display), (UPDATE, display)];
         assert_eq!(shape(&told), [one(1), one(2)].concat());
-        assert_eq!(list(&told[2]), [0, 1]);
+        assert_eq!(list(&told[2]), [0], "the turn to show now");
+        assert_eq!(told[2].u16_value(update::TURN_COUNT), Some(2));
         assert_eq!(told[0].u8_value(3), Some(1));
         assert_eq!(told[1].u8_value(3), Some(29));
         assert!(told[2].has(update::ROAD));
@@ -248,7 +245,7 @@ fn the_car_may_ask_before_and_after_the_route_starts() {
 
 #[test]
 fn only_changes_are_told_and_at_most_once_a_second() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.ask(&[1]);
     rig.wait(1_000);
     rig.told();
@@ -278,7 +275,7 @@ fn only_changes_are_told_and_at_most_once_a_second() {
 
 #[test]
 fn a_passed_turn_leaves_the_list_and_only_new_turns_are_told() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.ask(&[1]);
     rig.wait(1_000);
     rig.route(Some(two_turns()));
@@ -292,19 +289,46 @@ fn a_passed_turn_leaves_the_list_and_only_new_turns_are_told() {
     assert_eq!(shape(&told), [(TURN, 1), (UPDATE, 1)]);
     assert_eq!(told[0].u16_value(1), Some(2));
     assert_eq!(told[0].u8_value(3), Some(12));
-    assert_eq!(list(&told[1]), [1, 2]);
-    // A turn whose direction is lost is told again, without an arrow.
+    assert_eq!(list(&told[1]), [1]);
+    assert_eq!(told[1].u16_value(update::TURN_COUNT), Some(3));
+    // A turn whose direction is lost is told again, without an arrow and with a
+    // number of its own.
     rig.wait(1_000);
     route.turns[0].kind = TurnKind::Unknown;
     rig.route(Some(route));
     let told = rig.told();
     assert_eq!(told[0].u8_value(3), Some(0));
     assert_eq!(told[0].text_value(4).as_deref(), Some("TEST B"));
+    assert_eq!(list(told.last().unwrap()), [3]);
+}
+
+#[test]
+fn a_later_turn_that_changes_takes_the_place_of_the_old_one() {
+    let mut rig = Rig::new();
+    rig.ask(&[1]);
+    rig.route(Some(two_turns()));
+    rig.told();
+    rig.wait(1_000);
+    let mut route = two_turns();
+    route.turns[1] = turn(TurnKind::Right, "TEST C");
+    rig.route(Some(route.clone()));
+    let told = rig.told();
+    assert_eq!(shape(&told), [(TURN, 1)], "the list and the count stay");
+    assert_eq!(told[0].u16_value(1), Some(1));
+    // Another route: no number of the old one comes again.
+    rig.wait(1_000);
+    route.turns = vec![turn(TurnKind::UTurn, "TEST D")];
+    rig.route(Some(route));
+    let told = rig.told();
+    assert_eq!(shape(&told), [(TURN, 1), (UPDATE, 1)]);
+    assert_eq!(told[0].u16_value(1), Some(2));
+    assert_eq!(list(&told[1]), [2]);
+    assert_eq!(told[1].u16_value(update::TURN_COUNT), Some(3));
 }
 
 #[test]
 fn a_stopped_display_hears_nothing_until_it_asks_again() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.route(Some(two_turns()));
     rig.ask(&[1, 2]);
     rig.told();
@@ -337,12 +361,12 @@ fn a_stopped_display_hears_nothing_until_it_asks_again() {
 
 #[test]
 fn a_route_that_is_not_told_again_is_cleared() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.ask(&[1]);
     rig.wait(1_000);
     rig.route(Some(two_turns()));
     rig.told();
-    rig.wait(7_900);
+    rig.wait(4_900);
     assert_eq!(rig.told(), []);
     rig.wait(100);
     assert_eq!(states(&rig.told()), [Some(0)]);
@@ -353,12 +377,12 @@ fn a_route_that_is_not_told_again_is_cleared() {
     rig.route(Some(two_turns()));
     rig.wait(9_000);
     rig.ask(&[1]);
-    assert_eq!(states(&rig.told()), [Some(0)]);
+    assert_eq!(rig.told(), []);
 }
 
 #[test]
 fn a_route_that_is_told_again_unchanged_stays_without_more_messages() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.ask(&[]);
     rig.route(Some(two_turns()));
     rig.wait(1_500);
@@ -374,7 +398,7 @@ fn a_route_that_is_told_again_unchanged_stays_without_more_messages() {
 
 #[test]
 fn a_lost_route_is_cleared_at_once() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.ask(&[1]);
     rig.wait(1_000);
     rig.route(Some(two_turns()));
@@ -391,7 +415,7 @@ fn a_lost_route_is_cleared_at_once() {
 
 #[test]
 fn a_value_that_is_no_longer_known_does_not_stay() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.ask(&[1]);
     rig.wait(1_000);
     rig.route(Some(two_turns()));
@@ -421,12 +445,12 @@ fn a_value_that_is_no_longer_known_does_not_stay() {
 
 #[test]
 fn twelve_turns_become_ten() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.route(Some(many(12)));
     rig.ask(&[1]);
     let told = rig.told();
     assert_eq!(told.len(), 11);
-    assert_eq!(list(&told[10]), (0..10).collect::<Vec<u16>>());
+    assert_eq!(list(&told[10]), [0]);
     assert_eq!(told[10].u16_value(update::TURN_COUNT), Some(10));
     // One passed: the eleventh follows.
     rig.wait(1_000);
@@ -436,7 +460,8 @@ fn twelve_turns_become_ten() {
     let told = rig.told();
     assert_eq!(shape(&told), [(TURN, 1), (UPDATE, 1)]);
     assert_eq!(told[0].text_value(4).as_deref(), Some("TEST 10"));
-    assert_eq!(list(&told[1]), (1..11).collect::<Vec<u16>>());
+    assert_eq!(told[0].u16_value(1), Some(10));
+    assert_eq!(list(&told[1]), [1]);
 }
 
 #[test]
@@ -494,7 +519,7 @@ fn names_are_cut_at_the_end_of_a_letter() {
 
 #[test]
 fn each_display_gets_names_of_its_own_length() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     let mut route = many(1);
     route.turns[0].road = Some("Avenida José Martínez".into());
     route.road.clone_from(&route.turns[0].road);
@@ -533,7 +558,7 @@ fn a_roundabout_without_a_known_exit_has_no_number() {
 
 #[test]
 fn a_restarted_link_is_asked_anew_and_gets_the_route() {
-    let mut rig = Rig::new(true, false);
+    let mut rig = Rig::new();
     rig.route(Some(two_turns()));
     rig.ask(&[1]);
     rig.told();
@@ -547,7 +572,7 @@ fn a_restarted_link_is_asked_anew_and_gets_the_route() {
 
 #[test]
 fn a_car_that_does_not_take_the_turns_gets_nothing() {
-    let mut rig = Rig::with(true, false, |car| {
+    let mut rig = Rig::with(|car| {
         // The list alone would name turns the car never got.
         car.accepted_override = Some(vec![UPDATE]);
     });
@@ -558,50 +583,195 @@ fn a_car_that_does_not_take_the_turns_gets_nothing() {
     assert_eq!(rig.session.state(), Iap2State::Ready);
 }
 
-#[test]
-fn what_did_not_go_out_is_told_later() {
-    let now = Instant::now();
-    let mut guidance = RouteGuidance::new(false);
+/// Every message that is due at `now`.
+fn due(guidance: &mut RouteGuidance, now: Instant) -> Vec<Message> {
+    std::iter::from_fn(|| guidance.next(now)).collect()
+}
+
+/// One display that asked.
+fn asked() -> RouteGuidance {
+    let mut guidance = RouteGuidance::default();
     let display = Param::raw(0, &[0, 1]);
     let ident = Message::new(id::IDENTIFICATION_INFORMATION)
         .group(30, &[display])
         .unwrap();
     guidance.set_displays(&ident);
     guidance.start(&Message::new(id::START_ROUTE_GUIDANCE_UPDATES));
-    assert_eq!(guidance.due(now), [], "no answer without a route");
+    guidance
+}
+
+#[test]
+fn what_did_not_go_out_is_told_later() {
+    let now = Instant::now();
+    let mut guidance = asked();
+    assert_eq!(due(&mut guidance, now), [], "no answer without a route");
     guidance.set(Some(two_turns()), now);
-    let first = guidance.due(now);
+    let first = due(&mut guidance, now);
     assert_eq!(first.len(), 3);
     guidance.retry(now);
-    assert_eq!(guidance.due(now), []);
+    assert_eq!(due(&mut guidance, now), []);
     assert_eq!(guidance.next_deadline(), Some(now + INTERVAL));
-    assert_eq!(guidance.due(now + INTERVAL), first);
+    assert_eq!(due(&mut guidance, now + INTERVAL), first);
     // The end of a route is not lost either.
     guidance.set(None, now + INTERVAL);
-    let end = guidance.due(now + INTERVAL);
+    let end = due(&mut guidance, now + INTERVAL);
     assert_eq!(states(&end), [Some(0)]);
     guidance.retry(now + INTERVAL);
-    assert_eq!(guidance.due(now + 2 * INTERVAL), end);
-    assert_eq!(guidance.due(now + 3 * INTERVAL), []);
+    assert_eq!(due(&mut guidance, now + 2 * INTERVAL), end);
+    assert_eq!(due(&mut guidance, now + 3 * INTERVAL), []);
     assert_eq!(guidance.next_deadline(), None);
 }
 
 #[test]
-fn the_demo_alone_does_not_answer_without_a_route() {
-    let mut rig = Rig::new(false, true);
-    rig.ask(&[1, 2]);
-    assert_eq!(rig.told(), []);
-    assert_eq!(rig.wanted(), [true]);
+fn the_end_of_a_route_overtakes_what_still_waits() {
+    let now = Instant::now();
+    let mut guidance = asked();
+    guidance.set(Some(many(10)), now);
+    assert_eq!(guidance.next(now).unwrap().id, TURN);
+    guidance.set(None, now);
+    let rest = due(&mut guidance, now);
+    assert_eq!(states(&rest), [Some(0)]);
+    assert_eq!(rest.len(), 1);
+    // Also when nobody says that it ended.
+    let later = now + INTERVAL;
+    guidance.set(Some(many(10)), later);
+    guidance.next(later).unwrap();
+    assert_eq!(states(&due(&mut guidance, later + LIFE)), [Some(0)]);
+}
+
+#[test]
+fn arrived_does_not_stay() {
+    let mut rig = Rig::new();
+    rig.ask(&[1]);
     rig.route(Some(two_turns()));
-    assert_eq!(rig.told().len(), 6);
-    rig.route(None);
-    assert_eq!(states(&rig.told()), [Some(0), Some(0)]);
+    let there = Guidance {
+        state: GuidanceState::Arrived,
+        ..Guidance::default()
+    };
+    let mut told = Vec::new();
+    // The app goes on saying it.
+    for _ in 0..30 {
+        rig.wait(1_000);
+        rig.route(Some(there.clone()));
+        told.extend(rig.told());
+    }
+    let states = states(&told);
+    assert_eq!(states.first(), Some(&Some(1)), "the route before it");
+    assert!(states.contains(&Some(2)));
+    assert_eq!(states.last(), Some(&Some(0)));
+    assert_eq!(states.iter().filter(|s| **s == Some(2)).count(), 1);
+    // A new route is shown again.
+    rig.route(Some(two_turns()));
+    rig.wait(1_000);
+    assert_eq!(rig.told().last().unwrap().u8_value(update::STATE), Some(1));
+}
+
+/// Takes what the phone sends without an answer, and returns its messages. One
+/// that is only repeated counts once: `last` is the number of the last packet.
+fn unanswered(rig: &mut Rig, last: &mut Option<u8>) -> Vec<u16> {
+    let mut sent = Vec::new();
+    while let Some(block) = rig.session.poll_transmit() {
+        // Header, checksum, 40 40, length, id.
+        if block.len() > 15 && last.is_none_or(|last| crate::link::after(block[5], last)) {
+            *last = Some(block[5]);
+            sent.push(u16::from_be_bytes([block[13], block[14]]));
+        }
+    }
+    sent
+}
+
+#[test]
+fn turns_never_stand_in_the_way_of_other_messages() {
+    let mut rig = Rig::new();
+    rig.ask(&[1, 2]);
+    // The car does not acknowledge anything for now.
+    rig.session.handle_timeout(rig.now);
+    let route = Iap2Command::RouteGuidance(Some(many(10)));
+    rig.session.send(route.clone()).unwrap();
+    let mut last = None;
+    assert_eq!(unanswered(&mut rig, &mut last), [TURN], "one at a time");
+    for title in ["A", "B"] {
+        rig.session.send(route.clone()).unwrap();
+        let playing = NowPlayingUpdate {
+            title: title.into(),
+            ..Default::default()
+        };
+        rig.now += Duration::from_millis(600);
+        rig.session.handle_timeout(rig.now);
+        rig.session.send(Iap2Command::NowPlaying(playing)).unwrap();
+        assert_eq!(unanswered(&mut rig, &mut last), [id::NOW_PLAYING_UPDATE]);
+        let next = rig.session.next_deadline().unwrap();
+        assert!(next > rig.now, "nothing to do but to wait");
+    }
+}
+
+#[test]
+fn the_daemon_hears_when_the_car_took_the_first_turns() {
+    let mut rig = Rig::new();
+    rig.ask(&[1]);
+    let taken = |rig: &Rig| {
+        let taken = |e: &&Iap2Event| matches!(e, Iap2Event::GuidanceTaken);
+        rig.events.iter().filter(taken).count()
+    };
+    assert_eq!(taken(&rig), 0);
+    rig.route(Some(two_turns()));
+    rig.wait(1_000);
+    rig.route(Some(many(3)));
+    assert_eq!(taken(&rig), 1);
+}
+
+#[test]
+fn the_name_of_the_app_goes_to_a_car_that_asked_for_it() {
+    let mut route = two_turns();
+    route.app = Some(carlink_core::nav::NavApp::GoogleMaps);
+    let mut rig = Rig::new();
+    rig.ask(&[1]);
+    rig.route(Some(route.clone()));
+    let name = |m: &Message| m.text_value(update::SOURCE_NAME);
+    let told = rig.told();
+    assert_eq!(name(told.last().unwrap()).as_deref(), Some("Google Maps"));
+    // This one set no flag at all.
+    let now = Instant::now();
+    let mut plain = asked();
+    plain.set(Some(route), now);
+    let told = due(&mut plain, now);
+    let last = told.last().unwrap();
+    assert!(!last.has(update::SOURCE_NAME) && !last.has(update::SUPPORTS_GUIDANCE));
+}
+
+#[test]
+fn other_units_are_told_with_the_route_from_its_start() {
+    let mut rig = Rig::new();
+    rig.ask(&[1]);
+    rig.route(Some(two_turns()));
+    rig.told();
+    rig.wait(1_000);
+    rig.session.send(Iap2Command::MetricUnits(true)).unwrap();
+    rig.exchange();
+    rig.wait(1_000);
+    let told = rig.told();
+    assert_eq!(states(&told), [Some(0), Some(1)]);
+    let last = told.last().unwrap();
+    assert_eq!(last.text_value(11).as_deref(), Some("800"));
+    assert_eq!(last.u8_value(12), Some(2));
+    let cases = [
+        (0, "0", 2),
+        (94, "90", 2),
+        (95, "100", 2),
+        (974, "950", 2),
+        (975, "1.0", 0),
+        (9_940, "9.9", 0),
+        (9_960, "10", 0),
+    ];
+    for (metres, text, unit) in cases {
+        assert_eq!(shown_metric(metres), (text.to_owned(), unit), "{metres} m");
+    }
 }
 
 /// The count and the hash are those of a phone that knows nothing of turns.
 #[test]
-fn with_both_switches_off_the_phone_says_nothing_new() {
-    let mut rig = Rig::new(false, false);
+fn without_a_route_the_phone_says_nothing_new() {
+    let mut rig = Rig::new();
     for second in 1..=12 {
         rig.wait(1_000);
         match second {
@@ -609,7 +779,9 @@ fn with_both_switches_off_the_phone_says_nothing_new() {
             9 => rig.car.stop_turns(&[1, 2]),
             _ => {}
         }
-        rig.route((second % 4 != 0).then(two_turns));
+        if second % 4 == 0 {
+            rig.route(None);
+        }
         let playing = NowPlayingUpdate {
             title: format!("Song {second}"),
             playing: true,
@@ -630,7 +802,5 @@ fn with_both_switches_off_the_phone_says_nothing_new() {
     let recorded = "b4 d8 62 f1 9a f0 75 ea 6c 1d 2c b4 97 68 2c 78 \
                     2f 5c e7 88 49 a3 01 df 85 b4 fb f6 f8 82 bb b6";
     assert_eq!(hash.finalize().as_slice(), hex(recorded));
-    assert!(rig.wanted().is_empty());
-    let unhandled = |e: &&Iap2Event| matches!(e, Iap2Event::Unhandled { id: 0x5200, .. });
-    assert_eq!(rig.events.iter().filter(unhandled).count(), 1);
+    assert_eq!(rig.wanted(), [true, false]);
 }

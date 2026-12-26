@@ -174,12 +174,14 @@ pub enum Iap2Event {
     Seek(SeekTo),
     /// 0x6800, 0x6802 and 0x6803: HID from the car over iAP2.
     Hid(CarHidMessage),
-    /// 0x5200 and 0x5203: the car wants the next turns, or no longer. Only
-    /// with `iap2.guidance` or `iap2.guidance_demo`.
+    /// 0x5200 and 0x5203: the car wants the next turns, or no longer.
     RouteGuidance {
         /// At least one display wants them.
         wanted: bool,
     },
+    /// The car has acknowledged every message about the first route of this link. It
+    /// says nothing about what the displays draw.
+    GuidanceTaken,
     /// A message this crate does not act on, or one it could not decode: id
     /// and raw bytes, once per id and session.
     Unhandled {
@@ -206,10 +208,12 @@ pub enum Iap2Command {
         /// `true` when the wired CarPlay path is available.
         wired: bool,
     },
-    /// The next turns, or no route. Ignored unless `iap2.guidance` or
-    /// `iap2.guidance_demo` is on. A route that is not sent again within 8 s
-    /// is taken off the car's displays.
+    /// The next turns, or no route. A route that is not sent again within 5 s
+    /// is taken off the car's displays. Without this command nothing about routes
+    /// is ever sent: `iap2.guidance` is the daemon's business.
     RouteGuidance(Option<Guidance>),
+    /// Distances to turns in kilometres and metres, not in miles and feet.
+    MetricUnits(bool),
     /// Stop the session.
     RequestStop,
 }

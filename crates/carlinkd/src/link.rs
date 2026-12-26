@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use carlink_airplay::hid::CarHidDecoder;
 use carlink_airplay::{CarPlayHandle, LinkStuck, LinkUp};
-use carlink_core::config::{Iap2Config, Iap2StartStrategy};
+use carlink_core::config::{CurrentConfig, Iap2Config, Iap2StartStrategy};
 use carlink_core::nav::Guidance;
 use carlink_core::time::mono_ms;
 use carlink_core::{
@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::calls::Request;
+use crate::directions::{Break, Directions, Teller};
 use crate::hub::Hub;
 use crate::media::Media;
 use crate::report;
@@ -57,6 +58,10 @@ pub struct Link {
     pub media: Media,
     /// The next turn of the navigation app, when it is read.
     pub turns: Option<watch::Receiver<Option<Guidance>>>,
+    /// Whether those may go to the car's own displays.
+    pub directions: Arc<Directions>,
+    /// The switches as they are now.
+    pub settings: CurrentConfig,
     /// Replaces the car's own hint once iAP2 is ready (`--simulate`).
     pub fixed_hint: Option<CarPlayStartHint>,
     pub milestones: Arc<Milestones>,
@@ -109,10 +114,12 @@ async fn host_phase(
             biased;
             () = shutdown.wait() => break "the daemon stops".to_owned(),
             () = phase_ended(&mut session.ended) => {
+                current.broke();
                 break format!("the USB side ended it: {:?}", *session.ended.borrow());
             }
             next = session.reattached.recv() => match next {
                 Some(again) => {
+                    current.broke();
                     tracing::info!(generation = again.generation, "the car came back; starting over");
                     was_ready |= current.used().is_some();
                     current.finish().await;
@@ -124,12 +131,15 @@ async fn host_phase(
                 // The car left the bus. The USB side now either sends a new
                 // attachment or ends the phase.
                 Over::Iap2(Some(LinkDownReason::TransportClosed)) => {
+                    current.broke();
                     tracing::info!("iAP2 ended: the USB pipe closed; waiting for the USB side");
                 }
                 Over::Iap2(reason) => {
+                    current.broke();
                     break format!("iAP2 ended ({reason:?}); starting the USB phase again");
                 }
                 Over::Stuck(stuck) => {
+                    current.broke();
                     if !stuck.streamed {
                         *trial = current.used().map(other);
                     }
@@ -180,6 +190,9 @@ struct Attachment {
     iap2: Option<JoinHandle<Option<LinkDownReason>>>,
     stuck: Option<oneshot::Receiver<LinkStuck>>,
     signals: Arc<Signals>,
+    directions: Arc<Directions>,
+    /// Its number there.
+    connection: u64,
 }
 
 impl Attachment {
@@ -210,14 +223,30 @@ impl Attachment {
         ) {
             tracing::error!("the CarPlay service does not take the new link");
         }
-        let iap2 = tokio::spawn(iap2(link.clone(), pipe, signals.clone(), trial, listener));
+        let connection = link.directions.connect();
+        let iap2 = iap2(
+            link.clone(),
+            pipe,
+            signals.clone(),
+            trial,
+            connection,
+            listener,
+        );
+        let iap2 = tokio::spawn(iap2);
         Self {
             ended,
             stop,
             iap2: Some(iap2),
             stuck: Some(stuck),
             signals,
+            directions: link.directions.clone(),
+            connection,
         }
+    }
+
+    /// Something other than us ended it. What the car itself said came before this.
+    fn broke(&self) {
+        self.directions.broke(self.connection, Break::Unclear);
     }
 
     /// The start strategy iAP2 got ready with, if it did.
@@ -258,6 +287,10 @@ impl Attachment {
     }
 
     async fn finish(mut self) {
+        // First: what follows must not look like a break. A slow card must not hold
+        // up the end.
+        let let_go = self.directions.let_go(self.connection);
+        let _ = tokio::time::timeout(Duration::from_secs(1), let_go).await;
         self.ended.send_replace(true);
         self.stop.trigger();
         if let Some(mut task) = self.iap2.take()
@@ -305,6 +338,7 @@ async fn iap2(
     pipe: BytePipe,
     signals: Arc<Signals>,
     trial: Option<Iap2StartStrategy>,
+    connection: u64,
     stop: Shutdown,
 ) -> Option<LinkDownReason> {
     let (events_tx, events) = mpsc::channel(64);
@@ -312,7 +346,8 @@ async fn iap2(
     let cfg = iap2_config(&link.cfg, trial).await;
     let driver = carlink_iap2::run(cfg, pipe, events_tx, commands_rx, stop);
     let on_trial = trial.is_some();
-    let (ended, ()) = tokio::join!(driver, listen(&link, events, commands, &signals, on_trial));
+    let listen = listen(&link, events, commands, &signals, on_trial, connection);
+    let (ended, ()) = tokio::join!(driver, listen);
     ended
         .inspect_err(|e| tracing::error!(error = %e, "iAP2 failed"))
         .ok()
@@ -331,6 +366,7 @@ async fn listen(
     commands: mpsc::Sender<Iap2Command>,
     signals: &Signals,
     mut on_trial: bool,
+    connection: u64,
 ) {
     let mut bus = link.events.subscribe();
     let display = link
@@ -357,15 +393,28 @@ async fn listen(
                         old.abort();
                     }
                     let report = report::run(link.hub.clone(), commands.clone());
-                    let demo = link.cfg.iap2.guidance_demo.then(|| {
-                        let bus = link.vehicle_bus.clone();
-                        report::demo(bus, turns_wanted.subscribe(), commands.clone())
-                    });
                     // Only one of the two may tell a route.
-                    let real = link.cfg.iap2.guidance && demo.is_none();
-                    let turns = link.turns.clone().filter(|_| real).map(|turns| {
-                        report::turns(turns, turns_wanted.subscribe(), commands.clone())
+                    let mut turns = link.turns.clone();
+                    let demo = link.cfg.iap2.guidance_demo.then(|| {
+                        let (route, routes) = watch::channel(None);
+                        turns = Some(routes);
+                        let (bus, hub) = (link.vehicle_bus.clone(), link.hub.clone());
+                        let ready = move || {
+                            hub.read(|s| s.link.phase == LinkPhase::Streaming)
+                        };
+                        report::demo(bus, ready, turns_wanted.subscribe(), route)
                     });
+                    let teller = Teller {
+                        directions: link.directions.clone(),
+                        connection,
+                        hub: link.hub.clone(),
+                        events: link.events.clone(),
+                        settings: link.settings.clone(),
+                        demo: demo.is_some(),
+                        wanted: turns_wanted.subscribe(),
+                        commands: commands.clone(),
+                    };
+                    let turns = turns.map(|turns| teller.run(turns));
                     reports = Some(tokio::spawn(async move {
                         let demo = async {
                             if let Some(demo) = demo {
@@ -388,13 +437,20 @@ async fn listen(
                 Some(Iap2Event::RouteGuidance { wanted }) => {
                     turns_wanted.send_replace(wanted);
                 }
+                Some(Iap2Event::GuidanceTaken) => link.directions.taken(connection),
                 Some(Iap2Event::LinkRestarted) => {
+                    link.directions.broke(connection, Break::Refused);
                     turns_wanted.send_replace(false);
                     // The old address may be wrong now; the car tells it again.
                     signals.hint.send_replace(None);
                     signals.ready.send_replace(None);
                 }
-                Some(event) => on_event(link, event),
+                Some(event) => {
+                    if let Iap2Event::Down(reason) = &event {
+                        link.directions.link_down(connection, reason);
+                    }
+                    on_event(link, event);
+                }
                 None => break,
             },
             event = bus.recv() => match event {
@@ -505,6 +561,7 @@ fn on_event(link: &Arc<Link>, event: Iap2Event) {
         | Iap2Event::CarPlayStart(_)
         | Iap2Event::LinkRestarted
         | Iap2Event::RouteGuidance { .. }
+        | Iap2Event::GuidanceTaken
         | Iap2Event::Hid(_) => {}
     }
 }
@@ -653,7 +710,7 @@ mod tests {
             carplay,
             input,
             vehicle: VehicleHub::new(cfg.clone(), vehicle_bus.clone(), events),
-            vehicle_bus,
+            vehicle_bus: vehicle_bus.clone(),
             calls: mpsc::channel(1).0,
             media: Media {
                 hub,
@@ -661,6 +718,13 @@ mod tests {
                 video: apps.video,
             },
             turns: None,
+            directions: Directions::load(
+                dir.path(),
+                vehicle_bus.clone(),
+                Arc::default(),
+                shutdown.clone(),
+            ),
+            settings: cfg.clone().into(),
             fixed_hint: Some(CarPlayStartHint::default()),
             milestones: Arc::default(),
             notes: Notes::start(&cfg),
@@ -774,6 +838,7 @@ mod tests {
         let iap2 = &mut Arc::make_mut(&mut link.cfg).iap2;
         iap2.guidance_demo = guidance_demo;
         iap2.guidance = real.is_some();
+        link.settings = link.cfg.clone().into();
         let named = real.is_some();
         // Kept: the end of the source would be the end of the route.
         let (_source, turns) = watch::channel(real);
@@ -790,6 +855,13 @@ mod tests {
         let (session, _ended, _again) = session(phone);
         sessions_tx.send(session).await.unwrap();
         let _up = next(&mut rig.links).await;
+        // CarPlay has a picture.
+        let streaming = LinkStatus {
+            phase: LinkPhase::Streaming,
+            detail: None,
+            attempt: 0,
+        };
+        rig.link.hub.show(carlink_core::ShellEvent::Link(streaming));
 
         // The location of the fake car has a speed; only ours counts here.
         let mut car = FakeCar::new(FakeCarOptions {
@@ -814,7 +886,6 @@ mod tests {
                         far.tx.send(block).await.ok()?;
                     }
                 }
-                // With real turns the car is told first that there is no route yet.
                 let shows = |m: &&carlink_iap2::csm::Message| {
                     m.id == 0x5201 && (!named || m.text_value(3).is_some())
                 };
@@ -853,6 +924,94 @@ mod tests {
         assert_eq!(told.text_value(3).as_deref(), Some("Main St"));
         let told = first_turns(true, Some(route)).await.unwrap();
         assert_eq!(told.text_value(3).as_deref(), Some("TEST Start"));
+    }
+
+    /// A made-up car that asks for turns on `far`. Returns once `seen` is content
+    /// with what it got; the pipe closes then.
+    async fn asks_for_turns(mut far: BytePipe, seen: impl Fn(&[u16]) -> bool) -> Vec<u16> {
+        let mut car = FakeCar::new(FakeCarOptions {
+            route_guidance: true,
+            location: false,
+            ..FakeCarOptions::default()
+        });
+        for block in car.connect() {
+            far.tx.send(block).await.unwrap();
+        }
+        let mut asked = false;
+        loop {
+            let block = far.rx.recv().await.expect("the phone went away");
+            for reply in car.handle_bytes(&block) {
+                far.tx.send(reply).await.unwrap();
+            }
+            if car.authenticated && !asked {
+                asked = true;
+                car.ask_for_turns(&[1, 2]);
+                for block in car.take_output() {
+                    far.tx.send(block).await.unwrap();
+                }
+            }
+            let got: Vec<u16> = car.received.iter().map(|m| m.id).collect();
+            if seen(&got) {
+                return got;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_car_that_goes_away_at_the_first_turn_is_not_told_turns_on_the_next_link() {
+        let mut rig = rig().await;
+        let link = Arc::get_mut(&mut rig.link).unwrap();
+        let (_source, turns) = watch::channel(Some(Guidance {
+            turns: vec![carlink_core::nav::Turn::default()],
+            metres_to_turn: Some(300),
+            ..Guidance::default()
+        }));
+        link.turns = Some(turns);
+        // CarPlay has a picture on both links, and a song plays.
+        let streaming = LinkStatus {
+            phase: LinkPhase::Streaming,
+            detail: None,
+            attempt: 0,
+        };
+        rig.link.hub.show(carlink_core::ShellEvent::Link(streaming));
+        let (sessions_tx, sessions) = mpsc::channel(1);
+        let running = tokio::spawn(run(rig.link.clone(), sessions, rig.shutdown.clone()));
+        let (phone, far) = BytePipe::pair(BYTE_PIPE_DEPTH);
+        let (session, _ended, again) = session(phone);
+        sessions_tx.send(session).await.unwrap();
+        let _first = next(&mut rig.links).await;
+        let limit = Duration::from_secs(20);
+        let first = asks_for_turns(far, |got| got.contains(&0x5202));
+        tokio::time::timeout(limit, first).await.unwrap();
+
+        // The car comes back, and asks again.
+        let (phone, far) = BytePipe::pair(BYTE_PIPE_DEPTH);
+        let new = HostReattach {
+            generation: 1,
+            iap2: phone,
+            net: net(),
+        };
+        again.send(new).await.unwrap();
+        let _second = next(&mut rig.links).await;
+        let hub = rig.link.hub.clone();
+        let song = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            // As the player tells it.
+            let now = serde_json::json!({
+                "source": "spotify", "title": "Made-up song", "playing": true,
+                "updated_unix_ms": 0,
+            });
+            let now = serde_json::from_value(now).unwrap();
+            hub.show(carlink_core::ShellEvent::NowPlaying { now });
+        });
+        let second = asks_for_turns(far, |got| got.contains(&0x5001));
+        let got = tokio::time::timeout(limit, second).await.unwrap();
+        assert!(!got.contains(&0x5201) && !got.contains(&0x5202), "{got:x?}");
+        song.await.unwrap();
+        let note = rig.dir.path().join("car-directions.json");
+        assert!(std::fs::read_to_string(note).unwrap().contains("paused"));
+        rig.stop.trigger();
+        running.await.unwrap();
     }
 
     #[tokio::test]
