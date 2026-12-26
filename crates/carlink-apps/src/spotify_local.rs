@@ -14,6 +14,7 @@ use carlink_core::apps::{NowPlaying, RepeatMode};
 use carlink_core::{ServiceError, ServiceResult};
 use tokio::sync::watch;
 
+use crate::spotify_likes::Likes;
 use crate::spotify_pages::{Catalog, TrackRecord, is_list};
 
 /// How long a player may take to start what it was asked for.
@@ -86,8 +87,12 @@ pub trait LocalPlayer: Send + Sync {
     }
     /// The list that is about to be started, to name it beside its songs.
     fn playing_list(&self, _list: Option<PlayedList>) {}
-    /// A song was liked, or not any more.
-    fn liked(&self, _uri: &str, _liked: bool) {}
+    /// Whether a song is liked; `None` when that is not known.
+    fn liked(&self, _uri: &str, _liked: Option<bool>) {}
+    /// Where a song that starts finds whether it is liked.
+    fn attach_likes(&self, _likes: Arc<Likes>) {}
+    /// The record of a song, for what the player's own events do not tell.
+    fn learned(&self, _track: &TrackRecord) {}
     /// What another device of the same account plays, as Spotify last told.
     fn elsewhere(&self) -> Option<Elsewhere> {
         None
@@ -316,11 +321,21 @@ pub struct Playback {
     shuffle: Option<bool>,
     repeat: RepeatMode,
     list: Option<PlayedList>,
+    likes: Option<Arc<Likes>>,
 }
 
 impl Playback {
+    /// Where a song that starts finds whether it is liked.
+    pub fn attach_likes(&mut self, likes: Arc<Likes>) {
+        self.likes = Some(likes);
+    }
+
     /// Another item was loaded; it does not play yet.
-    pub fn loaded(&mut self, item: NowPlaying) {
+    pub fn loaded(&mut self, mut item: NowPlaying) {
+        // Known at once, the sign does not change a moment after the song.
+        if let (Some(likes), Some(uri)) = (&self.likes, &item.uri) {
+            item.liked = likes.shown(uri);
+        }
         self.item = Some(item);
         self.at = None;
     }
@@ -367,10 +382,11 @@ impl Playback {
         self.list = list;
     }
 
-    /// A song was liked, or not any more.
-    pub fn liked(&mut self, uri: &str, liked: bool) -> Option<NowPlaying> {
+    /// Whether a song is liked. Returns the new state when that is news.
+    pub fn liked(&mut self, uri: &str, liked: Option<bool>) -> Option<NowPlaying> {
         let item = self.item.as_mut();
-        item.filter(|i| i.uri.as_deref() == Some(uri))?.liked = Some(liked);
+        let item = item.filter(|i| i.uri.as_deref() == Some(uri) && i.liked != liked)?;
+        item.liked = liked;
         self.now()
     }
 
@@ -387,6 +403,7 @@ impl Playback {
     pub fn learned(&mut self, track: &TrackRecord) -> Option<NowPlaying> {
         let item = self.item.as_mut();
         let item = item.filter(|i| i.uri.as_deref() == Some(&track.uri))?;
+        let before = item.clone();
         let album = track.album.as_ref().filter(|a| !a.uri.is_empty());
         item.album_uri = album.map(|a| a.uri.clone());
         let names: Vec<&str> = track.artists.iter().map(|a| a.name.as_str()).collect();
@@ -400,7 +417,8 @@ impl Playback {
         if item.image_url.is_none() {
             item.image_url = album.and_then(|a| a.image.clone());
         }
-        self.now()
+        let news = *item != before;
+        self.now().filter(|_| news)
     }
 
     /// Nothing is loaded any more, or another device took over.
@@ -447,6 +465,7 @@ pub(crate) mod fake {
         pub(crate) offline: std::sync::atomic::AtomicBool,
         pub(crate) playing: watch::Sender<bool>,
         pub(crate) catalog: Option<Arc<dyn Catalog>>,
+        pub(crate) stock: Mutex<Stock>,
     }
 
     impl FakeLocal {
@@ -458,6 +477,7 @@ pub(crate) mod fake {
                 offline: false.into(),
                 playing: watch::channel(false).0,
                 catalog: None,
+                stock: Mutex::default(),
             }
         }
 
@@ -542,15 +562,27 @@ pub(crate) mod fake {
         }
 
         fn catalog(&self) -> Option<Arc<dyn Catalog>> {
-            self.catalog.clone()
+            self.catalog.clone().filter(|_| self.online())
         }
 
         fn playing_list(&self, list: Option<PlayedList>) {
             self.state.lock().unwrap().playing_list(list);
         }
 
-        fn liked(&self, uri: &str, liked: bool) {
+        fn liked(&self, uri: &str, liked: Option<bool>) {
             self.state.lock().unwrap().liked(uri, liked);
+        }
+
+        fn attach_likes(&self, likes: Arc<Likes>) {
+            self.state.lock().unwrap().attach_likes(likes);
+        }
+
+        fn learned(&self, track: &TrackRecord) {
+            self.state.lock().unwrap().learned(track);
+        }
+
+        fn stock(&self) -> Stock {
+            self.stock.lock().unwrap().clone()
         }
     }
 }
@@ -600,6 +632,7 @@ mod tests {
         assert_eq!(now.album_uri.as_deref(), Some("spotify:album:w"));
         assert_eq!(now.artist.as_deref(), Some("Tom"));
         assert!(now.artist_uri.is_some());
+        assert!(state.learned(&track).is_none(), "no news");
         track.uri = "spotify:track:b".into();
         assert!(state.learned(&track).is_none());
     }

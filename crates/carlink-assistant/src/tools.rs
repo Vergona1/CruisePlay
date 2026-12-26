@@ -1119,6 +1119,8 @@ impl CarTools {
                     "title": np.title,
                     "artist": np.artist,
                     "album": np.album,
+                    // Null when it is not known.
+                    "liked": np.liked,
                 }))),
                 None => Ok(ok_with(json!({"playing": false, "title": null}))),
             },

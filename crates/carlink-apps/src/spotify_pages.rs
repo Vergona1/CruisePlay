@@ -93,6 +93,10 @@ pub struct TrackRecord {
     pub album: Option<AlbumRecord>,
     /// Length, when known.
     pub duration_ms: Option<u64>,
+    /// Other releases of the same song that Spotify names.
+    pub alternatives: Vec<String>,
+    /// The number of the recording, the same for every release of it.
+    pub isrc: Option<String>,
 }
 
 /// An album or single.
@@ -268,7 +272,7 @@ pub fn picture_url(id: &[u8]) -> Option<String> {
 }
 
 /// The songs among some URIs, in order, each once.
-fn songs(uris: &[String]) -> Vec<String> {
+pub(crate) fn songs(uris: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     uris.iter()
         .filter_map(|u| of_kind(u, MusicKind::Track))
@@ -1250,7 +1254,7 @@ pub fn web_artist(v: &Value, uri: &str, albums: &Value, top: &Value) -> Option<M
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     /// A URI of a kind with a readable end.
     pub(crate) fn uri(kind: &str, name: &str) -> String {
@@ -1279,6 +1283,27 @@ pub(crate) mod fake {
         pub(crate) played: Vec<String>,
         /// What was saved and queued.
         pub(crate) changes: Mutex<Vec<String>>,
+        /// Other releases and the ISRC of some songs.
+        pub(crate) releases: HashMap<String, (Vec<String>, &'static str)>,
+        /// Neither the library nor records come.
+        pub(crate) down: AtomicBool,
+        /// Several records at once are answered with none.
+        pub(crate) empty: AtomicBool,
+        /// The most records asked for at once.
+        pub(crate) most: AtomicUsize,
+        /// The library takes no changes.
+        pub(crate) closed: bool,
+        /// Songs whose records were asked for.
+        pub(crate) asked: Mutex<Vec<String>>,
+    }
+
+    impl FakeCatalog {
+        fn up(&self) -> ServiceResult<()> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(ServiceError::unavailable("Spotify did not answer"));
+            }
+            Ok(())
+        }
     }
 
     #[async_trait]
@@ -1320,6 +1345,13 @@ pub(crate) mod fake {
             if self.stuck {
                 std::future::pending::<()>().await;
             }
+            self.up()?;
+            self.most.fetch_max(uris.len(), Ordering::SeqCst);
+            if self.empty.load(Ordering::SeqCst) && uris.len() > 1 {
+                return Ok(Vec::new());
+            }
+            self.asked.lock().unwrap().extend_from_slice(uris);
+            let release = |uri: &String| self.releases.get(uri).cloned().unwrap_or_default();
             // The other way round, to see that the order is put right.
             Ok(uris
                 .iter()
@@ -1335,6 +1367,8 @@ pub(crate) mod fake {
                         ..AlbumRecord::default()
                     }),
                     duration_ms: Some(1000),
+                    alternatives: release(u).0,
+                    isrc: Some(release(u).1.to_string()).filter(|isrc| !isrc.is_empty()),
                 })
                 .collect())
         }
@@ -1355,7 +1389,15 @@ pub(crate) mod fake {
         }
 
         async fn saved(&self) -> ServiceResult<Vec<String>> {
+            self.up()?;
             let mut saved = self.songs.clone();
+            for change in self.changes.lock().unwrap().iter() {
+                match change.split_once(' ') {
+                    Some((uri, "true")) => saved.push(uri.to_string()),
+                    Some((uri, "false")) => saved.retain(|song| song != uri),
+                    _ => {}
+                }
+            }
             saved.push(uri("album", "wild"));
             Ok(saved)
         }
@@ -1369,6 +1411,9 @@ pub(crate) mod fake {
         }
 
         async fn save(&self, uri: &str, on: bool) -> ServiceResult<()> {
+            if self.closed {
+                return Err(ServiceError::unavailable("Spotify asks to wait a moment"));
+            }
             self.changes.lock().unwrap().push(format!("{uri} {on}"));
             Ok(())
         }

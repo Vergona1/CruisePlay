@@ -52,9 +52,6 @@ use carlink_core::event::{CoreEvent, EventBus};
 use carlink_core::patience::{Patience, Say};
 use carlink_core::shutdown::Shutdown;
 use carlink_core::{ServiceError, ServiceResult, ToastLevel, fsutil};
-use futures_util::StreamExt;
-use futures_util::future::BoxFuture;
-use futures_util::stream::FuturesUnordered;
 use librespot_connect::{
     ConnectConfig, LoadContextOptions, LoadRequest, LoadRequestOptions, Options, PlayingTrack,
     Spirc, SpircView,
@@ -86,8 +83,9 @@ use crate::spotify::{
     self, CallbackEnd, FAILED_PAGE, LOGIN_TTL, Login, SIGNED_IN_PAGE, code_challenge,
     code_verifier, form_body, parse_token_reply, respond, wait_for_callback,
 };
-use crate::spotify_catalog::SessionCatalog;
+use crate::spotify_catalog::{Saved, SessionCatalog};
 use crate::spotify_device as plan;
+use crate::spotify_likes::Likes;
 use crate::spotify_local::{
     Coast, Elsewhere, Loaded, LocalCommand, LocalPlayer, Playback, PlayedList, Stock,
 };
@@ -275,12 +273,6 @@ enum SessionEnd {
     Replaced,
 }
 
-/// What was looked up about the playing song.
-enum Learned {
-    Track(Option<TrackRecord>),
-    Liked(String, Option<bool>),
-}
-
 /// A sign-in that just happened and is not stored yet.
 struct Fresh {
     credentials: Credentials,
@@ -307,6 +299,8 @@ pub(crate) struct ConnectDevice {
     spirc: Mutex<Option<Spirc>>,
     /// Looks things up through the running session.
     catalog: Mutex<Option<Arc<SessionCatalog>>>,
+    /// The library as it was read last. A new session asks only for what changed.
+    saved: Arc<Saved>,
     /// Outlives a session that lost its connection.
     player: Mutex<Option<Arc<Player>>>,
     /// Gives the events of a new player to whoever follows them.
@@ -368,6 +362,7 @@ impl ConnectDevice {
             patience: Mutex::new(Patience::new(NETWORK_PATIENCE)),
             spirc: Mutex::new(None),
             catalog: Mutex::new(None),
+            saved: Arc::default(),
             playback: Mutex::default(),
             playing: watch::channel(false).0,
             cfg,
@@ -873,7 +868,10 @@ impl ConnectDevice {
         lock(&self.patience).over();
         tracing::info!(device = %spotify_cfg.device_name, "Spotify Connect device is online");
         *lock(&self.spirc) = Some(spirc);
-        *lock(&self.catalog) = Some(Arc::new(SessionCatalog::new(session.clone())));
+        *lock(&self.catalog) = Some(Arc::new(SessionCatalog::new(
+            session.clone(),
+            Arc::clone(&self.saved),
+        )));
 
         tokio::pin!(spirc_task);
         let mut to_keep = Some(fresh);
@@ -1014,7 +1012,6 @@ impl ConnectDevice {
         // The other end is gone until there is a player.
         let mut events = mpsc::unbounded_channel().1;
         let mut open = false;
-        let mut lookups: FuturesUnordered<BoxFuture<'static, Learned>> = FuturesUnordered::new();
         let mut care = tokio::time::interval(CARE);
         care.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1022,21 +1019,6 @@ impl ConnectDevice {
                 _ = shutdown.wait() => return,
                 Some(new) = players.recv() => (events, open) = (new, true),
                 _ = care.tick() => self.look_after(),
-                Some(found) = lookups.next(), if !lookups.is_empty() => {
-                    let now = {
-                        let mut state = lock(&self.playback);
-                        match found {
-                            Learned::Track(track) => track.and_then(|t| state.learned(&t)),
-                            Learned::Liked(uri, liked) => {
-                                liked.and_then(|liked| state.liked(&uri, liked))
-                            }
-                        }
-                    };
-                    if let Some(now) = now {
-                        self.events
-                            .publish(CoreEvent::NowPlaying(Some(Arc::new(now))));
-                    }
-                }
                 event = events.recv(), if open => {
                     let Some(event) = event else {
                         open = false;
@@ -1045,21 +1027,6 @@ impl ConnectDevice {
                         }
                         continue;
                     };
-                    let catalog = lock(&self.catalog).clone();
-                    if let PlayerEvent::TrackChanged { audio_item } = &event
-                        && audio_item.uri.starts_with("spotify:track:")
-                        && let Some(catalog) = catalog
-                    {
-                        let (also, uri) = (Arc::clone(&catalog), audio_item.uri.clone());
-                        let song = uri.clone();
-                        lookups.push(Box::pin(async move {
-                            Learned::Track(catalog.playing_track(uri).await)
-                        }));
-                        lookups.push(Box::pin(async move {
-                            let liked = also.is_saved(&song).await;
-                            Learned::Liked(song, liked)
-                        }));
-                    }
                     self.on_player(event);
                 }
             }
@@ -1367,6 +1334,14 @@ impl ConnectDevice {
         spirc.load(LoadRequest::from_context_uri(uri, options))
     }
 
+    /// Publishes what was learned about the song.
+    fn tell(&self, news: Option<NowPlaying>) {
+        if let Some(now) = news {
+            self.events
+                .publish(CoreEvent::NowPlaying(Some(Arc::new(now))));
+        }
+    }
+
     fn set_playing(&self, playing: bool) {
         self.playing.send_if_modified(|was| {
             let changed = *was != playing;
@@ -1484,12 +1459,18 @@ impl LocalPlayer for ConnectDevice {
         }
     }
 
-    fn liked(&self, uri: &str, liked: bool) {
-        let now = lock(&self.playback).liked(uri, liked);
-        if let Some(now) = now {
-            self.events
-                .publish(CoreEvent::NowPlaying(Some(Arc::new(now))));
-        }
+    fn liked(&self, uri: &str, liked: Option<bool>) {
+        let news = lock(&self.playback).liked(uri, liked);
+        self.tell(news);
+    }
+
+    fn attach_likes(&self, likes: Arc<Likes>) {
+        lock(&self.playback).attach_likes(likes);
+    }
+
+    fn learned(&self, track: &TrackRecord) {
+        let news = lock(&self.playback).learned(track);
+        self.tell(news);
     }
 }
 

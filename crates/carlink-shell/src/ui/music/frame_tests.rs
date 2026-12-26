@@ -1208,6 +1208,46 @@ fn a_second_tap_on_the_heart_takes_the_first_back() {
 }
 
 #[test]
+fn the_sign_says_liked_not_liked_and_not_known() {
+    for width in WIDTHS {
+        let mut stage = Stage::new(width, |app| app.open(Screen::NowPlaying));
+        let place = stage.target("Heart");
+        let mut signs = Vec::new();
+        for liked in [Some(true), Some(false), None] {
+            stage.app.state.now_playing.as_mut().expect("a song").liked = liked;
+            let shapes = stage.draw(vec![]).into_iter();
+            let inside = shapes.filter(|s| {
+                let r = s.shape.visual_bounding_rect();
+                r.is_positive() && place.expand(1.0).contains_rect(r)
+            });
+            let (mut disc, mut ring, mut marks) = (false, None, 0);
+            for shape in inside {
+                match shape.shape {
+                    Shape::Circle(c) if c.fill != Color32::TRANSPARENT => disc = true,
+                    Shape::Circle(c) => ring = Some(c.stroke.color),
+                    _ => marks += 1,
+                }
+            }
+            signs.push((disc, ring, marks));
+        }
+        let [
+            (true, None, tick),
+            (false, Some(clear), plus),
+            (false, Some(dim), 0),
+        ] = signs[..]
+        else {
+            panic!("{signs:?}");
+        };
+        assert!(tick > 0 && plus > 0, "{signs:?}");
+        assert!(dim.a() < clear.a(), "{signs:?}");
+        // A tap on it never takes a like away.
+        stage.tap(place.center());
+        let like = ShellCommand::Music(MusicCommand::SetLiked { liked: true });
+        assert_eq!(stage.sent(|c| *c == like), 1);
+    }
+}
+
+#[test]
 fn the_player_tells_where_the_sound_comes_from() {
     for width in WIDTHS {
         let mut stage = Stage::new(width, |app| app.open(Screen::NowPlaying));

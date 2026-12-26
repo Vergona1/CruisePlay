@@ -14,3 +14,9 @@ last 30 seconds. In a car the network can be gone by then.
   A request without an answer for 45 s is made again: librespot itself waits for ever, and
   no other song would be loaded after it.
 - `player.rs`, `Player::loaded`: which songs are loaded, and whether to their end.
+- `player.rs`, `as_asked`: when the release asked for has no files, librespot plays another
+  one and told everybody the URI of that one. Now `AudioItem::uri` and `track_id` stay those
+  that were asked for, as in all other events: a liked song would look as if it was not
+  liked, and a tap would save a second release. The files, names and length are those of the
+  release that plays. The key was always requested with the id asked for and the file that
+  plays; that is as in librespot.

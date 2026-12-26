@@ -548,6 +548,7 @@ described below.
 | Last drive, heading, phone book, turn shapes, cost of the assistant, sharpness of the maps | the same | the same | no copy: they come again by themselves |
 | Wi-Fi chosen on the screen (`wifi.json`) | the same | the same | no copy on purpose: it also lists networks that are only being tried, and an old list would remove one that works by now |
 | Spotify's songs | nothing: the built-in player keeps no songs on the card, so there is no index either | - | - |
+| Which recordings the liked songs are (`liked_recordings.json`) | new file, `fsync`, rename; once when they are learned, then every 10 minutes at most and only after a new like | the old or the new one is there | not needed: it is asked for again |
 | Cookies of each Chromium profile (YouTube, sign-in window, Starlink, later ones) | SQLite, changed in place | SQLite takes the change back; pages that were lost can ruin it, and Chromium then begins an empty one: signed out | copy |
 | Chromium's local storage, history, caches | LevelDB and others | the last entries are lost, rarely the whole store | no copy: a site that keeps its sign-in only there can ask again |
 | Waze: sign-in, places, settings | SQLite, how carefully is not known | seen ruined once (its tiles) | copy, check before it opens, look while it runs (tiles) |

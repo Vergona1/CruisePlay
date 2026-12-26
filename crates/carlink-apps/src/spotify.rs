@@ -47,16 +47,19 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::accounts::{LoginEnd, LoginStarted, SignIn};
 use crate::encode::{base64url, random_bytes, random_token, sha256};
-use crate::spotify_device::web_client_id_file;
+use crate::spotify_device::{liked_recordings_file, web_client_id_file};
+use crate::spotify_likes::{Likes, Verdict};
 use crate::spotify_local::{self as local, LocalCommand, LocalPlayer, PlayedList};
 use crate::spotify_pages::{self as pages, Catalog, ITEM_COVER, PLAYING_COVER, Pages};
 use crate::spotify_pictures::Pictures;
 use crate::uri::enc;
+
+pub(crate) mod like;
 
 /// Scopes the owner grants once (spec 06 section 2.3). `user-library-modify`
 /// is beyond the spec list: the "like" tool saves to the library and gets 403
@@ -373,7 +376,8 @@ pub fn parse_now_playing(v: &Value, now_unix_ms: u64) -> Option<NowPlaying> {
         title,
         artist: artists_of(item),
         album,
-        uri: text_at(item, &["uri"]),
+        // Spotify may play another release than the one in the list.
+        uri: text_at(item, &["linked_from", "uri"]).or_else(|| text_at(item, &["uri"])),
         artist_uri: first_artist(item),
         album_uri: text_at(item, &["album", "uri"]),
         shuffle: v.get("shuffle_state").and_then(Value::as_bool),
@@ -515,6 +519,15 @@ pub struct SpotifyPlayer {
     /// Pages of the music screen, for the way back.
     pages: Pages,
     pictures: Pictures,
+    likes: Arc<Likes>,
+    /// What plays on another device, as the Web API said last.
+    there: Mutex<Option<NowPlaying>>,
+    /// The like that is in the log.
+    like_told: Mutex<Option<(String, Verdict)>>,
+    /// One change of a like at a time.
+    like_turn: AsyncMutex<()>,
+    /// A change failed: the truth has to be asked for.
+    like_doubt: Notify,
 }
 
 impl std::fmt::Debug for SpotifyPlayer {
@@ -696,6 +709,7 @@ impl SpotifyPlayer {
             .flatten()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| valid_client_id(&text));
+        let likes = Arc::new(Likes::new(liked_recordings_file(&root)));
         Self {
             client_id: Mutex::new(given.unwrap_or_else(|| cfg.client_id.trim().to_string())),
             local: OnceLock::new(),
@@ -710,6 +724,11 @@ impl SpotifyPlayer {
             refused: watch::channel(false).0,
             pages: Pages::default(),
             pictures: Pictures::default(),
+            likes,
+            there: Mutex::default(),
+            like_told: Mutex::default(),
+            like_turn: AsyncMutex::default(),
+            like_doubt: Notify::new(),
         }
     }
 
@@ -777,6 +796,7 @@ impl SpotifyPlayer {
 
     /// Gives the player in this process. Only the first one counts.
     pub fn attach_local(&self, player: Arc<dyn LocalPlayer>) {
+        player.attach_likes(Arc::clone(&self.likes));
         let _ = self.local.set(player);
     }
 
@@ -1384,16 +1404,25 @@ impl SpotifyPlayer {
     /// Fetches now-playing and publishes it; a failed fetch publishes nothing.
     async fn refresh_now(&self) {
         if let Ok(v) = self.now_playing_json().await {
-            self.publish_now(v.and_then(|v| self.seen_playing(&v)));
+            self.publish_now(self.see(v));
         }
     }
 
+    fn there(&self) -> std::sync::MutexGuard<'_, Option<NowPlaying>> {
+        self.there.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// What the Web API says plays. Only another device than the car's is named.
-    fn seen_playing(&self, v: &Value) -> Option<NowPlaying> {
-        let mut now = parse_now_playing(v, Self::now_ms())?;
-        let own = |name: &String| name.eq_ignore_ascii_case(&self.cfg.device_name);
-        now.device = now.device.filter(|name| !own(name));
-        Some(now)
+    fn see(&self, answer: Option<Value>) -> Option<NowPlaying> {
+        let now = answer.and_then(|v| parse_now_playing(&v, Self::now_ms()));
+        let now = now.map(|mut now| {
+            let own = |name: &String| name.eq_ignore_ascii_case(&self.cfg.device_name);
+            now.device = now.device.filter(|name| !own(name));
+            now.liked = now.uri.as_ref().and_then(|uri| self.likes.shown(uri));
+            now
+        });
+        self.there().clone_from(&now);
+        now
     }
 
     fn publish_now(&self, np: Option<NowPlaying>) {
@@ -1832,10 +1861,11 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn now_playing(&self) -> ServiceResult<Option<NowPlaying>> {
         let now = if let Some(player) = self.local().await {
+            *self.there() = None;
             player.now()
         } else {
             let v = self.now_playing_json().await?;
-            v.and_then(|v| self.seen_playing(&v))
+            self.see(v)
         };
         if let Some(now) = &now {
             self.pages.heard(now);
@@ -1844,36 +1874,7 @@ impl MusicPlayer for SpotifyPlayer {
     }
 
     async fn set_liked(&self, liked: bool) -> ServiceResult<()> {
-        if let (Some(player), Some(catalog)) = (self.local().await, self.catalog()) {
-            let song = loaded(player)?.now().and_then(|n| n.uri);
-            let song = song
-                .filter(|u| matches!(parse_spotify_uri(u), Some((MusicKind::Track, _))))
-                .ok_or_else(|| ServiceError::not_found("the current item cannot be saved"))?;
-            catalog.save(&song, liked).await?;
-            player.liked(&song, liked);
-            self.pages.library_changed();
-            return Ok(());
-        }
-        self.need_web_api().await?;
-        let v = self
-            .now_playing_json()
-            .await?
-            .ok_or_else(|| ServiceError::not_found("nothing is playing"))?;
-        let uri = v
-            .get("item")
-            .and_then(|i| i.get("uri"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| ServiceError::not_found("the current item cannot be saved"))?
-            .to_string();
-        // Saving goes through the library endpoint (UNCONFIRMED for 2026: see README).
-        let method = if liked {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
-        self.api(method, "/me/library", &[("uris", uri)], None)
-            .await?;
-        Ok(())
+        self.like(liked).await
     }
 
     async fn set_shuffle(&self, on: bool) -> ServiceResult<()> {
@@ -2189,6 +2190,7 @@ mod tests {
         let port = free_port().await;
         let mut cfg = Config::default();
         cfg.general.secrets_dir = dir.to_path_buf();
+        cfg.general.data_dir = dir.to_path_buf();
         cfg.general.enforce_secret_permissions = false;
         cfg.apps.spotify.client_id = "cid".into();
         cfg.apps.spotify.accounts_base = accounts;
