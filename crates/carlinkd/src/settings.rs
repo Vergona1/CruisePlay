@@ -4,10 +4,14 @@
 //! the Settings screen changes goes to `<data_dir>/settings.json` and is laid
 //! over the file at every start. A change counts at once for whoever reads it
 //! through [`Settings::watch`] or [`Settings::current`]: the car screen, the
-//! assistant and the phone page. The file may hold a name: only we can read it.
+//! assistant and the phone page.
+//!
+//! The name to greet lies in `<data_dir>/greet_name.json`: the guard of the files keeps older
+//! copies of the settings, and of this one only the newest, so that a removed name is gone.
+//! Only we can read either file.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use carlink_core::config::{CurrentConfig, Units};
@@ -24,8 +28,13 @@ pub const GREET_NAME: &str = "shell.greet_name";
 
 type Saved = BTreeMap<String, Value>;
 
-fn path_of(cfg: &Config) -> PathBuf {
-    cfg.general.data_dir.join("settings.json")
+/// Where a setting is kept.
+fn path_of(cfg: &Config, key: &str) -> PathBuf {
+    let file = match key {
+        GREET_NAME => "greet_name.json",
+        _ => "settings.json",
+    };
+    cfg.general.data_dir.join(file)
 }
 
 fn typed<T: serde::de::DeserializeOwned>(key: &str, value: &Value) -> ServiceResult<T> {
@@ -67,20 +76,9 @@ fn apply(cfg: &mut Config, key: &str, value: &Value) -> ServiceResult<()> {
 /// Lays the saved settings over `cfg` and returns them, and whether the file
 /// was damaged. A file or a value that cannot be used is skipped with a warning.
 pub fn overlay(cfg: &mut Config) -> (Saved, bool) {
-    let saved: Saved = match carlink_core::fsutil::read_optional(&path_of(cfg)) {
-        Ok(None) => return (Saved::new(), false),
-        Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
-            Ok(saved) => saved,
-            Err(e) => {
-                tracing::warn!(error = %e, "saved settings are damaged; using the configuration");
-                return (Saved::new(), true);
-            }
-        },
-        Err(e) => {
-            tracing::warn!(error = %e, "saved settings not readable; using the configuration");
-            return (Saved::new(), true);
-        }
-    };
+    let (mut saved, damaged) = read(&path_of(cfg, ""));
+    // Without the name nobody is greeted: no reason to tell the driver.
+    saved.extend(read(&path_of(cfg, GREET_NAME)).0);
     let saved = saved
         .into_iter()
         .filter(|(key, value)| match apply(cfg, key, value) {
@@ -91,14 +89,33 @@ pub fn overlay(cfg: &mut Config) -> (Saved, bool) {
             }
         })
         .collect();
-    (saved, false)
+    (saved, damaged)
+}
+
+/// What a file holds, and whether it is damaged.
+fn read(path: &Path) -> (Saved, bool) {
+    match carlink_core::fsutil::read_optional(path) {
+        Ok(None) => (Saved::new(), false),
+        Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
+            Ok(saved) => (saved, false),
+            Err(e) => {
+                // Its text may quote what is there.
+                let (path, line) = (path.display(), e.line());
+                tracing::warn!(%path, line, "saved settings are damaged; using the configuration");
+                (Saved::new(), true)
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "saved settings not readable; using the configuration");
+            (Saved::new(), true)
+        }
+    }
 }
 
 /// The settings as they are now.
 pub struct Settings {
     current: watch::Sender<Arc<Config>>,
     saved: Mutex<Saved>,
-    path: PathBuf,
     /// One writer at a time, so an older state never replaces a newer one.
     writing: tokio::sync::Mutex<()>,
 }
@@ -106,11 +123,9 @@ pub struct Settings {
 impl Settings {
     /// `saved` is what [`overlay`] returned for `cfg`.
     pub fn new(cfg: Arc<Config>, saved: Saved) -> Self {
-        let path = path_of(&cfg);
         Self {
             current: watch::Sender::new(cfg),
             saved: Mutex::new(saved),
-            path,
             writing: tokio::sync::Mutex::new(()),
         }
     }
@@ -145,8 +160,10 @@ impl Settings {
             saved.insert(key.to_owned(), value);
         }
         let _one = self.writing.lock().await;
-        let saved = self.lock().clone();
-        let path = self.path.clone();
+        let path = path_of(&self.current(), key);
+        // Only what belongs into this file.
+        let mut saved = self.lock().clone();
+        saved.retain(|other, _| (other == GREET_NAME) == (key == GREET_NAME));
         let written = tokio::task::spawn_blocking(move || {
             let text = serde_json::to_vec_pretty(&saved).map_err(|e| e.to_string())?;
             carlink_core::fsutil::write_atomic_private(&path, &text).map_err(|e| e.to_string())
@@ -212,8 +229,15 @@ mod tests {
         settings.set(GREET_NAME, typed).await.unwrap();
         settings.set("shell.intro", json!(false)).await.unwrap();
         assert_eq!(settings.current().shell.greet_name.expose(), "Alex");
-        let text = std::fs::read_to_string(path_of(&settings.current())).unwrap();
-        assert!(text.contains("\"Alex\""), "without what nobody sees");
+        let read = |key| std::fs::read_to_string(path_of(&settings.current(), key)).unwrap();
+        assert!(
+            read(GREET_NAME).contains("\"Alex\""),
+            "without what nobody sees"
+        );
+        assert!(
+            !read("shell.intro").contains("greet_name"),
+            "in its own file only"
+        );
         let mut next = config(dir.path());
         overlay(&mut next);
         assert_eq!(next.shell.greet_name.expose(), "Alex");
@@ -223,6 +247,20 @@ mod tests {
         assert!(!format!("{:?}", settings.current()).contains("Alex"));
         settings.set(GREET_NAME, json!("")).await.unwrap();
         assert!(settings.current().shell.greet_name.is_empty());
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            assert!(!text.contains("Alex"), "removed is gone");
+        }
+        // Also when the configuration file has one.
+        let mut next = config(dir.path());
+        next.shell.greet_name = carlink_core::GreetName::new("Alex");
+        assert_eq!(overlay(&mut next).0.len(), 2);
+        assert!(next.shell.greet_name.is_empty() && !next.shell.intro);
+        // A damaged name costs no other setting.
+        std::fs::write(path_of(&next, GREET_NAME), "\"Alex").unwrap();
+        let mut next = config(dir.path());
+        assert!(!overlay(&mut next).1);
+        assert!(next.shell.greet_name.is_empty() && !next.shell.intro);
     }
 
     #[test]
@@ -234,7 +272,7 @@ mod tests {
             r#"{"safety.allow_video_in_motion":null,"safety.allow_keyboard_in_motion":"no"}"#,
         ] {
             let mut cfg = config(dir.path());
-            std::fs::write(path_of(&cfg), saved).unwrap();
+            std::fs::write(path_of(&cfg, ""), saved).unwrap();
             assert!(overlay(&mut cfg).0.is_empty());
             for motion in [Moving, Unknown] {
                 assert!(cfg.safety.video_allowed(motion));
@@ -253,7 +291,7 @@ mod tests {
         for (saved, theme) in [("auto", ThemeMode::Auto), ("light", ThemeMode::Light)] {
             let mut cfg = config(dir.path());
             let text = json!({ "shell.theme": saved }).to_string();
-            std::fs::write(path_of(&cfg), text).unwrap();
+            std::fs::write(path_of(&cfg, ""), text).unwrap();
             overlay(&mut cfg);
             assert_eq!(cfg.shell.theme, theme);
         }
@@ -264,7 +302,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config(dir.path());
         std::fs::write(
-            path_of(&cfg),
+            path_of(&cfg, ""),
             r#"{"shell.home":{"order":[{"app":"phone"},{"app":"later"}],
                 "pins":[{"app":"assistant"}],"hidden":[]}}"#,
         )
@@ -288,7 +326,7 @@ mod tests {
             let err = settings.set(key, value).await.unwrap_err();
             assert_eq!(err.kind(), "invalid_argument", "{key}");
         }
-        assert!(!path_of(&settings.current()).exists());
+        assert!(!path_of(&settings.current(), "").exists());
     }
 
     #[test]
@@ -297,12 +335,12 @@ mod tests {
         let mut cfg = config(dir.path());
         assert_eq!(overlay(&mut cfg), (Saved::new(), false), "no file is fine");
         for junk in ["", "{ not json", "[]", "\0\0\0\0"] {
-            std::fs::write(path_of(&cfg), junk).unwrap();
+            std::fs::write(path_of(&cfg, ""), junk).unwrap();
             assert_eq!(overlay(&mut cfg), (Saved::new(), true));
         }
         assert_eq!(cfg.general.units, Units::Imperial);
         std::fs::write(
-            path_of(&cfg),
+            path_of(&cfg, ""),
             r#"{"general.units":"metric","shell.command":"x"}"#,
         )
         .unwrap();

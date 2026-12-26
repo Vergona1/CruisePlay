@@ -227,6 +227,16 @@ impl SafetyConfig {
     }
 }
 
+/// What is wrong and in which line. The own text of the error quotes that line, which may
+/// hold a name, and people paste it into reports.
+fn parse_error(text: &str, e: &toml::de::Error) -> CoreError {
+    let before = e.span().and_then(|at| text.get(..at.start));
+    CoreError::ConfigParse(match before {
+        Some(before) => format!("line {}: {}", before.matches('\n').count() + 1, e.message()),
+        None => e.message().to_owned(),
+    })
+}
+
 impl Config {
     /// The configuration path: `$CARLINK_CONFIG` or [`DEFAULT_CONFIG_PATH`].
     pub fn default_path() -> PathBuf {
@@ -285,8 +295,7 @@ impl Config {
 
     /// Parses and validates TOML text.
     pub fn from_toml_str(text: &str) -> Result<Self, CoreError> {
-        let config: Self =
-            toml::from_str(text).map_err(|e| CoreError::ConfigParse(e.to_string()))?;
+        let config: Self = toml::from_str(text).map_err(|e| parse_error(text, &e))?;
         config.validate()?;
         Ok(config)
     }
@@ -305,8 +314,7 @@ impl Config {
     /// Keys present in `text` that this build does not know, as dotted paths.
     /// Typos land here; callers log them as warnings.
     pub fn unknown_keys(text: &str) -> Result<Vec<String>, CoreError> {
-        let given: toml::Value =
-            toml::from_str(text).map_err(|e| CoreError::ConfigParse(e.to_string()))?;
+        let given: toml::Value = toml::from_str(text).map_err(|e| parse_error(text, &e))?;
         let known = toml::Value::try_from(Self::full_template())
             .map_err(|e| CoreError::ConfigParse(e.to_string()))?;
         let mut unknown = Vec::new();
@@ -906,6 +914,19 @@ mod tests {
                 "safety.allow_vidoe_in_motion".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn a_parse_error_names_the_line_and_quotes_nothing_of_it() {
+        for wrong in ["Alex", "[\"Alex\"]", "\"Alex", "{ a = \"Alex\" }"] {
+            let text = format!("[shell]\nintro = true\ngreet_name = {wrong}\n");
+            let err = Config::from_toml_str(&text).unwrap_err().to_string();
+            assert!(err.contains("line 3"), "{err}");
+            assert!(!err.contains("Alex"), "{err}");
+            if let Err(e) = Config::unknown_keys(&text) {
+                assert!(!e.to_string().contains("Alex"), "{e}");
+            }
+        }
     }
 
     #[test]

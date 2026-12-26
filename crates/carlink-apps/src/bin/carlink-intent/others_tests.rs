@@ -278,6 +278,27 @@ fn a_place_that_the_owner_deletes_stays_in_no_copy() {
 }
 
 #[test]
+fn a_name_that_the_owner_removes_stays_in_no_copy() {
+    let pi = Pi::new("no-such-python");
+    let file = format!("{HOME}/greet_name.json");
+    let name = |name: &str| format!("{{\"shell.greet_name\": \"{name}\"}}");
+    for name in [name("Alex"), name("Alexandra"), name("")] {
+        pi.write(&file, name.as_bytes());
+        pi.keep();
+        pi.start();
+    }
+    let copies = std::fs::read_dir(pi.at("kept/own")).unwrap();
+    let mut seen = false;
+    for copy in copies {
+        let text = std::fs::read(copy.unwrap().path()).unwrap();
+        let text = String::from_utf8_lossy(&text);
+        seen |= text.contains("greet_name");
+        assert!(!text.contains("Alex"), "{text}");
+    }
+    assert!(seen, "the newest is kept");
+}
+
+#[test]
 fn every_app_that_the_owner_installs_and_every_browser_is_looked_after() {
     let Some(python) = python() else { return };
     let pi = Pi::new(python);
@@ -371,7 +392,7 @@ fn one_ruined_thing_keeps_nothing_else_from_its_check() {
         };
         places.heal_others(pi.dir.path(), Part::Start).unwrap()
     });
-    assert!(said(&answer, "own.late=13"), "{answer}");
+    assert!(said(&answer, "own.late=14"), "{answer}");
     assert_eq!(pi.read(&format!("{HOME}/settings.json")), b"{\"a\"");
 }
 
@@ -390,7 +411,7 @@ fn a_file_that_changes_all_the_time_is_copied_once_in_a_minute() {
     // With no time left for more the next call comes sooner and goes on.
     let answer = pi.with(|p| p.keep_others(pi.dir.path(), Instant::now()));
     let answer = answer.unwrap();
-    assert!(said(&answer, "own.waits=13") && said(&answer, "rest=5"));
+    assert!(said(&answer, "own.waits=14") && said(&answer, "rest=5"));
 }
 
 #[test]

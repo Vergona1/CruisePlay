@@ -52,8 +52,10 @@ const LATER_BUDGET: Duration = Duration::from_secs(20);
 
 /// Where somebody lives and works. "Delete learned places" is meant for the copies as well.
 const USUAL_PLACES: &str = "usual_places.json";
+/// The name the start intro greets. Removed is removed here too.
+const GREET_NAME: &str = "greet_name.json";
 /// Our own files that nobody can make anew, with what they hold.
-const OURS: [(&[&str], &str, Form); 13] = [
+const OURS: [(&[&str], &str, Form); 14] = [
     (&[], "settings.json", Form::Json),
     (&[], "phones.json", Form::Json),
     (&[], "pairings.json", Form::Json),
@@ -62,6 +64,7 @@ const OURS: [(&[&str], &str, Form); 13] = [
     (&[], "destinations.json", Form::Json),
     (&[], "android_apps.json", Form::Json),
     (&[], USUAL_PLACES, Form::Json),
+    (&[], GREET_NAME, Form::Json),
     (&[], "last-phone", Form::Text),
     (&[], "known_cars", Form::Text),
     (&[], "usb_serial", Form::Text),
@@ -586,7 +589,7 @@ fn own_files(root: &Path) -> Result<Vec<Group>> {
         let folder: Vec<String> = folder.iter().map(|f| (*f).to_owned()).collect();
         let known = plain(name_of(&folder, file)?, folder, file.to_owned(), form);
         Some(Known {
-            newest: file == USUAL_PLACES,
+            newest: [USUAL_PLACES, GREET_NAME].contains(&file),
             ..known
         })
     });

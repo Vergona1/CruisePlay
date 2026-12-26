@@ -516,15 +516,18 @@ What one sees is in the [style guide, 13a](design/STYLEGUIDE.md#13a-the-start). 
 
 * It plays when `shell.intro` is on, nothing more important is in front, and the car had no picture in this boot or none for
   `resume::CAR_AWAY` (120 s). `<runtime_dir>/intro` remembers the first of these over a restart of the daemon.
-* `<data_dir>/intro` lies there from 3 to 60 s after an intro began. Found at the start of the daemon, it means that the power went
-  in that minute: that one start is without the intro. It is written beside everything else, after the busy seconds.
+* `<data_dir>/intro` lies there from 3 to 15 s after an intro began. Found at the start of the daemon, it means that the power went
+  in those seconds: that one start is without the intro. It is written beside everything else, after the busy seconds.
 * A shell without this message, or a daemon that never sends it, starts with the home screen. If the shell waits and nobody
   speaks, it begins 600 ms after `Streaming`; without a car it gives the screen back after 10 s; a stream without a picture (the
-  car shows its camera) cancels it after 3 s. A shell that comes more than 250 ms late only fades.
+  car shows its camera) cancels it after 3 s. A shell that comes more than 250 ms late only fades. One that fell behind and gets
+  the whole state again is told `off`: it may have ended the intro itself.
 * The shown name is `carlink_core::SHOWN_NAME`, in this one place.
 * **The name of the owner** (`shell.greet_name`, empty by default) is a `GreetName`: trimmed, without control and direction
-  marks, 24 letters at most, `Debug` says only "set" or "empty". It lives in `<data_dir>/settings.json` (0600) and goes to the shell over
-  loopback, nowhere else: not to a log, the assistant, a service or the car. The setup page learns only that there is one.
+  marks, 24 letters at most, `Debug` says only "set" or "empty". It lives in `<data_dir>/greet_name.json` (0600), of which the
+  good copies (3.10) keep only the newest, so that a removed name is gone from them too, or in the configuration file, if
+  somebody writes it there. It goes to the shell over loopback and is seen in the picture, and goes nowhere else: not to a log, the
+  assistant or a service, nor into what the configuration check prints. The setup page learns only that there is one.
 * Two log lines to judge it on the Pi. Daemon: `first picture to the car` with `after_stream_ms` and `intro`. Shell:
   `start intro ended` with `form`, `pictures`, `longest_gap_ms`, `first_move_ms` and `reason`.
 
@@ -1508,7 +1511,8 @@ Start-up order (each step logs one line; failure of an optional subsystem degrad
 exit):
 
 1. Load `Config` (`Config::default_path()`), log `unknown_keys` as warnings, init `tracing`, and put
-   the choices saved in `<data_dir>/settings.json` on top (a fixed list of keys, see `settings.rs`).
+   the choices saved in `<data_dir>/settings.json` on top (a fixed list of keys, see `settings.rs`); the name to greet has a file
+   of its own (3.9a).
 2. Install the rustls crypto provider (section 9). Create `EventBus`, `VehicleBus`,
    `ShutdownHandle` (SIGTERM / SIGINT trigger it).
 3. `usb::UsbLink::new` + spawn `run`, as early as possible: the car may give up on a phone that
