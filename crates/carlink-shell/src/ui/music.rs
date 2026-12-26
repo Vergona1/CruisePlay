@@ -340,17 +340,26 @@ fn paint_liked_cover(painter: &Painter, rect: Rect, radius: f32) {
     icons::paint(painter, IconKind::Heart, mark, Color32::WHITE);
 }
 
-/// A tick on a disc when the song is liked, else a plus in a ring.
-fn paint_liked(pen: &Pen<'_>, cx: f32, cy: f32, side: f32, liked: bool) {
+/// A tick on a disc when the song is liked, a plus in a ring when it is not. A dim ring
+/// without a sign says that this is not known.
+fn paint_liked(pen: &Pen<'_>, cx: f32, cy: f32, side: f32, liked: Option<bool>) {
     let (centre, radius) = (pen.g.at(cx, cy), pen.g.px(side / 2.0));
-    if liked {
+    if liked == Some(true) {
         pen.painter.circle_filled(centre, radius, pen.p.text);
         pen.icon(IconKind::Check, cx, cy, side * 0.62, pen.p.background);
     } else {
-        let ring = egui::Stroke::new((radius * 0.14).max(1.5), pen.p.text);
+        let known = liked.is_some();
+        let ink = if known {
+            pen.p.text
+        } else {
+            pen.p.text_dim.gamma_multiply(0.45)
+        };
+        let ring = egui::Stroke::new((radius * 0.14).max(1.5), ink);
         let radius = radius - ring.width / 2.0;
         pen.painter.circle_stroke(centre, radius, ring);
-        pen.icon(IconKind::Plus, cx, cy, side * 0.62, pen.p.text);
+        if known {
+            pen.icon(IconKind::Plus, cx, cy, side * 0.62, ink);
+        }
     }
 }
 
@@ -1794,6 +1803,8 @@ fn draw_lower_row(pen: &Pen<'_>, track: &NowPlaying, a: &mut Vec<UiAction>) {
     let s = pen.g.sizes;
     let shuffle = track.shuffle == Some(true);
     let repeat = track.repeat.unwrap_or_default();
+    // A tap on a sign that is not known likes the song. Nothing is taken away then, and
+    // one that is liked already stays as it is.
     let liked = track.liked == Some(true);
     let row = [
         (IconKind::Heart, liked),
@@ -1808,7 +1819,7 @@ fn draw_lower_row(pen: &Pen<'_>, track: &NowPlaying, a: &mut Vec<UiAction>) {
         let response = pen.hit(hit, ("lower", icon));
         if icon == IconKind::Heart {
             pen.press_sign(cx, cy, &response);
-            paint_liked(pen, cx, cy, 60.0, on);
+            paint_liked(pen, cx, cy, 60.0, track.liked);
         } else {
             paint_control(pen, cx, cy, room, icon, on, &response);
         }
