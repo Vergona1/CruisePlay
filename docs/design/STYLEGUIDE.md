@@ -32,9 +32,11 @@ our own drawings in the look of those apps; their names and logos belong to thei
 | Control | 38 | Names one decides by: playlist, contact, place, tab, button |
 | Body, small | 34 | Values, second lines, app names, times, album |
 | Keys | 44 | Keyboard |
+| Instrument | 92, 76 or 58 light | Numbers of the [Starlink page](#9a-starlink), and only there |
 | Clock | 38 bold | In a pill of 128 x 52; at most 116 wide, a wider font gets smaller |
 
-- At most three sizes on a screen, besides the side bar.
+- At most three sizes on a screen, besides the side bar. The Starlink page is the exception: it is a panel of
+  instruments, and the size of a number says which one it belongs to.
 - No text is smaller than 31 px, in the settings 28. If it does not fit, use fewer words, then an
   ellipsis.
 - The figures of a clock or a running time stand in cells as wide as the widest figure.
@@ -43,7 +45,8 @@ our own drawings in the look of those apps; their names and logos belong to thei
 - Content goes from x 168 to 32 px before the right edge. Title centre at y 64, first content at y 136.
   24 between tiles, 32 between groups.
 - On another height: at least 20 px for text and 48 px for controls.
-- One finger, one tap. The font is Inter, from the package `fonts-inter`.
+- One finger, one tap. The font is Inter, from the package `fonts-inter`, in Medium and Bold. Light
+  is for numbers and words of 52 px and more on the Starlink page; where its file is missing they are Medium.
 
 ## 3. Colour
 
@@ -68,7 +71,7 @@ our own drawings in the look of those apps; their names and logos belong to thei
 - `text` on every plain ground: at least 7:1. All other text: at least 4.5:1. Unit tests enforce this.
 - Red only for ending, missed calls and faults. Green only for answering. Amber only for the assistant
   and warnings. No coloured text on a chosen tile: plain text and a sign.
-- The curves of the home picture are behind every page of ours: 20 % strong behind lists and small text, 50 %
+- The curves of the home picture are behind every page of ours but Starlink: 20 % strong behind lists and small text, 50 %
   behind a call. Cards are solid, so that nothing shows through behind their words.
 - Glass is a flat, see-through fill with a thin light edge. There is no live blur.
 - Status is never colour alone. Day and night cross over once, in 400 ms: the grounds fade, and words and
@@ -394,32 +397,60 @@ Tapping YouTube opens the real website in its own window, not a control screen o
 
 ## 9a. Starlink
 
-- **The page of the dish** has two views, with the tabs of the phone and the music. Neither scrolls. The button
-  "Open account" is always there: at the right end of the same row, and without the dish as the main button in the
-  middle of the page.
-- **Overview**: a line with a round sign, one word and one sentence for the state, and at its right end the warnings
-  (a tap shows them in the details) or how long the dish runs. The sign is no green check while something is in the
-  way or 20 % of the pings or more get lost. Below it the map of the sky with what it means in words, and the graphs
-  of download, upload and delay with the number of now, 52 bold, at their "now" end. The sky is called clear only when
-  the dish has looked at it.
-- **Details**: power with its peak and what the shown time would be in a day, the direction and tilt of the dish, what
-  was used in the shown time, signal, GPS, cable, software and all warnings. If there are more warnings than room, a
-  tap shows the next ones. In the small picture the list has two sides, and a tap turns it over; only the
-  number of dropouts is on the first view alone.
-- **The two dials** show the direction and the height. The line is the dish, and the pale fan around it on the compass
-  how sure that is. The green arc on the edge is the best aim. The same green mark stands before "Best aim" or
-  "Better: …"; the arc is drawn only together with one of them.
-- **Map of the sky**: what was seen clear is violet, what is blocked has the colour of a warning, what was never seen
-  stays the ground. By day the violet is paler so that the warning stands out. N, E, S and W are written only when the
-  top of the map is known to be north, and only then, and with enough of the map, is a direction named. The white ring
-  for the aim of the dish is only on the wide picture, which has the words for it.
-- **Graphs**: the line is the mean of a step, the pale part above it the peak. Lost pings are bars in the colour of a
-  warning, as high as the share that was lost: a dropout (more than half) in the full colour, a smaller loss (15 % or
-  more) paler. The words beside them have the same mark. The top is a round number that suits the highest value. A graph
-  moves by whole pixels, once for each new step; only a new scale glides.
-- A number that is not known is "–". While the dish is looked for, the page stands already. Units stay at one place,
-  so that a new number moves nothing. Speeds are in Mbps, and in Gbps only from 1000 on.
-- Without the dish: what can be the reason in plain words, and that the account still works.
+The page of the dish looks like the screen of a control room: light, thin numbers and scales on black. It has **no cards
+and no curves**, and its ground goes on behind the side bar. The code has the exact measures: `ui/starlink/`.
+
+| Part | Night | Day |
+|---|---|---|
+| Ground | `#04050A` | `#F4F5F9` at the top to `#E3E6EE` |
+| Words, second words | `#FFFFFF`, `#AEB5C6` | `#000000`, `#4B5162` |
+| Data | `#9CC4FF` | `#1E58D6` |
+| Blocked or lost | `#FFB02E` | `#B05A00` |
+| Good, and the best aim | `#34C759` | `#187034` |
+| Hairlines and ticks | `#BED0FF`, 7 to 85 % | `#141C32`, 7 to 85 % |
+| Tabs, button, sign of news | `#12151F`, chosen `#343A4C` | `#FFFFFF`, chosen `#D6D9E2` |
+
+- **Two views**, with the tabs of the phone and the music. Neither scrolls. "Open account" is always there: at the
+  right end of the same row, and without the dish as the main button of the page.
+- **Warnings** are a round sign between the tabs and the button, and a tap leads to their list. It is amber when
+  something is wrong. For mere news it is as quiet as the tabs, with an "i" in a ring. In the small picture it
+  has only room for their number: beside the state stands the name of a single one, where that fits, or how many notes
+  there are besides the warnings.
+- **Overview**: at the left a sign, one word and one sentence for the state, and how long the dish runs. The sign is
+  no green point while something is in the way or 20 % of the pings or more get lost. Below stands what the sky is
+  like, as a number (92 light) or in a few words (60 light), then where, and for how much of the time. The sky is
+  called clear only when the dish has looked at it. The dome is in the middle, the graphs at the right.
+- **The dome** is the sky over the dish, seen from the south and from above. It is a flat lens, no half ball, so that no
+  place of the sky hides another one. What was seen clear is blue and full of points of light, what is blocked is amber
+  with a line in the colour of the ground around it, and what was never seen lets the ground through. One blocked cell
+  alone stays a visible point. Less than half blocked is a paler amber, and never one mixed with blue. The words do not
+  say "nothing in the way" while there is any amber. The scale around it has an amber arc in the directions that are
+  blocked. N, E, S and W, the beam and the ring for the aim are there only when the top of the map is known to be north,
+  and only then, and with enough of the map, is a direction named. Without that knowledge all ticks are equal and the
+  dish lies flat.
+- **Graphs**: one column for each step of five seconds, with nothing put together or smoothed. The column is the mean
+  with a bright cap, and the paler part above it the peak, which still has 3 : 1 on the ground by night: with the bursts
+  of a usual household the peaks are nearly all there is to see. The delay is a line, and lost pings are amber columns
+  in it, as high as the share that was lost: a dropout (more than half) in the full colour, with a glow where the next
+  one is not near, a smaller loss (15 % or more) paler. Dropouts are marked on the rulers of download and upload too.
+  The words have the same mark. The ruler has a tick for each minute. The top is a round number that suits the highest
+  value. All edges lie on whole pixels, and a new step moves all columns by one place; only a new scale glides.
+- **Details**: round gauges for power and signal with the ends of their scales, power with its peak and its rate, as
+  "1.6 kWh a day". A bad signal has the sign of a warning in its gauge, with a percentage or without. Then a compass and
+  the height of the aim, and below them the other numbers and the warnings in columns under hairlines. If there are more
+  warnings than room, a tap shows the next ones. In the small picture the numbers are a list with two sides, and a tap
+  turns it over.
+- **Compass and height**: the white arc on the compass shows how far off the direction may be, and is not there when the
+  dish does not tell it. Above 10 degrees the beam on the dome is wide and soft, and its ring is broken. The green arc
+  on the edge is the best aim. The same green mark stands before the words for it, and there is no arc without such
+  words. What to do is said with verbs, "Turn 20° right, raise 12°": "up" is always the height above the horizon.
+- A number that is not known is "–", as pale as its name and never 0. Its gauge is not lit. While the dish is looked for,
+  the page stands already. Units stay at one place, so that a new number moves nothing. Speeds are in Mbps, and
+  in Gbps only from 1000 on.
+- Without the dish: an empty sky, what can be the reason in plain words, and that the account still works.
+- **What moves**: needles, the beam and the arcs of the gauges glide for 300 ms, a new map comes in 300 ms, the point
+  of now is brighter for 400 ms after a new step, and when the page opens the lights on the dome come from the top to the rim
+  in 500 ms. Numbers change at once. Nothing moves without an end, and with less motion nothing of this moves.
 - **The account** is the website, as large as YouTube's, dark where the site can be. A bar at the right edge has
   the start page and "load again", both 90 or larger; it goes away while the page moves down.
 

@@ -14,7 +14,7 @@
 //! `call-` with a word of [`call`] or a name `--screen` knows; the colours are `day` or `night`. Tilted edges look rougher than on the car's
 //! screen, and colours are blended a little differently. Where the package
 //! `fonts-inter` is missing, `SNAPSHOT_INTER` can name a variable Inter font file, or a
-//! folder with `Inter-Regular.otf` and `Inter-SemiBold.otf`.
+//! folder with `Inter-Regular.otf`, `Inter-SemiBold.otf` and `Inter-Light.otf`.
 //!
 //! With `SNAPSHOT_UNDER=map.ppm` that picture of the same size is behind it, as an app is.
 //!
@@ -545,15 +545,17 @@ fn inter(path: &std::path::Path) -> std::io::Result<egui::FontDefinitions> {
     let mut fonts = egui::FontDefinitions::default();
     let usual = fonts.families[&egui::FontFamily::Proportional].clone();
     let bold = egui::FontFamily::Name(carlink_shell::theme::BOLD.into());
+    let light = egui::FontFamily::Name(carlink_shell::theme::LIGHT.into());
     for (family, name, weight) in [
         (egui::FontFamily::Proportional, "medium", 500.0),
         (bold, "bold", 700.0),
+        (light, "light", 300.0),
     ] {
         let data = if path.is_dir() {
-            let file = if name == "bold" {
-                "SemiBold"
-            } else {
-                "Regular"
+            let file = match name {
+                "bold" => "SemiBold",
+                "light" => "Light",
+                _ => "Regular",
             };
             egui::FontData::from_owned(std::fs::read(path.join(format!("Inter-{file}.otf")))?)
         } else {
