@@ -9,9 +9,9 @@
 //!
 //! Two small files remember what a stopped daemon cannot. `<runtime_dir>/intro` says
 //! that the car had a picture in this boot, so that a daemon that starts anew does not
-//! play it again. `<data_dir>/intro` lies there while the first minute after an intro
-//! runs. One that is still there at the next boot means that the power went then: that
-//! one start is without the intro.
+//! play it again. `<data_dir>/intro` lies there for the first seconds after an intro
+//! ([`KEEP_UNTIL`]). One that is still there at the next boot means that the power went
+//! then: that one start is without the intro.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,16 +32,16 @@ use crate::settings::Settings;
 /// Without a picture this long after the stream began the car shows its own screen.
 const NO_PICTURE: Duration = Duration::from_secs(3);
 /// When the file of an intro that runs is written, and when it goes: the start of the
-/// picture has nothing to do with the card.
+/// picture has nothing to do with the card, and a drive that is only short is no bad start.
 const KEEP_AFTER: Duration = Duration::from_secs(3);
-const KEEP_UNTIL: Duration = Duration::from_secs(60);
+const KEEP_UNTIL: Duration = Duration::from_secs(15);
 
 /// What the rules know. No clock and no file: both come from outside.
 #[derive(Debug)]
 struct Rules {
     /// The car had a picture in this boot.
     shown: bool,
-    /// The power went in the first minute after the last intro.
+    /// The power went shortly after the last intro.
     broke_off: bool,
     /// Since when the car has no picture; `None` while it has one.
     away: Option<Instant>,
@@ -168,7 +168,7 @@ pub struct Intro {
     settings: Arc<Settings>,
     /// The car had a picture in this boot.
     shown: PathBuf,
-    /// The first minute after an intro is not over.
+    /// The first seconds after an intro are not over.
     runs: PathBuf,
     /// From before anything was published; the first run takes it.
     first: Mutex<Option<Receiver<CoreEvent>>>,
@@ -439,7 +439,10 @@ mod tests {
         settle().await;
         assert!(bench.kept());
         bench.start(true).await;
-        assert!(!bench.connect().await, "the power went in the first minute");
+        assert!(
+            !bench.connect().await,
+            "the power went in the first seconds"
+        );
         assert!(!bench.kept());
         bench.start(true).await;
         assert!(bench.connect().await, "only once");

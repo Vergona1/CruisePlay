@@ -414,6 +414,8 @@ impl ShellState {
                 self.foreground_known = false;
             }
             ShellInput::Disconnected(reason) => {
+                // Nobody starts or ends that one any more.
+                self.intro.clear();
                 self.pages_asked.clear();
                 self.expected.music = None;
                 self.connected = false;

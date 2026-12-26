@@ -308,20 +308,42 @@ fn greeted_drive(intro: bool) -> (Vec<IntroStep>, String) {
     (steps.collect(), std::fs::read_to_string(log).unwrap())
 }
 
+const DAY_MS: u64 = 86_400_000;
+
+/// The time of a line of the log, ms since midnight.
+fn clock_ms(line: &str) -> u64 {
+    let clock = line.split(['T', 'Z']).nth(1).expect(line);
+    let parts: Vec<f64> = clock.split(':').map(|n| n.parse().expect(line)).collect();
+    ((parts[0] * 3_600.0 + parts[1] * 60.0 + parts[2]) * 1_000.0) as u64
+}
+
 #[test]
-fn the_intro_changes_no_step_of_the_connection_and_no_log_has_the_name() {
+fn the_intro_changes_no_step_and_no_time_of_the_connection_and_no_log_has_the_name() {
     let with = std::thread::spawn(|| greeted_drive(true));
     let (none, without) = greeted_drive(false);
     let (steps, with) = with.join().unwrap();
-    // The shell may come after the first picture.
+    let picture = "first picture to the car";
+    let line = |log: &str| log.lines().find(|l| l.contains(picture)).map(str::to_owned);
+    let (first, plain) = (line(&with).expect(&with), line(&without).expect(&without));
+    assert!(first.contains("intro=true"), "{first}");
+    assert!(plain.contains("intro=false"), "{plain}");
+    // The shell may come after the first picture, on a slow PC even after the intro.
     assert!(
         matches!(
             steps.as_slice(),
-            [IntroStep::Wait { greet: true }, IntroStep::Run { .. }, ..]
+            [] | [IntroStep::Wait { greet: true }, IntroStep::Run { .. }, ..]
         ),
         "{steps:?}"
     );
     assert_eq!(none, []);
+    // Both ran side by side. The connection takes some seconds, so an intro that something
+    // waits for would show; less than this is chance.
+    let took = |log: &str, first: &str| {
+        let begin = clock_ms(log.lines().next().unwrap());
+        (clock_ms(first) + DAY_MS - begin) % DAY_MS
+    };
+    let (took, plain) = (took(&with, &first), took(&without, &plain));
+    assert!(took < plain + 1_000, "{took} ms, without it {plain} ms");
     let order = |log: &str| -> Vec<&'static str> {
         let marks = [
             "iAP2 link is up",
@@ -331,14 +353,13 @@ fn the_intro_changes_no_step_of_the_connection_and_no_log_has_the_name() {
             "CarPlay session streaming",
             "audio stream set up",
             "header of the VideoConfig",
-            "first picture to the car",
+            picture,
             "CarPlay session ended",
         ];
         let found = |line: &str| marks.iter().find(|mark| line.contains(*mark)).copied();
         log.lines().filter_map(found).collect()
     };
     assert_eq!(order(&with), order(&without));
-    assert!(order(&with).contains(&"first picture to the car"), "{with}");
     assert!(!with.contains("Zanzibarella") && !without.contains("Zanzibarella"));
 }
 

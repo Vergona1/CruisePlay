@@ -21,7 +21,7 @@ use carlink_core::nav::MapTurn;
 use carlink_core::routine::RoutineCommand;
 use carlink_core::wifi::WifiCommand;
 use carlink_core::{
-    AppId, AppLauncher, CoreError, Destination, DestinationSource, EventBus, FuelQuery,
+    AppId, AppLauncher, CoreError, Destination, DestinationSource, EventBus, FuelQuery, IntroStep,
     MusicPlayer, NavDelivery, NavOutcome, NavRequest, Navigator, ServiceError, ServiceResult,
     ShellCommand, ShellEvent, Shutdown, Telephony, ToastLevel, VideoPlayer, VoiceTrigger,
 };
@@ -191,7 +191,7 @@ async fn send(
     mut writer: OwnedWriteHalf,
     mut replies: mpsc::Receiver<ShellEvent>,
 ) -> Result<(), CoreError> {
-    let mut changes = replay(&hub, &mut writer).await?;
+    let mut changes = replay(&hub, &mut writer, None).await?;
     loop {
         tokio::select! {
             reply = replies.recv() => match reply {
@@ -202,7 +202,10 @@ async fn send(
                 Ok(event) => write(&mut writer, &event).await?,
                 Err(RecvError::Lagged(lost)) => {
                     tracing::warn!(lost, "the shell is behind; sending the whole state");
-                    changes = replay(&hub, &mut writer).await?;
+                    // The intro may have ended there long ago, or missed its start: as in
+                    // `intro.rs`, one that lost something is over.
+                    let over = ShellEvent::Intro(IntroStep::Off);
+                    changes = replay(&hub, &mut writer, Some(over)).await?;
                 }
                 Err(RecvError::Closed) => return Ok(()),
             },
@@ -210,11 +213,17 @@ async fn send(
     }
 }
 
+/// Writes the whole state, with `intro` in place of what it says about the intro.
 async fn replay(
     hub: &Hub,
     writer: &mut OwnedWriteHalf,
+    intro: Option<ShellEvent>,
 ) -> Result<broadcast::Receiver<Arc<ShellEvent>>, CoreError> {
-    let (state, changes) = hub.attach();
+    let (mut state, changes) = hub.attach();
+    if let Some(intro) = intro {
+        state.retain(|event| !matches!(event, ShellEvent::Intro(_)));
+        state.insert(0, intro);
+    }
     for event in &state {
         write(writer, event).await?;
     }
@@ -1130,6 +1139,49 @@ pub(crate) mod tests {
         // Nor is one after a stop.
         assert!(!same_route(&last, &ShellCommand::CancelNavigation));
         assert!(!same_route(&last, &to(5, "a park")));
+    }
+
+    #[tokio::test]
+    async fn a_shell_that_fell_behind_does_not_get_the_intro_again() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+        let hub = Hub::new(20);
+        hub.show(ShellEvent::Intro(IntroStep::Wait { greet: true }));
+        hub.show(ShellEvent::Intro(IntroStep::Run { since_ms: 0 }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shell = TcpStream::connect(listener.local_addr().unwrap());
+        let (shell, daemon) = tokio::join!(shell, listener.accept());
+        let (_keep, replies) = mpsc::channel(1);
+        let sending = tokio::spawn(send(hub.clone(), daemon.unwrap().0.into_split().1, replies));
+        let mut lines = BufReader::new(shell.unwrap()).lines();
+        let mut steps = async |count: usize| {
+            let mut steps = Vec::new();
+            while steps.len() < count {
+                let line = lines.next_line().await.unwrap().unwrap();
+                if let Ok(Some(ShellEvent::Intro(step))) = decode_line(&line) {
+                    steps.push(step);
+                }
+            }
+            steps
+        };
+        // One that has just come sees it.
+        assert!(matches!(
+            steps(2).await[..],
+            [IntroStep::Wait { greet: true }, IntroStep::Run { .. }]
+        ));
+        // Nothing of this lets the task run: it falls behind.
+        for n in 0..600 {
+            hub.show(ShellEvent::NightMode { night: n % 2 == 0 });
+        }
+        assert_eq!(steps(1).await, [IntroStep::Off]);
+        // Only what is new comes after that.
+        hub.show(ShellEvent::Intro(IntroStep::Off));
+        hub.show(ShellEvent::Intro(IntroStep::Wait { greet: false }));
+        assert_eq!(
+            steps(2).await,
+            [IntroStep::Off, IntroStep::Wait { greet: false }]
+        );
+        sending.abort();
     }
 
     #[tokio::test]
