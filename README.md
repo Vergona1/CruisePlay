@@ -105,8 +105,10 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 
 ## License
 
-Copyright (C) 2026 vergona and the FordPiLink contributors.
+Copyright (C) 2026 vergona.
 
-FordPiLink is free software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version. You may use, study, change and share it. If you pass on a version of it, changed or not, you must offer its source code under the same license. It comes with **no warranty**.
+FordPiLink is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). In short: you may use, change and share it for free for **noncommercial** purposes, such as hobby projects, study and research. You may not sell it or use it commercially without permission. If you pass it on, pass on the license and its `Required Notice:` line too. It comes with **no warranty**. The license text decides, not this summary.
+
+The source is open to read, but this is not an "open source" license in the usual sense. For commercial use, [open an issue](https://github.com/Vergona1/FordPiLink/issues) and ask.
 
 The two libraries in `vendor/` come from [librespot](https://github.com/librespot-org/librespot) with our changes and keep their own MIT license ([connect](vendor/librespot-connect/LICENSE), [playback](vendor/librespot-playback/LICENSE)). Other libraries that are downloaded for the build keep theirs. CarPlay, iPhone, Ford, SYNC, Waze, Google Maps, Spotify, YouTube and Starlink are names of their owners.
