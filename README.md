@@ -1,13 +1,82 @@
 # FordPiLink
 
-A Raspberry Pi 5 device, written in Rust, that presents itself to a Ford SYNC 4 head unit as an iPhone using CarPlay, with its own apps and voice assistant.
+**A Raspberry Pi 5 that plugs into a Ford with SYNC 4 and puts its own apps on the big screen.** The car treats it like an iPhone with CarPlay, over one USB cable that also powers it. Written in Rust.
 
-**Work in progress. CarPlay sessions run in one 2022 full-size Ford Bronco with SYNC 4. Other vehicles are untested.** Current state for developers: [HANDOFF.md](HANDOFF.md).
+![The home screen in the wide layout](docs/images/home.png)
 
-> ### [Guide: how Ford SYNC 4 talks to a CarPlay device](docs/SYNC4-GUIDE.md)
-> It explains step by step what SYNC 4 does on its CarPlay port, which problems came up on the Raspberry Pi 5 and how each one was fixed, and leads from an empty SD card to a picture. Start here if you want to try this with your own Ford.
->
-> With it: the [message reference](docs/SYNC4-REFERENCE.md), and [decisions, open questions and the report template](docs/SYNC4-RESEARCH.md) for measurements from another Ford. **AI agents start at [AGENTS.md](AGENTS.md).**
+> **Work in progress, tested in one vehicle:** a 2022 full-size Ford Bronco with SYNC 4. It may not work in yours yet. This is an unofficial hobby project, not affiliated with or endorsed by Apple or Ford.
+
+**Jump to:** [What it does](#what-it-does) · [How it works](#how-it-works) · [Try it](#try-it) · [Does it work?](#does-it-work) · [Guides](#guides) · [Code](#where-things-are)
+
+## What it does
+
+| | |
+|---|---|
+| ![Music with the next turn in the side bar](docs/images/music-turn.png) | **Maps and music together.** Waze and Google Maps run on the Pi. The next turn can stay in the side bar while another app is open (off by default, [why](#good-to-know)). |
+| ![Music library](docs/images/music-library.png) | **Spotify, built in.** Library, search and playlists, made for a car screen. It needs Spotify Premium. |
+| ![Favorites on the phone screen](docs/images/phone.png) | **Phone.** Calls, favorites, recents and contacts from your iPhone over Bluetooth. |
+| ![An answer of the assistant](docs/images/assistant.png) | **Voice assistant.** The voice button in the car starts it. It can start a route, play music or make a call. It needs your own OpenAI API key. |
+| ![Starlink status](docs/images/starlink.png) | **YouTube and Starlink.** Videos on the car screen, and the state of a Starlink dish. |
+
+It also has a light look, and fits both sizes of the SYNC 4 picture:
+
+| Light | Small layout |
+|---|---|
+| ![The home screen in the light look](docs/images/home-day.png) | ![The home screen in the small layout](docs/images/home-small.png) |
+
+<sub>The pictures are drawn by the real interface of this project with made-up names, songs and numbers. They are not photos of a car.</sub>
+
+## How it works
+
+```mermaid
+flowchart LR
+    phone["iPhone"] -- "Bluetooth: calls, contacts" --> pi
+    net["Wi-Fi in the car"] -- "internet" --> pi
+    pi["Raspberry Pi 5<br/>apps, music, assistant"] -- "USB: picture and sound" --> car["Ford SYNC 4<br/>screen and speakers"]
+    car -- "USB: power, touch, voice button,<br/>microphone, speed, position" --> pi
+```
+
+The Pi draws every screen itself and sends it as CarPlay video. SYNC 4 sends back touches, sound from the microphone and some data such as speed, gear and position. The Pi has **no access to steering, brakes or other controls of the vehicle**.
+
+## Try it
+
+**Without a car or a Pi:** look at the interface on a PC with [Rust](https://rustup.rs) installed.
+
+```sh
+git clone https://github.com/Vergona1/FordPiLink.git
+cd FordPiLink
+cargo run -p carlink-shell -- --demo
+```
+
+**In a car** you need:
+
+- a Raspberry Pi 5 (8 GB is what we use) and a good SD card
+- a USB-C data cable to the CarPlay port of the car
+- a Ford with SYNC 4, and some patience
+
+Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). It says what you should see at each step, and what to check if you do not.
+
+## Does it work?
+
+| Part | State |
+|---|---|
+| Picture in both sizes, touch, music, voice button | Works in our truck |
+| Waze with the position from the car | Works in our truck |
+| Speed, gear and other data from the car | Read in our truck, [some values not proven yet](docs/SYNC4-GUIDE.md) |
+| Phone calls | Tried once in the truck, needs more testing |
+| YouTube, Starlink | Works on the Pi, full test in the truck still open |
+| Sudden power cuts | Files are saved, checked and restored, but without a battery nothing is certain |
+| Other Fords | **Unknown. [Tell us what you measured](docs/SYNC4-RESEARCH.md)** |
+
+## Guides
+
+- **[How Ford SYNC 4 talks to a CarPlay device](docs/SYNC4-GUIDE.md):** every step, every problem we met and how it was fixed. Start here.
+- **[Message reference](docs/SYNC4-REFERENCE.md):** what both sides send, with fields and times.
+- **[Research notes](docs/SYNC4-RESEARCH.md):** what was tried, what is unknown, and experiments for your own Ford.
+- **[Installer](deploy/README.md)** and **[state for developers](HANDOFF.md)**.
+- **[AGENTS.md](AGENTS.md):** start page for AI agents.
+
+## Where things are
 
 | Path | Contents |
 |---|---|
@@ -19,21 +88,17 @@ A Raspberry Pi 5 device, written in Rust, that presents itself to a Ford SYNC 4 
 | `docs/ARCHITECTURE.md` | Design and crate contracts |
 | `docs/STARLINK.md` | The Starlink app |
 | `docs/design/` | Style guide of the car screen |
+| `docs/images/` | Pictures for this page |
 | `docs/spec/` | Research notes per subsystem, written before the first drive |
 | `deploy/` | Installer, services, USB overlay, SD card and Wi-Fi setup scripts |
 | `android/` | Location helper for the Android apps |
 
-## What it does
+## Good to know
 
-- **Apps**: Waze, Google Maps and Spotify run in Android, beside a fixed side bar. Android can start together with the Pi. When an app has to wait for it, the screen says so and the app opens by itself.
-- **Phone**: calls, and from the iPhone its contacts, favorites and recent calls. On the iPhone open Settings > Bluetooth, tap (i) next to the car's name and turn on Sync Contacts, Phone Favorites and Phone Recents. Favorites and recent calls are never written to the card.
-- **Starlink**: how the dish is doing, read from the dish itself, and the Starlink account website, where the owner signs in. The numbers of the dish are not checked with a real one yet. See [docs/STARLINK.md](docs/STARLINK.md).
-- **Assistant**: operates the apps and the phone by voice.
+**iPhone contacts.** On the iPhone open Settings > Bluetooth, tap (i) next to the car's name and turn on Sync Contacts, Phone Favorites and Phone Recents. Favorites and recent calls are never written to the card.
 
-Install `carlinkd`, `carlink-shell` and `/usr/libexec/carlink-intent` together, from the same version.
+**Updates.** Install `carlinkd`, `carlink-shell` and `/usr/libexec/carlink-intent` together, from the same version.
 
 **What FordPiLink changes in Android.** At each start `carlinkd` empties the status bar, switches off the banners of notifications (heads-up, for all apps) and takes the right to picture in picture from Google Maps and Waze, whose small floating map covered other apps. The notifications themselves still arrive, and YouTube and all other apps keep their picture in picture. `quiet_apps = false` under `[apps.waydroid]` brings back what was set in Android before, at the next restart of `carlinkd`. `deploy/waydroid-setup.sh configure` also switches off the opening film of Android, so that apps open about 8 s sooner after power-on (expected, not measured yet); `--boot-film` keeps it.
 
 **Reading Waze's next turn is off by default** (`nav.control.turns = false`). When switched on, a helper app inside Android reads the notifications of Waze and Google Maps, and Waze's turn panel while Waze is in front, to show the next turn in the side bar, also beside other apps, and on the home screen, while the map is not in front. This probably conflicts with Waze's terms, which forbid automated access to its content. Whoever switches it on decides that for themselves.
-
-This is an unofficial hobby project, not affiliated with or endorsed by Apple or Ford.
