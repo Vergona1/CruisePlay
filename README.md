@@ -102,3 +102,11 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 **What FordPiLink changes in Android.** At each start `carlinkd` empties the status bar, switches off the banners of notifications (heads-up, for all apps) and takes the right to picture in picture from Google Maps and Waze, whose small floating map covered other apps. The notifications themselves still arrive, and YouTube and all other apps keep their picture in picture. `quiet_apps = false` under `[apps.waydroid]` brings back what was set in Android before, at the next restart of `carlinkd`. `deploy/waydroid-setup.sh configure` also switches off the opening film of Android, so that apps open about 8 s sooner after power-on (expected, not measured yet); `--boot-film` keeps it.
 
 **Reading Waze's next turn is off by default** (`nav.control.turns = false`). When switched on, a helper app inside Android reads the notifications of Waze and Google Maps, and Waze's turn panel while Waze is in front, to show the next turn in the side bar, also beside other apps, and on the home screen, while the map is not in front. This probably conflicts with Waze's terms, which forbid automated access to its content. Whoever switches it on decides that for themselves.
+
+## License
+
+Copyright (C) 2026 vergona and the FordPiLink contributors.
+
+FordPiLink is free software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version. You may use, study, change and share it. If you pass on a version of it, changed or not, you must offer its source code under the same license. It comes with **no warranty**.
+
+The two libraries in `vendor/` come from [librespot](https://github.com/librespot-org/librespot) with our changes and keep their own MIT license ([connect](vendor/librespot-connect/LICENSE), [playback](vendor/librespot-playback/LICENSE)). Other libraries that are downloaded for the build keep theirs. CarPlay, iPhone, Ford, SYNC, Waze, Google Maps, Spotify, YouTube and Starlink are names of their owners.
