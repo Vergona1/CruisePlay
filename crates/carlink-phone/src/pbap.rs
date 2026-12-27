@@ -31,7 +31,7 @@ const OFFER_WAIT: Duration = Duration::from_secs(30);
 /// Reads in a row that found no service and are repeated soon. After them the
 /// service is probably not installed and is asked for only now and then.
 const NOT_READY_SOON: u32 = 3;
-const NOT_READY_LATER: Duration = Duration::from_secs(10 * 60);
+const NOT_READY_LATER_S: u64 = 10 * 60;
 
 /// Why a phone book was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,18 +72,35 @@ impl fmt::Display for Reason {
 }
 
 impl Reason {
-    /// Pauses in seconds before the first, second and third repeat. After the
-    /// last one only the regular refresh or a new connection asks again: a
-    /// phone that refuses is left in peace.
-    const fn pauses_s(self) -> [u64; 3] {
+    /// Seconds until the phone is asked once more after `n` tries in vain. It is asked as
+    /// long as it is connected: nobody has to press a button once it is unlocked, or
+    /// once a switch on it is turned on.
+    const fn pause_s(self, n: u32) -> u64 {
         match self {
-            Self::ServiceNotReady => [5, 5, 5],
-            Self::LinkTaken | Self::NotAsked => [30, 2 * 60, 10 * 60],
-            Self::Refused | Self::SwitchOff => [60, 5 * 60, 30 * 60],
-            Self::Timeout | Self::Other => [2 * 60, 10 * 60, 30 * 60],
+            Self::ServiceNotReady if n > NOT_READY_SOON => NOT_READY_LATER_S,
+            Self::ServiceNotReady => 5,
+            // Turned down at once, which costs next to nothing.
+            Self::LinkTaken | Self::NotAsked => match n {
+                0..=12 => 5,
+                13..=40 => 15,
+                _ => 30,
+            },
+            Self::Refused | Self::SwitchOff => match n {
+                0..=4 => 15,
+                _ => 60,
+            },
+            // A phone that does not answer holds each try up for a while.
+            Self::Timeout | Self::Other => match n {
+                0..=8 => 15,
+                _ => 60,
+            },
         }
     }
 }
+
+/// Seconds before the first, second and third repeat after a list without entries. It may
+/// really have none, so after the last one only the regular refresh asks again.
+const EMPTY_PAUSES_S: [u64; 3] = [60, 5 * 60, 30 * 60];
 
 /// Sorts a failed read by what the bus, obexd or the phone said.
 pub fn reason(error: &ServiceError) -> Reason {
@@ -197,21 +214,19 @@ impl Tries {
     /// `refresh_min` is `phone.contacts_refresh_min`, 0 for never. `None`: only
     /// a new connection reads again.
     fn pause(self, outcome: Outcome, refresh_min: u32) -> Option<Duration> {
-        let nth = |why: Reason, n: u32| {
-            let i = usize::try_from(n.checked_sub(1)?).ok()?;
-            why.pauses_s().get(i).copied().map(Duration::from_secs)
-        };
         let again = match outcome {
             Outcome::Read => None,
-            Outcome::Failed(Reason::ServiceNotReady) if self.not_ready > NOT_READY_SOON => {
-                Some(NOT_READY_LATER)
+            Outcome::Empty => {
+                let nth = usize::try_from(self.failures.saturating_sub(1)).ok();
+                nth.and_then(|i| EMPTY_PAUSES_S.get(i)).copied()
             }
-            Outcome::Failed(why @ Reason::ServiceNotReady) => nth(why, self.not_ready),
-            Outcome::Failed(why @ Reason::NotAsked) => nth(why, self.not_asked),
-            // Usually the switch on the phone.
-            Outcome::Empty => nth(Reason::SwitchOff, self.failures),
-            Outcome::Failed(why) => nth(why, self.failures),
+            Outcome::Failed(why) => Some(why.pause_s(match why {
+                Reason::ServiceNotReady => self.not_ready,
+                Reason::NotAsked => self.not_asked,
+                _ => self.failures,
+            })),
         };
+        let again = again.map(Duration::from_secs);
         let refresh = (refresh_min > 0).then(|| Duration::from_secs(u64::from(refresh_min) * 60));
         again.into_iter().chain(refresh).min()
     }
@@ -245,6 +260,13 @@ impl Folder {
 /// How the read of each list ended, in the order of [`Folder::ALL`]. `None` for one
 /// that was not asked for.
 pub type Outcomes = [Option<Outcome>; 3];
+
+/// What `outcomes` says of `folder`.
+pub fn outcome_of(outcomes: &Outcomes, folder: Folder) -> Option<Outcome> {
+    let all = Folder::ALL.into_iter().zip(outcomes);
+    all.filter(|(known, _)| *known == folder)
+        .find_map(|(_, o)| *o)
+}
 
 /// `reason` for each of `folders`.
 pub fn all_failed(folders: &[Folder], reason: Reason) -> Outcomes {
@@ -433,6 +455,8 @@ pub struct Order {
     pub delay: Duration,
     /// Somebody asked for it, see [`Reader::read_again`].
     pub by_hand: bool,
+    /// How the last read of each list ended. The same answer again is no news for the log.
+    pub known: Outcomes,
 }
 
 /// Decides when the lists of the phone are read. At most one read runs at a time.
@@ -556,6 +580,7 @@ impl Reader {
             folders: folders.clone(),
             delay,
             by_hand,
+            known: link.tracks.map(|track| Some(track.last?.1)),
         };
         let work = read(link.address.clone(), order);
         link.run = Some(Run {
@@ -763,21 +788,25 @@ mod tests {
     }
 
     #[test]
-    fn each_reason_has_its_pauses_and_then_the_phone_is_left_in_peace() {
-        for (outcome, [a, b, c]) in [
-            (Outcome::Failed(Reason::LinkTaken), [30, 120, 600]),
-            (Outcome::Failed(Reason::NotAsked), [30, 120, 600]),
-            (Outcome::Failed(Reason::Refused), [60, 300, 1800]),
-            (Outcome::Failed(Reason::SwitchOff), [60, 300, 1800]),
-            (Outcome::Empty, [60, 300, 1800]),
-            (Outcome::Failed(Reason::Timeout), [120, 600, 1800]),
-            (Outcome::Failed(Reason::Other), [120, 600, 1800]),
+    fn a_phone_that_does_not_answer_is_asked_as_long_as_it_is_there() {
+        for (why, first, last) in [
+            (Reason::LinkTaken, 5, 30),
+            (Reason::NotAsked, 5, 30),
+            (Reason::Refused, 15, 60),
+            (Reason::SwitchOff, 15, 60),
+            (Reason::Timeout, 15, 60),
+            (Reason::Other, 15, 60),
         ] {
-            let expected = |last| [Some(a), Some(b), Some(c), last];
-            assert_eq!(pauses(outcome, 4, 0), expected(None), "{outcome:?}");
-            let refresh = Some(720 * 60);
-            assert_eq!(pauses(outcome, 4, 720), expected(refresh), "{outcome:?}");
+            for refresh_min in [0, 720] {
+                let all = pauses(Outcome::Failed(why), 1_000, refresh_min);
+                assert_eq!((all[0], all[999]), (Some(first), Some(last)), "{why:?}");
+                assert!(all.is_sorted(), "{why:?}");
+            }
         }
+        // A list may really be empty.
+        let empty = |last| [Some(60), Some(300), Some(1800), last];
+        assert_eq!(pauses(Outcome::Empty, 4, 0), empty(None));
+        assert_eq!(pauses(Outcome::Empty, 4, 720), empty(Some(720 * 60)));
         assert_eq!(pauses(Outcome::Read, 1, 720), [Some(720 * 60)]);
         assert_eq!(pauses(Outcome::Read, 1, 0), [None]);
     }
@@ -792,16 +821,15 @@ mod tests {
         // The first real failure still gets the first pause.
         let refused = Outcome::Failed(Reason::Refused);
         let tries = Tries::default().after(not_ready).after(refused);
-        assert_eq!(tries.pause(refused, 0), Some(secs(60)));
+        assert_eq!(tries.pause(refused, 0), Some(secs(15)));
     }
 
     #[test]
     fn changing_reasons_do_not_start_the_pauses_over() {
         let refused = Outcome::Failed(Reason::Refused);
-        let tries = Tries::default()
-            .after(Outcome::Failed(Reason::LinkTaken))
-            .after(refused);
-        assert_eq!(tries.pause(refused, 0), Some(secs(300)));
+        let taken = Outcome::Failed(Reason::LinkTaken);
+        let tries = (0..4).fold(Tries::default(), |tries, _| tries.after(taken));
+        assert_eq!(tries.after(refused).pause(refused, 0), Some(secs(60)));
     }
 
     /// A phone-book service whose client appears after a while.
@@ -977,18 +1005,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_link_turned_down_is_tried_three_more_times_and_after_a_new_connection() {
+    async fn a_locked_phone_is_asked_until_it_answers_and_then_left_in_peace() {
         let mut b = Bench::new(0, Duration::ZERO, Err(TAKEN));
         b.run(PHONE, 7200).await;
-        let reads = b.reads();
-        assert_eq!(reads.len(), 4, "{reads:?}");
-        for (pair, pause) in reads.windows(2).zip([30, 120, 600]) {
-            let gap = pair[1] - pair[0] - TAKES;
-            assert!((pause..=pause + 2).contains(&gap), "{gap} for {pause}");
+        let gaps: Vec<u64> = b.reads().windows(2).map(|w| w[1] - w[0] - TAKES).collect();
+        assert!((5..=7).contains(&gaps[0]), "{gaps:?}");
+        assert!(
+            gaps.iter().all(|gap| *gap <= 32),
+            "never given up: {gaps:?}"
+        );
+        // It is unlocked, after two hours: nobody presses a button.
+        while Arc::get_mut(&mut b.fake).is_none() {
+            b.run(PHONE, 1).await;
         }
-        b.run(None, 1).await;
-        b.run(PHONE, 8).await;
-        assert_eq!(b.reads().len(), 5);
+        Arc::get_mut(&mut b.fake).unwrap().answer = Ok(3);
+        b.run(PHONE, 40).await;
+        assert_eq!(b.outcome(), Some(Outcome::Read));
+        let reads = b.reads().len();
+        b.run(PHONE, 7200).await;
+        assert_eq!(b.reads().len(), reads);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1065,20 +1100,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_list_that_is_switched_off_is_asked_for_alone_and_then_left_in_peace() {
+    async fn a_list_that_is_switched_off_is_asked_for_alone_until_it_is_on() {
         let mut b = Bench::new(0, Duration::ZERO, Ok(3));
         let fake = Arc::get_mut(&mut b.fake).unwrap();
         fake.calls = Some(Outcome::Failed(Reason::SwitchOff));
-        b.run(PHONE, 7200).await;
-        let calls = vec![Folder::Calls];
-        let mut asked = vec![Folder::ALL.to_vec(), calls.clone(), calls.clone(), calls];
-        assert_eq!(b.asked(), asked);
-        // Nor after a call, but at once when somebody asks for it.
-        b.busy.send_replace(true);
-        b.run(PHONE, 5).await;
-        b.busy.send_replace(false);
-        b.run(PHONE, 60).await;
-        assert_eq!(b.asked(), asked);
+        b.run(PHONE, 600).await;
+        let mut asked = b.asked();
+        assert_eq!(asked[0], Folder::ALL);
+        assert!(
+            asked[1..].iter().all(|a| *a == [Folder::Calls]),
+            "{asked:?}"
+        );
+        // At least once a minute, also just after a call.
+        assert!((10..=14).contains(&asked.len()), "{}", asked.len());
+        while b.fake.running() > 0 || b.asked().len() == asked.len() {
+            b.run(PHONE, 1).await;
+        }
+        asked = b.asked();
+        // At once when somebody asks for it.
         b.reader.read_again();
         let start = b.start.elapsed().as_secs();
         b.run(PHONE, 2).await;
@@ -1088,10 +1127,10 @@ mod tests {
         assert_eq!(b.reads().last(), Some(&start), "without a pause");
         // A second tap while it runs asks for nothing more.
         b.reader.read_again();
-        b.run(PHONE, 20).await;
+        b.run(PHONE, 8).await;
         assert_eq!(b.asked(), asked);
         b.reader.read_again();
-        b.run(PHONE, 20).await;
+        b.run(PHONE, 8).await;
         assert_eq!(b.asked().len(), asked.len() + 1);
     }
 
@@ -1216,7 +1255,7 @@ mod tests {
             asked.iter().map(|(folder, _)| *folder).collect()
         };
         assert_eq!(asked(&phone), [Folder::Contacts, Folder::Favourites]);
-        run(35).await;
+        run(8).await;
         let all = [Folder::Contacts, Folder::Favourites, Folder::Calls];
         assert_eq!(asked(&phone), all, "not after the favourites again");
     }
