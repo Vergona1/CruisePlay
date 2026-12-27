@@ -144,9 +144,9 @@ pub(crate) struct Place {
     /// What a tap on a playlist adds to it.
     adds: Option<String>,
     /// How often the queue and the library had changed when it was asked for.
-    asked: Option<Revs>,
+    asked: Revs,
     /// The same for the whole list, while something is looked for in it.
-    asked_whole: Option<Revs>,
+    asked_whole: Revs,
 }
 
 /// How often the queue and the library have changed.
@@ -488,7 +488,7 @@ impl ShellApp {
         let Spot::Page(place) = self.music.spot() else {
             return;
         };
-        let Some(before) = place.asked else { return };
+        let before = place.asked;
         let own = [MusicPage::LIBRARY, MusicPage::LIKED, MusicPage::ADD_TO];
         let mine = || {
             let page = self.state.pages.any(&place.uri);
@@ -537,9 +537,9 @@ impl ShellApp {
     fn ask_page_again(&mut self, fresh: bool) {
         let revs = self.music_revs();
         if let Some(Spot::Page(place)) = self.music.spots.last_mut() {
-            place.asked = Some(revs);
+            place.asked = revs;
             if place.find.is_empty() {
-                place.asked_whole = Some(revs);
+                place.asked_whole = revs;
             }
             let page = PageRequest {
                 fresh,
