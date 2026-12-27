@@ -16,6 +16,12 @@
 //! `fonts-inter` is missing, `SNAPSHOT_INTER` can name a variable Inter font file, or a
 //! folder with `Inter-Regular.otf`, `Inter-SemiBold.otf` and `Inter-Light.otf`.
 //!
+//! `opening` is Waze that opens, and there are `opening-maps`, `opening-youtube`, `opening-app`
+//! (some app from Android), `opening-start` and `opening-restart` (Android starts first),
+//! `opening-stuck`, and `opening-failed` (YouTube did not open). `SNAPSHOT_SHARE=60` holds the
+//! bar at 60 per cent. `opening-film` with `SNAPSHOT_FILM` is a whole opening of YouTube: it is
+//! in front after 2.6 s and has drawn after 4.2 s.
+//!
 //! With `SNAPSHOT_UNDER=map.ppm` that picture of the same size is behind it, as an app is.
 //!
 //! With `SNAPSHOT_PRESS=340,300` a finger is down there.
@@ -43,8 +49,8 @@ use carlink_core::ipc::PairingCommand;
 use carlink_core::ipc::{SettingsSnapshot, ShellEvent};
 use carlink_core::nav::Guidance;
 use carlink_core::{
-    AppId, CallState, CallStatus, Destination, DestinationSource, GeoPoint, IntroStep,
-    ShellCommand, ToastLevel, WaitingCall,
+    AndroidStatus, AppId, CallState, CallStatus, Destination, DestinationSource, GeoPoint,
+    IntroStep, ShellCommand, ToastLevel, WaitingCall,
 };
 use carlink_shell::app::{UiAction, demo_app};
 use carlink_shell::args::Options;
@@ -86,10 +92,6 @@ fn main() -> anyhow::Result<()> {
             | "home"
             | "home-phone"
             | "arrange"
-            | "opening"
-            | "opening-start"
-            | "opening-restart"
-            | "opening-stuck"
             | "assistant"
             | "arrival"
             | "continue"
@@ -98,7 +100,8 @@ fn main() -> anyhow::Result<()> {
             | "place-alone"
             | "badge"
             | "no-signal"
-    ) && !screen.starts_with("intro")
+    ) && !screen.starts_with("opening")
+        && !screen.starts_with("intro")
         && !PAGES.contains(&screen.as_str())
         && !screen.starts_with("video-full")
         && call(screen).is_none()
@@ -151,11 +154,15 @@ fn main() -> anyhow::Result<()> {
     };
     // The pictures of the intro come at the times of a car that shows 30 a second.
     let intro = screen.starts_with("intro");
-    if intro {
+    if intro || screen.starts_with("opening") {
         app.still_demo();
     }
     let until: Option<u64> = match std::env::var("SNAPSHOT_AT") {
         Ok(ms) => Some(ms.parse().context("SNAPSHOT_AT")?),
+        Err(_) => None,
+    };
+    let share: Option<f32> = match std::env::var("SNAPSHOT_SHARE") {
+        Ok(percent) => Some(percent.parse::<f32>().context("SNAPSHOT_SHARE")? / 100.0),
         Err(_) => None,
     };
     let drag: Option<f32> = match std::env::var("SNAPSHOT_DRAG") {
@@ -252,10 +259,6 @@ fn main() -> anyhow::Result<()> {
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        // Late, so that the last picture is still the one of the app that opens.
-        if screen == "opening" && i == 14 {
-            app.show_event(ShellEvent::Foreground { app: AppId::Waze });
-        }
         if screen == "app" && i == 2 {
             app.show_event(ShellEvent::Foreground { app: AppId::Waze });
         }
@@ -302,7 +305,36 @@ fn main() -> anyhow::Result<()> {
         if intro && i == start {
             app.show_event(ShellEvent::Intro(IntroStep::Run { since_ms: 0 }));
         }
-        if i == 2 {
+        if screen == "opening-film" {
+            let youtube = |drawing| {
+                ShellEvent::Android(AndroidStatus {
+                    drawing,
+                    ..AndroidStatus::default()
+                })
+            };
+            match i.checked_sub(start + 12) {
+                Some(0) => app.show_page("opening-youtube"),
+                Some(79) => {
+                    app.show_event(youtube(Some(AppId::YouTube)));
+                    app.show_event(ShellEvent::Foreground {
+                        app: AppId::YouTube,
+                    });
+                    true
+                }
+                Some(127) => {
+                    app.show_event(youtube(None));
+                    true
+                }
+                _ => true,
+            };
+        }
+        if i == 2 && screen == "opening-failed" {
+            app.show_page("opening-youtube");
+        }
+        if i == 6 && screen == "opening-failed" {
+            app.show_opening_failed();
+        }
+        if i == 2 && screen != "opening-failed" && screen != "opening-film" {
             app.show_page(screen);
             if let Some(file) = std::env::var_os("SNAPSHOT_EVENTS") {
                 let lines = std::fs::read_to_string(file).context("SNAPSHOT_EVENTS")?;
@@ -336,6 +368,9 @@ fn main() -> anyhow::Result<()> {
                 app.show_event(ShellEvent::Call(ringing(CallStatus::Incoming)));
                 app.show_event(ShellEvent::Call(ringing(CallStatus::Idle)));
             }
+        }
+        if let Some(share) = share.filter(|_| i == 2) {
+            app.show_opening_at(share);
         }
         if i == 3 && screen == "no-signal" {
             app.show_event(ShellEvent::Call(CallState {
@@ -832,8 +867,13 @@ fn triangle(
             if !clip.contains(p) {
                 continue;
             }
+            // Worked out from the same end for both triangles of an edge, so that no point
+            // between them is lost.
             let side = |a: egui::Pos2, b: egui::Pos2| {
-                ((b - a).x * (p - a).y - (b - a).y * (p - a).x) / area
+                let turned = (a.x, a.y) > (b.x, b.y);
+                let (a, b) = if turned { (b, a) } else { (a, b) };
+                let at = ((b - a).x * (p - a).y - (b - a).y * (p - a).x) / area;
+                if turned { -at } else { at }
             };
             let k = [side(b, c), side(c, a), side(a, b)];
             // Points on a shared edge belong to the triangle to the right of it, or
