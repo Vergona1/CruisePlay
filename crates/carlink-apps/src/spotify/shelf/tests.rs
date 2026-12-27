@@ -320,6 +320,20 @@ async fn a_wish_plays_what_the_owner_has_of_that_name() {
 }
 
 #[tokio::test]
+async fn a_search_begins_with_the_kind_that_the_words_name() {
+    let car = Car::new(|_| ());
+    for (query, kind) in [
+        ("wildflowers", MusicKind::Album),
+        ("tom", MusicKind::Artist),
+        ("song s1", MusicKind::Track),
+    ] {
+        let found = car.player.search(query, &[], 10).await.unwrap();
+        assert_eq!(found[0].kind, kind, "{query}");
+        assert!(found.iter().any(|item| item.kind == MusicKind::Track));
+    }
+}
+
+#[tokio::test]
 async fn a_queued_song_has_its_name_or_none() {
     let car = Car::new(|_| {});
     car.local.load(&uri("track", "s1"), true);

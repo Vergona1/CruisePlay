@@ -1323,9 +1323,7 @@ impl ConnectDevice {
     /// loaded of it.
     fn go_on_with(&self, spirc: Option<&Spirc>, song: &NextSong, position_ms: u32) {
         if let Some(spirc) = spirc {
-            let coast = lock(&self.coast).take().unwrap_or_default();
-            let load = coast.load(song, position_ms);
-            *lock(&self.adopting) = Some((Instant::now(), coast));
+            let load = self.hand_back(song, position_ms);
             self.adopt(spirc, load);
             return;
         }
@@ -1334,6 +1332,15 @@ impl ConnectDevice {
         {
             player.load(uri, true, position_ms);
         }
+    }
+
+    /// What a new session gets of the old queue. The queue is kept until the music plays
+    /// there: the connection can break again before.
+    fn hand_back(&self, song: &NextSong, position_ms: u32) -> Load {
+        let coast = lock(&self.coast).take().unwrap_or_default();
+        let load = coast.load(song, position_ms);
+        *lock(&self.adopting) = Some((Instant::now(), coast));
+        load
     }
 
     /// Goes to the next song after the connection was lost: through a new session if there

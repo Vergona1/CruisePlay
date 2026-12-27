@@ -256,6 +256,38 @@ async fn a_lost_connection_keeps_the_queue_the_order_and_the_repeat() {
 }
 
 #[tokio::test]
+async fn a_connection_that_breaks_again_at_once_still_has_the_queue() {
+    use TrackOrigin::{List, Queue};
+    let mut bench = Bench::new();
+    bench.plays(1);
+    let was = SpircView {
+        repeat_context: true,
+        ..view(1, List, &[(7, Queue), (2, List)])
+    };
+    bench.told(was.clone());
+    *lock(&bench.device.coast) = Some(bench.device.left_by(was));
+    bench.device.on_player(PlayerEvent::Paused {
+        play_request_id: 1,
+        track_id: SpotifyUri::from_uri(&uri(1)).unwrap(),
+        position_ms: 40_000,
+    });
+
+    // The new session gets everything, and is gone before it plays.
+    let (song, at) = bench.device.current_song().unwrap();
+    let load = bench.device.hand_back(&song, at);
+    assert_eq!((load.position_ms, load.queue), (40_000, vec![uri(7)]));
+    assert!(lock(&bench.device.coast).is_none());
+    bench.device.session_over(true);
+
+    let coast = lock(&bench.device.coast).clone().expect("the old queue");
+    assert_eq!(coast.context.as_deref(), Some(LIST));
+    let next: Vec<_> = coast.next.iter().map(|song| song.uri.clone()).collect();
+    assert_eq!(next, [uri(7), uri(2)]);
+    let (song, at) = bench.device.current_song().unwrap();
+    assert_eq!((song.uri, at), (uri(1), 40_000));
+}
+
+#[tokio::test]
 async fn a_list_in_the_order_of_the_screen_keeps_its_page() {
     let mut bench = Bench::new();
     *lock(&bench.device.ordered) = Some(PlayedList {

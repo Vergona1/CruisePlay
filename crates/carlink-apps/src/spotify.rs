@@ -2824,6 +2824,9 @@ mod tests {
             let mut want: Vec<_> = (0..songs).map(|n| format!("song:{n}")).collect();
             want.push("artist:a".to_string());
             assert_eq!(uris, want);
+            // The words are the name of the artist: that one comes first.
+            let found = player.search("a", &[], wanted).await.unwrap();
+            assert_eq!(found[0].uri, "artist:a");
         }
     }
 
