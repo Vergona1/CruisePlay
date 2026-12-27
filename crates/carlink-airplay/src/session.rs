@@ -361,8 +361,13 @@ impl ViewAreas {
     }
 }
 
-/// After this many failed sessions in a row we do without view areas.
-const MAX_AREA_FAILURES: u32 = 2;
+/// With this much doubt we do without view areas: after two failed sessions in a row in
+/// which the car answered, or six in which it stayed silent. A car that is still starting is
+/// silent too (guide P6), and must not cost the wide layout for the whole drive. A dial that
+/// never got as far as the offer says nothing.
+const MAX_AREA_DOUBT: u32 = 6;
+const AREA_ANSWERED: u32 = 3;
+const AREA_SILENT: u32 = 1;
 
 /// A plist value as short text for `CarInfo.extra`.
 fn text_of(value: &Value) -> String {
@@ -732,6 +737,7 @@ pub(crate) async fn run(
         first,
         timing_port,
     };
+    boot.ports.shared.area_doubt_now.store(0, Ordering::Relaxed);
     boot.publish_link(LinkPhase::Connecting, None);
     let shared = Arc::clone(&boot.ports.shared);
     let events = boot.ports.events.clone();
@@ -766,9 +772,10 @@ pub(crate) async fn run(
         log.failed(&error.to_string());
     }
     match (&finished.end, finished.streamed) {
-        (_, true) => shared.area_failures.store(0, Ordering::Relaxed),
+        (_, true) => shared.area_doubt.store(0, Ordering::Relaxed),
         (End::Failed(_), false) => {
-            shared.area_failures.fetch_add(1, Ordering::Relaxed);
+            let doubt = shared.area_doubt_now.load(Ordering::Relaxed);
+            shared.area_doubt.fetch_add(doubt, Ordering::Relaxed);
         }
         _ => {}
     }
@@ -792,8 +799,16 @@ impl<'a> Boot<'a> {
     }
 
     fn wants_view_areas(&self) -> bool {
-        let failures = self.ports.shared.area_failures.load(Ordering::Relaxed);
-        self.cfg.view_areas && failures < MAX_AREA_FAILURES
+        let doubt = self.ports.shared.area_doubt.load(Ordering::Relaxed);
+        self.cfg.view_areas && doubt < MAX_AREA_DOUBT
+    }
+
+    /// How far a dial that offers view areas has come, should it fail from here on.
+    fn doubt_view_areas(&self, doubt: u32) {
+        if self.wants_view_areas() {
+            let now = &self.ports.shared.area_doubt_now;
+            now.fetch_max(doubt, Ordering::Relaxed);
+        }
     }
 
     async fn connect(&self) -> Result<Conn, AirPlayError> {
@@ -929,6 +944,7 @@ impl<'a> Boot<'a> {
             body.push(("et", Value::Int(1)));
         }
         let request = plist_request("SETUP", &self.cfg.setup_path, Some(&Value::dict(body)))?;
+        self.doubt_view_areas(AREA_SILENT);
         let reply = conn.ctl.request(request, BOOT_WAIT, "SETUP /setup").await?;
         let title = format!(
             "first SETUP reply ({}): status {}",
@@ -945,6 +961,7 @@ impl<'a> Boot<'a> {
         }
         self.first.step("SETUP /setup");
         if !reply.is_success() {
+            self.doubt_view_areas(AREA_ANSWERED);
             let body = decoded
                 .map(|v| crate::bplist::pretty(&v))
                 .unwrap_or_else(|_| first_contact::hex(&reply.body));
@@ -1202,6 +1219,7 @@ impl<'a> Boot<'a> {
             .await?;
         self.first.plist("/info", &info);
         self.first.step("GET /info");
+        self.doubt_view_areas(AREA_ANSWERED);
         let digest = digest_info(&info, &self.cfg, self.wants_view_areas())?;
         for entry in &digest.formats {
             tracing::info!(

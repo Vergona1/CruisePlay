@@ -76,7 +76,8 @@ pumps and the host phase; the driver then reverts the role.
   "iAP2 link must restart".
 * No device within the wait ends the session as `Disconnected`; a device that cannot be
   claimed within it ends it as `TransferError`, and so does a lost pump after
-  `usb.reattach_max` re-claims. `ended` is set before the `reattached` channel closes.
+  `usb.reattach_max` re-claims in quick succession. An attachment that lived for 60 s gives
+  them all back, so single drops do not add up over a long drive. `ended` is set before the `reattached` channel closes.
 * The first claim is retried in the same way for 1 s: the kernel shows a device before its
   configuration is selected and all interface nodes exist. A device without a
   `bConfigurationValue` is not claimed yet.

@@ -517,7 +517,8 @@ What one sees is in the [style guide, 13a](design/STYLEGUIDE.md#13a-the-start). 
 * It plays when `shell.intro` is on, nothing more important is in front, and the car had no picture in this boot or none for
   `resume::CAR_AWAY` (120 s). `<runtime_dir>/intro` remembers the first of these over a restart of the daemon.
 * `<data_dir>/intro` lies there from 3 to 15 s after an intro began. Found at the start of the daemon, it means that the power went
-  in those seconds: that one start is without the intro. It is written beside everything else, after the busy seconds.
+  in those seconds: that one start is without the intro, also when its first attempts fail. It is
+  written beside everything else, after the busy seconds.
 * A shell without this message, or a daemon that never sends it, starts with the home screen. If the shell waits and nobody
   speaks, it begins 600 ms after `Streaming`; without a car it gives the screen back after 10 s; a stream without a picture (the
   car shows its camera) cancels it after 3 s. A shell that comes more than 250 ms late only fades. One that fell behind and gets
@@ -965,7 +966,8 @@ guarantees:
 2. When the car is claimed again within `usb.reattach_wait_ms`, it sends one `HostReattach` with a
    **fresh** `BytePipe::pair`. No byte of the old attachment ever appears in the new pipe.
 3. The channel has capacity `max(usb.reattach_max, 1)`, so the send never blocks; `try_send` is used.
-4. When the car does not come back in time, or after `usb.reattach_max` re-claims, `ended` becomes
+4. When the car does not come back in time, or after `usb.reattach_max` re-claims in quick succession
+   (an attachment that lived for 60 s gives them all back, `generation` goes on rising), `ended` becomes
    `Some(HostEnd::..)` and the sender is dropped. `ended` is set before the sender is dropped.
 5. A failed transfer that is cured by clearing the halt is not a re-attach and is not reported.
 

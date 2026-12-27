@@ -72,7 +72,7 @@ pub struct UsbConfig {
     /// How long a car that dropped off the bus gets to come back before the
     /// host phase ends, ms (spec 01 §5.2).
     pub reattach_wait_ms: u64,
-    /// Re-claims allowed in one host phase.
+    /// Re-claims allowed in quick succession. A link that ran for a minute gives them back.
     pub reattach_max: u32,
     /// Failed bulk transfers in a row that end a pump.
     pub transfer_retries: u32,

@@ -973,7 +973,8 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 #### P13. The picture fills only part of the screen
 
 - **Symptom.** The picture covers about 70 % of the glass. `/info` names only 1334 x 882.
-- **Cause.** The car names the wide layout only after the phone has offered `viewAreas`.
+- **Cause.** The car names the wide layout only after the phone has offered `viewAreas`. The program stops offering it after two failed sessions in a row in which the car answered, or six in
+  which it stayed silent, until a picture came. Dials that never reached the car do not count (CODE).
 - **Fix.** Offer it in the first SETUP: `view_areas = true`.
 - **Check.** `enabled_features=Some("viewAreas")` and `screen of the car width=1920 height=886`.
 - **Proof.** On one day the setting was switched between starts. Off: 5 sessions with 1334 x 882. On: 5 sessions with 1920 x 886. The size followed the offer every time (SEEN).

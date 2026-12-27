@@ -18,11 +18,16 @@ use std::time::Duration;
 use carlink_core::shutdown::Shutdown;
 use carlink_core::transport::{BytePipe, HostReattach, NetLink};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::HostEnd;
 
 /// Poll interval of the supervisor's presence check.
 const PRESENCE_POLL: Duration = Duration::from_millis(500);
+
+/// An attachment that lived this long was no part of a quick row of drops: the
+/// re-claims before it no longer count.
+const RAN_WELL: Duration = Duration::from_secs(60);
 
 /// Why a pump ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,15 +81,32 @@ impl Generation {
 pub struct ReattachSignal {
     tx: mpsc::Sender<HostReattach>,
     max: u32,
+    /// Re-claims since a link last ran well.
     used: u32,
+    /// Generation of the newest attachment. Never goes back.
+    generation: u32,
 }
 
 impl ReattachSignal {
-    /// A signal that allows `max` re-claims. The channel holds all of them, so
-    /// a slow consumer never loses one.
+    /// A signal that allows `max` re-claims in quick succession. The channel
+    /// holds all of them, so a slow consumer never loses one.
     pub fn new(max: u32) -> (Self, mpsc::Receiver<HostReattach>) {
         let (tx, rx) = mpsc::channel(max.max(1) as usize);
-        (Self { tx, max, used: 0 }, rx)
+        let signal = Self {
+            tx,
+            max,
+            used: 0,
+            generation: 0,
+        };
+        (signal, rx)
+    }
+
+    /// Gives the budget back when the attachment that just ended had lived long
+    /// enough: single drops in a long drive must not add up to its end.
+    fn attachment_ended(&mut self, lived: Duration) {
+        if lived >= RAN_WELL {
+            self.used = 0;
+        }
     }
 
     /// Whether another re-claim is allowed.
@@ -95,9 +117,10 @@ impl ReattachSignal {
     /// Reports a new attachment. `false` when the consumer is gone.
     pub fn send(&mut self, iap2: BytePipe, net: NetLink) -> bool {
         self.used += 1;
+        self.generation = self.generation.wrapping_add(1);
         self.tx
             .try_send(HostReattach {
-                generation: self.used,
+                generation: self.generation,
                 iap2,
                 net,
             })
@@ -139,6 +162,7 @@ pub async fn supervise<A: Attacher>(
     mut shutdown: Shutdown,
 ) {
     let mut generation = Generation::first();
+    let mut since = Instant::now();
     let end = loop {
         // How the phase ends if the car cannot be claimed again.
         let otherwise = tokio::select! {
@@ -181,12 +205,13 @@ pub async fn supervise<A: Attacher>(
                 HostEnd::Disconnected
             }
         };
+        signal.attachment_ended(since.elapsed());
         // The consumer must see the old pipe close before anything else.
         generation.bump();
         car.detach().await;
         if !signal.budget_left() {
             tracing::warn!(
-                "usb: {} re-claims used in this session; ending it",
+                "usb: {} re-claims in quick succession; ending the session",
                 signal.used
             );
             break otherwise;
@@ -202,6 +227,7 @@ pub async fn supervise<A: Attacher>(
                 if !signal.send(pipe, net) {
                     break HostEnd::TransferError;
                 }
+                since = Instant::now();
                 tracing::warn!(
                     "usb: car re-claimed ({} of {}); iAP2 link must restart",
                     signal.used,
@@ -422,6 +448,24 @@ mod tests {
             }
             assert!(r.reattached.recv().await.is_none());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_that_ran_well_gets_its_re_claims_back() {
+        let mut r = rig(2, (0..8).map(Step::Back).collect());
+        for generation in 0..5 {
+            tokio::time::sleep(RAN_WELL).await;
+            r.reports.send(failed(generation, "iap2-in")).unwrap();
+            let again = r.reattached.recv().await.expect("survives the drop");
+            assert_eq!(again.generation, generation + 1, "goes on rising");
+        }
+        // Drops in quick succession still end it.
+        r.reports.send(failed(5, "iap2-in")).unwrap();
+        assert_eq!(r.reattached.recv().await.unwrap().generation, 6);
+        tokio::time::sleep(RAN_WELL / 2).await;
+        r.reports.send(failed(6, "iap2-in")).unwrap();
+        assert!(r.reattached.recv().await.is_none());
+        assert_eq!(*r.ended.borrow(), Some(HostEnd::TransferError));
     }
 
     #[tokio::test]

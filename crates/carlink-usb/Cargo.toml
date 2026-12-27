@@ -24,6 +24,8 @@ nusb.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# `test-util` gives the paused clock of the re-claim tests.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
