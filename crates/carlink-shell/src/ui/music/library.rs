@@ -7,8 +7,8 @@ use super::*;
 pub(super) const TOOLS_H: f32 = 114.0;
 /// A list with fewer songs is looked through faster than searched.
 const LONG: u32 = 20;
-/// Width of the pill for the order: beside the search, and beside the kinds in the wide
-/// picture. In the small one it is round.
+/// Least width of the pill for the order: beside the search, and beside the kinds in the
+/// wide picture. In the small one it is round.
 const SORT_WIDE: f32 = 210.0;
 const SORT_LIBRARY: f32 = 250.0;
 /// How long after the last letter a list is searched, ms.
@@ -48,13 +48,12 @@ pub(super) fn library_kind(page: &MusicPage, kind: Option<&str>) -> Option<Music
     })
 }
 
-/// The order on its pill. There is little room.
+/// The order on its pill, in the words of the page it is chosen on.
 fn sort_label(sort: MusicSort) -> &'static str {
-    match sort {
-        MusicSort::Own => "Sort",
-        MusicSort::Title => "Title",
-        MusicSort::Artist => "Artist",
-        MusicSort::Added => "Recent",
+    if sort.is_own() {
+        "Sort"
+    } else {
+        sort_word(sort)
     }
 }
 
@@ -74,21 +73,22 @@ impl ShellApp {
         let wide = ink.g.width >= crate::sizes::WIDE_FROM;
         let sorts = self.state.pages.any(&place.uri);
         let sorts = sorts.is_some_and(|page| page.sorts.len() > 1);
+        let label = match tools {
+            Tools::Kinds(_) if !wide => "",
+            _ => sort_label(place.sort),
+        };
         let sort = match tools {
             _ if !sorts => 0.0,
-            Tools::Kinds(_) if wide => SORT_LIBRARY,
-            Tools::Kinds(_) => MIN_TOUCH,
-            _ => SORT_WIDE,
+            _ if label.is_empty() => MIN_TOUCH,
+            Tools::Kinds(_) => SORT_LIBRARY.max(pill_width(ink, label, CONTROL)),
+            _ => SORT_WIDE.max(pill_width(ink, label, CONTROL)),
         };
         if sort > 0.0 {
             let r = area(list.right() - sort, top, sort, MIN_TOUCH);
-            let label = if sort > MIN_TOUCH {
-                sort_label(place.sort)
-            } else {
-                ""
-            };
             let sign = (Some(IconKind::Sort), label);
-            if pill(ink, r, sign, false, reach.of(r), "page-sort") {
+            // Also without its word one sees that an order was chosen.
+            let on = !place.sort.is_own();
+            if pill(ink, r, sign, on, reach.of(r), "page-sort") {
                 self.open_choice(Choice::Sort);
             }
         }

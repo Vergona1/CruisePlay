@@ -156,6 +156,24 @@ pub(super) fn paint_pause(pen: &Pen<'_>, cx: f32, cy: f32, size: f32, playing: b
     }
 }
 
+/// Bars of [`paint_level`], as parts of its side: how high they are while music plays, how
+/// high while it pauses, how wide, and from one to the next.
+const LEVEL: [f32; 4] = [0.45, 1.0, 0.7, 0.35];
+const LEVEL_PAUSED: f32 = 0.36;
+const LEVEL_WIDE: f32 = 0.16;
+const LEVEL_PITCH: f32 = 0.28;
+
+/// Marks the song of now in a list: the bars of a level, low and even while it pauses.
+/// It stands still, so that nothing is drawn again for it.
+pub(super) fn paint_level(pen: &Pen<'_>, c: Pos2, side: f32, playing: bool, ink: Color32) {
+    for (i, high) in LEVEL.into_iter().enumerate() {
+        let high = if playing { high } else { LEVEL_PAUSED };
+        let x = c.x + side * LEVEL_PITCH * (i as f32 - 1.5);
+        let wide = side * LEVEL_WIDE;
+        pen.fill(around(x, c.y, wide, side * high), wide / 2.0, ink);
+    }
+}
+
 /// A control without words, on a pill no wider than `room`: the active one is dark
 /// on a light pill, and the other way round by day.
 pub(super) fn paint_control(
@@ -195,7 +213,30 @@ pub(super) fn round(pen: &Pen<'_>, cx: f32, icon: IconKind, side: f32, salt: &st
 pub(super) fn pill(
     pen: &Pen<'_>,
     r: Rect,
+    what: (Option<IconKind>, &str),
+    on: bool,
+    reach: Option<Rect>,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> bool {
+    pill_of(pen, r, what, CONTROL, on, reach, salt)
+}
+
+/// Width of a pill that has room for its sign and its word of `size`.
+pub(super) fn pill_width(pen: &Pen<'_>, word: &str, size: f32) -> f32 {
+    pen.width_bold(word, size) + (PILL_SIGN + PILL_SPACE) * size / CONTROL + pill_ends(size)
+}
+
+/// What stays free at both ends of a pill together.
+fn pill_ends(size: f32) -> f32 {
+    if size < CONTROL { 28.0 } else { 36.0 }
+}
+
+/// The same pill with a word of any size.
+pub(super) fn pill_of(
+    pen: &Pen<'_>,
+    r: Rect,
     (icon, word): (Option<IconKind>, &str),
+    size: f32,
     on: bool,
     reach: Option<Rect>,
     salt: impl std::hash::Hash + std::fmt::Debug,
@@ -215,21 +256,22 @@ pub(super) fn pill(
     let (side, gap) = match (icon, word) {
         (None, _) => (0.0, 0.0),
         (_, "") => (PILL_SIGN, 0.0),
-        _ => (PILL_SIGN, 12.0),
+        _ => (PILL_SIGN * size / CONTROL, PILL_SPACE * size / CONTROL),
     };
-    let room = r.width() - 36.0 - side - gap;
-    let words = pen.width_bold(word, CONTROL).min(room);
+    let room = r.width() - pill_ends(size) - side - gap;
+    let words = pen.width_bold(word, size).min(room);
     let left = c.x - (side + gap + words) / 2.0;
     if let Some(icon) = icon {
         pen.icon(icon, left + side / 2.0, c.y, side, pen.p.text);
     }
     let (x, align) = (left + side + gap, Align2::LEFT_CENTER);
-    pen.bold(x, c.y, align, word, CONTROL, pen.p.text, room + 2.0);
+    pen.bold(x, c.y, align, word, size, pen.p.text, room + 2.0);
     response.is_some_and(|r| r.clicked())
 }
 
-/// Edge of the sign on a pill.
+/// Edge of the sign on a pill, and from it to the word.
 const PILL_SIGN: f32 = 42.0;
+const PILL_SPACE: f32 = 12.0;
 
 /// The line between two rows, `y` below the upper one.
 pub(super) fn divide(pen: &Pen<'_>, left: f32, right: f32, y: f32) {

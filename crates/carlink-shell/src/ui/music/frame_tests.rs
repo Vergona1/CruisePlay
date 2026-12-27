@@ -209,6 +209,16 @@ impl Stage {
         self.words().iter().any(|w| w.text == text)
     }
 
+    /// The filled shapes of this height, and their colours.
+    pub(super) fn pills(&mut self, height: f32) -> Vec<(Rect, Color32)> {
+        let shapes = self.draw(vec![]);
+        let fills = shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Rect(r) if (r.rect.height() - height).abs() < 0.6 => Some((r.rect, r.fill)),
+            _ => None,
+        });
+        fills.collect()
+    }
+
     /// The colour of the ground beside the side bar.
     fn ground(&mut self) -> Color32 {
         let shapes = self.draw(vec![]);
@@ -798,6 +808,35 @@ fn the_small_player_always_has_the_title() {
 }
 
 #[test]
+fn the_pill_of_a_tab_leaves_the_same_room_at_both_sides_of_its_word() {
+    for width in WIDTHS {
+        for (uri, word) in [
+            (MusicPage::HOME, "Home"),
+            (MusicPage::RECENTS, "Recents"),
+            (MusicPage::LIBRARY, "Library"),
+        ] {
+            let mut stage = Stage::new(width, |app| app.open(Screen::NowPlaying));
+            stage.app.open_music_page(uri);
+            for _ in 0..12 {
+                stage.draw(vec![]);
+            }
+            let tabs = sizes::lists::TABS_HEIGHT;
+            let words = stage.words();
+            let word = words
+                .iter()
+                .find(|w| w.text == word && w.place.top() < tabs + 20.0);
+            let word = word.expect("a tab").place;
+            let pill = stage.pills(sizes::lists::TAB.y);
+            let pill = pill.iter().find(|(r, _)| r.contains_rect(word));
+            let pill = pill.expect("the pill of the tab").0;
+            let sides = [word.left() - pill.left(), pill.right() - word.right()];
+            assert!(sides.iter().all(|side| *side >= 18.0), "{width}: {sides:?}");
+            assert!((sides[0] - sides[1]).abs() < 4.0, "{width}: {sides:?}");
+        }
+    }
+}
+
+#[test]
 fn the_tabs_stay_where_they_are_without_anything_recent() {
     for width in WIDTHS {
         let mut stage = Stage::new(width, |app| music(app, MusicPage::HOME));
@@ -889,7 +928,7 @@ fn a_shelf_repeats_nothing_and_cuts_no_name() {
         let words = stage.words();
         let named = words.iter().filter(|w| w.text == "Copper Sky").count();
         let second = words.iter().filter(|w| w.text == "Evenings").count();
-        assert_eq!((named, second), if width == 1334 { (4, 4) } else { (7, 7) });
+        assert_eq!((named, second), if width == 1334 { (4, 4) } else { (6, 6) });
         for w in &words {
             assert!(w.clip.contains_rect(w.place), "{} is cut", w.text);
         }
@@ -1341,7 +1380,7 @@ fn the_player_tells_where_the_sound_comes_from() {
         let now = stage.app.state.now_playing.as_mut().expect("a song");
         now.device = Some("Kitchen".into());
         stage.draw(vec![]);
-        assert!(stage.says("Playing on Kitchen"));
+        assert!(stage.says("On Kitchen"));
         let now = stage.app.state.now_playing.as_mut().expect("a song");
         now.source = carlink_core::MediaSource::Phone;
         stage.draw(vec![]);

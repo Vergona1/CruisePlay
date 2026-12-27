@@ -95,6 +95,11 @@ pub enum MusicCommand {
     },
     /// Take every song out of the queue. The list goes on.
     ClearQueue,
+    /// Put songs back into the queue, in this order: takes back [`Self::ClearQueue`].
+    QueueAgain {
+        /// Their URIs.
+        uris: Vec<String>,
+    },
     /// Pause.
     Pause,
     /// Resume.
@@ -1140,6 +1145,7 @@ mod tests {
                 before: None,
             },
             MusicCommand::ClearQueue,
+            MusicCommand::QueueAgain { uris: vec![song()] },
             MusicCommand::SetSaved {
                 uri: "spotify:album:a".into(),
                 on: true,

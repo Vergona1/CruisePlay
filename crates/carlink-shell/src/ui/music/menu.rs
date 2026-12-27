@@ -36,6 +36,16 @@ pub(super) enum Go {
     Lyrics,
 }
 
+/// A sign below the button of a page. Few of them have their word beside them.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Sign {
+    pub(super) icon: IconKind,
+    pub(super) word: &'static str,
+    /// The same where there is less room.
+    pub(super) short: &'static str,
+    pub(super) go: Go,
+}
+
 /// A row of the menu.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry {
@@ -59,6 +69,22 @@ impl Entry {
 
     fn with(self, value: String) -> Self {
         Self { value, ..self }
+    }
+
+    /// The same as a sign on a page.
+    pub(super) fn sign(self) -> Sign {
+        let short = match self.icon {
+            IconKind::PlaylistAdd => "Add",
+            IconKind::Artist => "Artist",
+            _ => self.label,
+        };
+        let (icon, word, go) = (self.icon, self.label, self.go);
+        Sign {
+            icon,
+            word,
+            short,
+            go,
+        }
     }
 
     /// It leads to a page of its own.

@@ -383,7 +383,7 @@ impl ShellApp {
             pen.leads_on(cx + half + CHEVRON / 2.0 + 4.0, cy + 2.0, ink);
         }
         if response.clicked() {
-            self.open_music_page(&uri);
+            self.open_named_page(&uri, name);
         }
     }
 
@@ -563,11 +563,17 @@ fn draw_lower_row(pen: &Pen<'_>, track: &NowPlaying, a: &mut Vec<UiAction>) {
             paint_liked(pen, cx, cy, 60.0, track.liked, inks);
         } else {
             let mark = motion::mark(pen.ui);
-            paint_control(pen, cx, cy, room, icon, on, &response);
             if icon == IconKind::Repeat && repeat == RepeatMode::One {
-                // The one song is told by a number, not by a sign too small to read.
-                let (x, middle) = (cx + 44.0, Align2::CENTER_CENTER);
-                pen.bold(x, cy, middle, "1", BODY, pen.p.background, 40.0);
+                // The one song is told by a number, not by a sign too small to read. Both
+                // together stand in the middle.
+                let pill = around(cx, cy, room, playing::LOWER.y);
+                pen.fill(pill, playing::LOWER.y / 2.0, pen.p.text);
+                pen.press_on(pill, playing::LOWER.y / 2.0, &response, pen.p.text);
+                let (ink, middle) = (pen.p.background, Align2::CENTER_CENTER);
+                pen.icon(icon, cx - 14.0, cy, 52.0, ink);
+                pen.bold(cx + 30.0, cy, middle, "1", BODY, ink, 40.0);
+            } else {
+                paint_control(pen, cx, cy, room, icon, on, &response);
             }
             if idle {
                 motion::shift(pen.ui, mark, Vec2::ZERO, IDLE);
@@ -600,7 +606,9 @@ pub(super) fn comes_from(track: &NowPlaying, offline: bool) -> Option<(String, S
     match (track.source, &track.device) {
         (MediaSource::Phone, _) => return whole("From your phone"),
         (MediaSource::Spotify, Some(device)) => {
-            return Some((format!("Playing on {device}"), String::new()));
+            // It may pause there.
+            let on = if track.playing { "Playing on" } else { "On" };
+            return Some((format!("{on} {device}"), String::new()));
         }
         (MediaSource::Spotify, None) => {}
         _ => return None,

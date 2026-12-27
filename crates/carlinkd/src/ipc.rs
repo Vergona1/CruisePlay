@@ -23,8 +23,9 @@ use carlink_core::routine::RoutineCommand;
 use carlink_core::wifi::WifiCommand;
 use carlink_core::{
     AppId, AppLauncher, CoreError, Destination, DestinationSource, EventBus, FuelQuery, IntroStep,
-    MusicPlayer, NavDelivery, NavOutcome, NavRequest, Navigator, ServiceError, ServiceResult,
-    ShellCommand, ShellEvent, Shutdown, Telephony, ToastLevel, VideoPlayer, VoiceTrigger,
+    MusicPlayer, MusicTarget, NavDelivery, NavOutcome, NavRequest, Navigator, ServiceError,
+    ServiceResult, ShellCommand, ShellEvent, Shutdown, Telephony, ToastLevel, VideoPlayer,
+    VoiceTrigger,
 };
 use carlink_phone::BluetoothPairing;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -448,6 +449,7 @@ fn name(command: &ShellCommand) -> &'static str {
             MusicCommand::RemoveQueued { .. } => "music.remove_queued",
             MusicCommand::MoveQueued { .. } => "music.move_queued",
             MusicCommand::ClearQueue => "music.clear_queue",
+            MusicCommand::QueueAgain { .. } => "music.queue_again",
             MusicCommand::Pause => "music.pause",
             MusicCommand::Resume => "music.resume",
             MusicCommand::Next => "music.next",
@@ -1079,6 +1081,15 @@ async fn music(
             music.move_queued(&uid, before.as_deref()).await
         }
         MusicCommand::ClearQueue => music.clear_queue().await,
+        MusicCommand::QueueAgain { uris } => {
+            // One that does not work keeps none of the others away.
+            let mut done = Ok(());
+            for uri in uris {
+                let queued = music.queue(MusicTarget::Uri { uri }).await;
+                done = done.and(queued.map(drop));
+            }
+            done
+        }
         MusicCommand::Pause => music.pause().await,
         MusicCommand::Resume => music.resume().await,
         MusicCommand::Next => music.next().await,
@@ -1249,7 +1260,7 @@ async fn pairing(to: &Services, command: PairingCommand) -> ServiceResult<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
-    use carlink_core::apps::{MusicItem, MusicKind, MusicTarget, NowPlaying, SeekTo};
+    use carlink_core::apps::{MusicItem, MusicKind, NowPlaying, SeekTo};
     use carlink_core::music::PlayOptions;
 
     use super::*;
@@ -1570,8 +1581,15 @@ pub(crate) mod tests {
         async fn seek(&self, _: SeekTo) -> ServiceResult<()> {
             Ok(())
         }
-        async fn queue(&self, _: MusicTarget) -> ServiceResult<MusicItem> {
-            Err(ServiceError::invalid("unused"))
+        async fn queue(&self, target: MusicTarget) -> ServiceResult<MusicItem> {
+            let MusicTarget::Uri { uri } = target else {
+                return Err(ServiceError::invalid("unused"));
+            };
+            self.note(&uri);
+            match uri.as_str() {
+                "gone" => Err(ServiceError::not_found("no such song")),
+                _ => Ok(MusicItem::default()),
+            }
         }
         async fn set_volume(&self, _: u8) -> ServiceResult<()> {
             Ok(())
@@ -1630,6 +1648,31 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_secs(9)).await;
         let failed = replies.try_recv();
         assert!(matches!(failed, Ok(ShellEvent::CommandFailed { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_cleared_queue_comes_back_in_its_order_without_a_message_for_each_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let (to, _stop) = services(dir.path()).await;
+        let mut to = Arc::try_unwrap(to).ok().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        to.music = Arc::new(SlowMusic(log.clone()));
+        let mut told = to.events.subscribe();
+        let (reply, _replies) = mpsc::channel(8);
+        let again = async |uris: &[&str]| {
+            let uris = uris.iter().map(|uri| (*uri).to_owned()).collect();
+            music(&to, MusicCommand::QueueAgain { uris }, &reply).await
+        };
+        assert!(again(&["one", "two", "three"]).await.is_ok());
+        assert!(again(&["gone", "four"]).await.is_err());
+        let queued = ["one", "two", "three", "gone", "four"];
+        assert_eq!(*log.lock().unwrap(), queued);
+        while let Ok(event) = told.try_recv() {
+            assert!(
+                !matches!(event, carlink_core::CoreEvent::Toast { .. }),
+                "{event:?}"
+            );
+        }
     }
 
     #[tokio::test]

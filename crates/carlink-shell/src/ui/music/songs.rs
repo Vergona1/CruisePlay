@@ -8,6 +8,14 @@ const SIGN: f32 = MAIN_TOUCH;
 const TIME_END: f32 = 8.0;
 /// Room for a time.
 const TIME_ROOM: f32 = 110.0;
+/// The sign of the song of now: over its cover, and in place of its number.
+const LEVEL_COVER: f32 = 46.0;
+const LEVEL_ROW: f32 = 36.0;
+/// How dark the cover is below it.
+const LEVEL_SHADE: u8 = 150;
+/// How much of an episode is heard: a bar behind the time that is left. Its greatest and
+/// its least width.
+const HEARD_WIDE: [f32; 2] = [200.0, 60.0];
 /// A list of this width or more shows how long the songs are.
 const TIMED: f32 = 800.0;
 
@@ -92,8 +100,14 @@ impl ShellApp {
             true => colour.gamma_multiply(IDLE),
             false => colour,
         };
+        let playing = self.song().is_some_and(|t| t.playing);
         let mut x = match look.lead {
             Lead::Words => r.left() + 30.0,
+            Lead::Number(_) if look.on => {
+                let at = pos2(r.left() + 34.0, cy);
+                paint_level(ink, at, LEVEL_ROW, playing, p.accent);
+                r.left() + 84.0
+            }
             Lead::Number(number) => {
                 let (cx, middle) = (r.left() + 34.0, Align2::CENTER_CENTER);
                 let number = number.to_string();
@@ -107,6 +121,10 @@ impl ShellApp {
                 let cover = self.covers.get(&url, now_ms);
                 let radius = playing::COVER_RADIUS;
                 paint_cover(ink, cover.as_ref(), item.kind, &item.uri, art, radius);
+                if look.on {
+                    ink.fill(art, radius, Color32::from_black_alpha(LEVEL_SHADE));
+                    paint_level(ink, art.center(), LEVEL_COVER, playing, Color32::WHITE);
+                }
                 art.right() + 24.0
             }
         };
@@ -143,8 +161,10 @@ impl ShellApp {
         {
             let (time, align) = (format::duration_ms(ms), Align2::RIGHT_CENTER);
             let at = end - TIME_END;
-            ink.text(at, cy, align, &time, SMALL_TEXT, p.text_dim, TIME_ROOM);
-            end -= TIME_ROOM.max(ink.width(&time, SMALL_TEXT) + TIME_END);
+            // One of more than an hour takes more room.
+            let room = TIME_ROOM.max(ink.width(&time, SMALL_TEXT) + TIME_END);
+            ink.text(at, cy, align, &time, SMALL_TEXT, p.text_dim, room);
+            end -= room;
         }
         let mut room = end - x - 16.0;
         let left = Align2::LEFT_CENTER;
@@ -158,19 +178,24 @@ impl ShellApp {
             return touched;
         }
         let (above, under) = (cy - 23.0, cy + 25.0);
-        ink.text(x, above, left, &item.title, CONTROL, colour, room);
-        if episode
-            && !item.finished
-            && let (Some(all), Some(heard)) = (item.duration_ms, item.heard_ms)
-            && heard > 0
-            && all > 0
-        {
-            let bar = area(x, r.top() + 100.0, end - x - 24.0, 6.0);
-            let share = (heard as f32 / all as f32).clamp(0.0, 1.0);
-            ink.fill(bar, 3.0, p.surface_hi);
-            let done = area(bar.left(), bar.top(), (bar.width() * share).max(6.0), 6.0);
-            ink.fill(done, 3.0, p.accent);
-        }
+        // Without a picture or a number the sign stands before the name.
+        let sign = match look.on && look.lead == Lead::Words {
+            true => {
+                let at = pos2(x + LEVEL_ROW / 2.0, above);
+                paint_level(ink, at, LEVEL_ROW, playing, p.accent);
+                LEVEL_ROW + 16.0
+            }
+            false => 0.0,
+        };
+        ink.text(
+            x + sign,
+            above,
+            left,
+            &item.title,
+            CONTROL,
+            colour,
+            room - sign,
+        );
         let sign = match (item.explicit, item.finished) {
             (true, _) => Some((IconKind::Explicit, 20.0, 43.6, 52.0, faint(p.text_dim))),
             (_, true) => Some((IconKind::Check, 16.0, 36.0, 44.0, p.accent)),
@@ -183,6 +208,21 @@ impl ShellApp {
         }
         let quiet = faint(p.text_dim);
         ink.text(x, under, left, &below, SMALL_TEXT, quiet, room);
+        if episode
+            && !item.finished
+            && let (Some(all), Some(heard)) = (item.duration_ms, item.heard_ms)
+            && heard > 0
+            && all > 0
+        {
+            let x = x + ink.width(&below, SMALL_TEXT) + 24.0;
+            let wide = (end - 24.0 - x).min(HEARD_WIDE[0]);
+            if wide >= HEARD_WIDE[1] {
+                let share = (heard as f32 / all as f32).clamp(0.0, 1.0);
+                let bar = area(x, under - 4.0, wide, 8.0);
+                ink.fill(bar, 4.0, p.surface_hi);
+                ink.fill(bar.with_max_x(x + (wide * share).max(8.0)), 4.0, p.accent);
+            }
+        }
         touched
     }
 

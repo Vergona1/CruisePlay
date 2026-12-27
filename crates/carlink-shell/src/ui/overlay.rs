@@ -12,7 +12,7 @@
 
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Ui, pos2, vec2};
 
-use carlink_core::ipc::CallCommand;
+use carlink_core::ipc::{CallCommand, MusicCommand};
 use carlink_core::{AssistantPhase, CallStatus, ShellCommand, ToastLevel};
 
 use crate::app::{ShellApp, UiAction, ringing_call};
@@ -98,7 +98,7 @@ impl ShellApp {
             self.motion.card(ui, CardKey::Call, Edge::Top, mark, still);
             self.card_rects.push(card.rect);
         }
-        self.draw_toasts(ui, l, p, card.map(|card| card.rect), still);
+        self.draw_toasts(ui, l, p, a, card.map(|card| card.rect), still);
         self.motion.end_cards(ui, leaving, still);
     }
 
@@ -367,7 +367,15 @@ impl ShellApp {
     /// and away from the keyboard. A tap dismisses one. The phone screen with a call
     /// has its buttons there: one message then, and above it all when the assistant
     /// has the lower edge.
-    fn draw_toasts(&mut self, ui: &Ui, l: &Layout, p: &Palette, card: Option<Rect>, still: bool) {
+    fn draw_toasts(
+        &mut self,
+        ui: &Ui,
+        l: &Layout,
+        p: &Palette,
+        a: &mut Vec<UiAction>,
+        card: Option<Rect>,
+        still: bool,
+    ) {
         let painter = ui.painter();
         // Over an app only what must be seen.
         let news = self.centre_is_ours();
@@ -401,17 +409,33 @@ impl ShellApp {
             let sign_left = card_left(l) + l.px(CARD_INSET);
             let left = sign_left + sign.map_or(0.0, |_| side + l.px(16.0));
             let size = l.text(card::TEXT);
-            let room = right - l.px(28.0) - left;
+            let undo = match toast.undo.is_empty() {
+                true => 0.0,
+                false => l.px(card::UNDO_WIDE),
+            };
+            let room = right - l.px(28.0).max(undo) - left;
             let lines = widgets::first_lines(painter, &toast.text, size, room, TOAST_LINES);
             let rect = place.next(l, right, lines.len());
             self.card_rects.push(rect);
             let mark = motion::mark(ui);
             // The id counts from the oldest toast, so it stays with its toast when a
             // newer one arrives.
-            if widgets::hit(ui, rect, ("toast", count - index, toast.at_ms)).clicked() {
+            let words = rect.with_max_x(rect.right() - undo);
+            if widgets::hit(ui, words, ("toast", count - index, toast.at_ms)).clicked() {
                 dismissed = Some(index);
             }
             paint_card(painter, rect, l, p);
+            if undo > 0.0 {
+                let target = rect.with_min_x(words.right());
+                let button = target.shrink(l.px(12.0));
+                let look = Look::Ghost;
+                if widgets::button_in(ui, button, target, "Undo", None, look, true, p, size) {
+                    let uris = toast.undo.clone();
+                    let again = ShellCommand::Music(MusicCommand::QueueAgain { uris });
+                    a.push(UiAction::Send(again));
+                    dismissed = Some(index);
+                }
+            }
             if let Some(colour) = sign {
                 let at = pos2(sign_left + side / 2.0, rect.center().y);
                 let sign = Rect::from_center_size(at, vec2(side, side));
@@ -1123,7 +1147,7 @@ mod tests {
         app.state.push_toast(level, text.to_owned(), 0);
         let l = app.layout(w, 882);
         let palette = app.palette();
-        words_of(|ui| app.draw_toasts(ui, &l, &palette, None, true)).join(" ")
+        words_of(|ui| app.draw_toasts(ui, &l, &palette, &mut Vec::new(), None, true)).join(" ")
     }
 
     #[test]

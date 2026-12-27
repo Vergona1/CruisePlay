@@ -8,10 +8,16 @@ pub(super) const PANEL_GAP: f32 = 40.0;
 /// From the cover down to the line below it, and to the button.
 const LINE_BELOW: f32 = 35.0;
 pub(super) const BUTTON_BELOW: f32 = 68.0;
+/// From a line below the cover to a second one.
+const SECOND_LINE: f32 = 40.0;
 /// Room of the button that saves a page, beside the one that plays it.
 const SAVE_ROOM: f32 = MAIN_TOUCH + frame::TILE_GAP;
+/// Between two pills below it.
+const PILL_GAP: f32 = 16.0;
 /// The next part of a list is asked for this many rows before its end.
 const AHEAD: f32 = 20.0;
+/// Height of the fade at the lower end of one that goes on.
+const FADE: f32 = 56.0;
 /// Height of a line at the end of a list.
 const FOOT: f32 = 104.0;
 
@@ -319,7 +325,7 @@ impl ShellApp {
             _ if queue => Some("Up next".to_owned()),
             _ if uri == MusicPage::ADD_TO => Some("Add to playlist".to_owned()),
             Some(page) => Some(page.title.clone()),
-            _ => Some(String::new()),
+            _ => Some(place.name.clone()),
         };
         self.draw_page_bar(pen, title.as_deref(), a, now_ms);
         let right = s.tile_x[1] + s.tile_width;
@@ -482,6 +488,30 @@ impl ShellApp {
         pen.text(cx, cy, middle, below, SMALL_TEXT, ink, art.width());
     }
 
+    /// The same for a page. What would be cut at its end, where the number of songs is, goes
+    /// on two lines, and the picture gives the room for them.
+    fn draw_page_art(&mut self, pen: &Pen<'_>, side: &Side, below: &str, panel: Rect, now_ms: u64) {
+        let Some([first, second]) = in_two(pen, below, panel.width()) else {
+            return self.draw_art(pen, side, below, panel, now_ms);
+        };
+        let edge = panel.width() - SECOND_LINE;
+        let art = area(panel.center().x - edge / 2.0, panel.top(), edge, edge);
+        self.draw_art(pen, side, "", art, now_ms);
+        let (middle, ink) = (Align2::CENTER_CENTER, pen.p.text_dim);
+        let last = panel.bottom() + LINE_BELOW;
+        for (cy, line) in [(last - SECOND_LINE, first), (last, second)] {
+            pen.text(
+                panel.center().x,
+                cy,
+                middle,
+                line,
+                SMALL_TEXT,
+                ink,
+                panel.width(),
+            );
+        }
+    }
+
     /// The left side of a page: its picture, what it is, what starts it, and what else
     /// can be done with it.
     fn draw_page_panel(
@@ -500,7 +530,7 @@ impl ShellApp {
             None if artist => "Artist",
             None => "",
         };
-        self.draw_art(pen, &page_side(page), below, panel, now_ms);
+        self.draw_page_art(pen, &page_side(page), below, panel, now_ms);
         let top = panel.bottom() + BUTTON_BELOW;
         // An own playlist is in the library as long as there is one.
         let saves = kind.is_some_and(|kind| self.state.music.can.saves(kind))
@@ -531,7 +561,12 @@ impl ShellApp {
             };
             let target = uri_target(&uri);
             let command = MusicCommand::Play { target, options };
-            signs.push((IconKind::Shuffle, Go::Start(command)));
+            signs.push(Sign {
+                icon: IconKind::Shuffle,
+                word: "Shuffle",
+                short: "Shuffle",
+                go: Go::Start(command),
+            });
         }
         // The radio of the page itself, else of who made it.
         let radio = if page.radio {
@@ -541,14 +576,24 @@ impl ShellApp {
             by.map(|uri| (uri, "Artist radio".to_owned()))
         };
         if let Some((uri, name)) = radio.filter(|_| self.state.music.can.radio) {
-            signs.push((IconKind::Radio, Go::Radio(uri, name)));
+            signs.push(Sign {
+                icon: IconKind::Radio,
+                word: "Radio",
+                short: "Radio",
+                go: Go::Radio(uri, name),
+            });
         }
         let mut more = self.page_entries(&page.uri);
         if more.len() > 1 {
             let uri = page.uri.clone();
-            signs.push((IconKind::More, Go::Menu(Subject::Page { uri })));
+            signs.push(Sign {
+                icon: IconKind::More,
+                word: "More",
+                short: "More",
+                go: Go::Menu(Subject::Page { uri }),
+            });
         } else if let Some(only) = more.pop() {
-            signs.push((only.icon, only.go));
+            signs.push(only.sign());
         }
         self.draw_panel_signs(pen, a, panel, &signs, &page.title, now_ms);
     }
@@ -568,19 +613,31 @@ impl ShellApp {
         }
     }
 
-    /// The signs below the button of a page, each in its share of the width.
+    /// The signs below the button of a page. One or two are pills with their word; more
+    /// stand beside each other without, each in its share of the width.
     pub(super) fn draw_panel_signs(
         &mut self,
         pen: &Pen<'_>,
         a: &mut Vec<UiAction>,
         panel: Rect,
-        signs: &[(IconKind, Go)],
+        signs: &[Sign],
         title: &str,
         now_ms: u64,
     ) {
         let top = panel.bottom() + BUTTON_BELOW + MAIN_TOUCH + frame::TILE_GAP;
+        if let Some((places, size)) = pill_places(pen, panel, top, signs) {
+            for (sign, r) in signs.iter().zip(places) {
+                let fits = pill_width(pen, sign.word, size) <= r.width();
+                let word = if fits { sign.word } else { sign.short };
+                let what = (Some(sign.icon), word);
+                if pill_of(pen, r, what, size, false, Some(r), ("page", sign.icon)) {
+                    self.follow(a, &sign.go, title, now_ms);
+                }
+            }
+            return;
+        }
         let step = panel.width() / signs.len().max(1) as f32;
-        for (i, (icon, go)) in signs.iter().enumerate() {
+        for (i, Sign { icon, go, .. }) in signs.iter().enumerate() {
             let r = area(panel.left() + step * i as f32, top, step, MAIN_TOUCH);
             let r = r.shrink2(vec2(4.0, 0.0));
             let response = pen.hit(r, ("page", *icon));
@@ -863,6 +920,33 @@ impl ShellApp {
             );
             self.draw_foot(ink, r, foot, sheet, &reach);
         }
+        self.draw_end(pen, list, most_y);
+    }
+
+    /// The lower end of a list that goes on fades into the ground, so that a row that is cut
+    /// there does not look broken.
+    pub(super) fn draw_end(&mut self, pen: &Pen<'_>, list: Rect, most_y: f32) {
+        let y = self.music.scroll().map_or(0.0, |s| s.y);
+        if y >= most_y - 0.5 || list.bottom() < pen.g.height - 0.5 {
+            return;
+        }
+        let r = Rect::from_min_max(
+            pos2(list.left() - EDGE, pen.g.height - FADE),
+            pos2(list_edge(&pen.g), pen.g.height),
+        );
+        let (r, ground) = (pen.g.rect(r), pen.p.background);
+        let mut mesh = Mesh::default();
+        for (at, colour) in [
+            (r.left_top(), Color32::TRANSPARENT),
+            (r.right_top(), Color32::TRANSPARENT),
+            (r.left_bottom(), ground),
+            (r.right_bottom(), ground),
+        ] {
+            mesh.colored_vertex(at, colour);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 2, 3);
+        pen.painter.add(mesh);
     }
 
     /// Says why a list ends here, with a button that helps.
@@ -899,7 +983,7 @@ impl ShellApp {
     /// Opens what a tile or a cover stands for. A song plays.
     fn open_item(&mut self, a: &mut Vec<UiAction>, item: &MusicItem, now_ms: u64) {
         if !is_row(item) {
-            return self.open_music_page(&item.uri);
+            return self.open_named_page(&item.uri, &item.title);
         }
         if self.may_play(item, now_ms) {
             a.push(play(uri_target(&item.uri)));
@@ -1057,6 +1141,47 @@ impl ShellApp {
             None => {}
         }
     }
+}
+
+/// The places of one or two pills in a panel and the size of their words: beside each
+/// other, or below each other where the words are too long for that and the screen is high
+/// enough.
+fn pill_places(pen: &Pen<'_>, panel: Rect, top: f32, signs: &[Sign]) -> Option<(Vec<Rect>, f32)> {
+    let whole = area(panel.left(), top, panel.width(), MIN_TOUCH);
+    if signs.len() == 1 {
+        return Some((vec![whole], CONTROL));
+    }
+    if signs.len() != 2 {
+        return None;
+    }
+    let side = (panel.width() - PILL_GAP) / 2.0;
+    let fits = |sign: &Sign| pill_width(pen, sign.short, SMALL_TEXT) <= side;
+    if signs.iter().all(fits) {
+        let first = whole.with_max_x(whole.left() + side);
+        let second = first.translate(vec2(side + PILL_GAP, 0.0));
+        return Some((vec![first, second], SMALL_TEXT));
+    }
+    let second = whole.translate(vec2(0.0, MIN_TOUCH + PILL_GAP));
+    let room = second.bottom() + PILL_GAP <= pen.g.height;
+    room.then(|| (vec![whole, second], CONTROL))
+}
+
+/// What stands below a cover in two parts, when it is too long for one line. It is parted
+/// before the last number that leaves both short enough, else before the last one.
+fn in_two<'t>(pen: &Pen<'_>, text: &'t str, room: f32) -> Option<[&'t str; 2]> {
+    let fits = |text: &str| pen.width(text, SMALL_TEXT) <= room;
+    if fits(text) {
+        return None;
+    }
+    let marks = [" • ", ", "].into_iter();
+    let mut parts: Vec<[&str; 2]> = marks
+        .flat_map(|mark| text.match_indices(mark))
+        .map(|(at, mark)| [&text[..at], &text[at + mark.len()..]])
+        .filter(|[_, end]| end.starts_with(|c: char| c.is_ascii_digit()))
+        .collect();
+    parts.sort_by_key(|[first, _]| std::cmp::Reverse(first.len()));
+    let whole = parts.iter().find(|part| part.iter().all(|line| fits(line)));
+    whole.or(parts.first()).copied()
 }
 
 /// Where a list ends beside the arrows.
