@@ -23,8 +23,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use carlink_core::apps::{MusicKind, MusicTarget, SeekTo, VideoTarget};
+use carlink_core::apps::{MusicKind, MusicPage, MusicTarget, RepeatMode, SeekTo, VideoTarget};
 use carlink_core::config::{Config, CurrentConfig, assistant::McpConfig};
+use carlink_core::music::PlayOptions;
 use carlink_core::nav::{
     Destination, DestinationSource, FuelQuery, GeoPoint, MapTurn, NavAction, NavDelivery,
     NavOutcome, NavRequest, Place, PlaceQuery, ReportKind, RouteOption, RoutePreferences,
@@ -63,6 +64,7 @@ const DEFERRED_TOOLS: &[&str] = &[
     "spotify_queue",
     "spotify_next",
     "spotify_previous",
+    "spotify_radio",
     "youtube_play",
     "youtube_resume",
 ];
@@ -76,6 +78,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "youtube_status",
     "spotify_search",
     "spotify_now_playing",
+    "spotify_playlists",
     "search_places",
     "find_fuel",
     "navigation_status",
@@ -183,6 +186,12 @@ const REPORT_KINDS: &[&str] = &[
 
 const MUSIC_KINDS: &[&str] = &["track", "album", "playlist", "artist", "show", "episode"];
 
+/// What `spotify_repeat` takes.
+const REPEAT_MODES: &[&str] = &["off", "list", "song"];
+
+/// So many playlists are read out to the model.
+const MAX_PLAYLISTS: usize = 50;
+
 /// Built-in screens `open_app` can always open. Apps from the configuration
 /// (`apps.waydroid.extra_apps`) are added by [`definitions_for`].
 pub const BUILTIN_APPS: &[&str] = &[
@@ -222,6 +231,10 @@ pub fn definitions_for(cfg: &Config) -> Vec<ToolDef> {
     if let Some(def) = defs.iter_mut().find(|d| d.name == "restart_app") {
         def.input_schema = restart_app_schema(&apps);
     }
+    // The player on the Pi has no volume of its own: the knob of the car is the volume.
+    if cfg.apps.spotify.connect_device {
+        defs.retain(|d| d.name != "spotify_set_volume");
+    }
     defs
 }
 
@@ -251,7 +264,7 @@ fn open_app_schema<S: AsRef<str>>(apps: &[S]) -> Value {
     object(vec![("app", choice("App to open.", &apps))], &["app"])
 }
 
-/// The complete tool set with the built-in apps only, built once. The MCP server and the
+/// Every tool with the built-in apps only, built once. The MCP server and the
 /// OpenAI function list are built from the per-configuration copy ([`definitions_for`]).
 pub fn definitions() -> &'static [ToolDef] {
     static DEFS: OnceLock<Vec<ToolDef>> = OnceLock::new();
@@ -396,15 +409,48 @@ fn build_definitions() -> Vec<ToolDef> {
         t(
             "spotify_play",
             Group::Spotify,
-            "Play Spotify music: a spotify: URI, or the best match for a query. With neither, resume.",
+            "Play Spotify music: a spotify: URI, or the best match for a query. The driver's own playlists are found by name with type playlist, and his Liked Songs with the query \"liked songs\". With neither, resume.",
             object(
                 vec![
                     ("uri", string("A spotify: URI.", 120)),
                     ("query", string("Search text; the best match plays.", 120)),
                     ("type", choice("Kind of item for a query.", MUSIC_KINDS)),
+                    (
+                        "shuffle",
+                        boolean(
+                            "true for random order, false for the order of the list. Leave it out when the driver said nothing about it.",
+                        ),
+                    ),
                 ],
                 &[],
             ),
+        ),
+        t(
+            "spotify_shuffle",
+            Group::Spotify,
+            "Turn the random order of the Spotify music that plays on or off. To start something in random order use shuffle of spotify_play.",
+            object(vec![("on", boolean("true for random order."))], &["on"]),
+        ),
+        t(
+            "spotify_repeat",
+            Group::Spotify,
+            "Repeat the Spotify list, the song, or nothing.",
+            object(
+                vec![("mode", choice("What is repeated.", REPEAT_MODES))],
+                &["mode"],
+            ),
+        ),
+        t(
+            "spotify_radio",
+            Group::Spotify,
+            "Play songs like a track, album, artist or playlist. Without uri like the song that plays now.",
+            object(vec![("uri", string("A spotify: URI.", 120))], &[]),
+        ),
+        t(
+            "spotify_playlists",
+            Group::Spotify,
+            "List the playlists in the driver's Spotify library, with the URIs to play them.",
+            empty(),
         ),
         t("spotify_pause", Group::Spotify, "Pause Spotify.", empty()),
         t("spotify_resume", Group::Spotify, "Resume Spotify.", empty()),
@@ -448,7 +494,7 @@ fn build_definitions() -> Vec<ToolDef> {
         t(
             "spotify_now_playing",
             Group::Spotify,
-            "Report what Spotify is playing.",
+            "Report what Spotify is playing, from which list, and whether shuffle and repeat are on.",
             empty(),
         ),
         t(
@@ -1119,11 +1165,28 @@ impl CarTools {
                     "title": np.title,
                     "artist": np.artist,
                     "album": np.album,
+                    "list": np.context_title,
                     // Null when it is not known.
                     "liked": np.liked,
+                    "shuffle": np.shuffle,
+                    "repeat": np.repeat.map(repeat_name),
                 }))),
                 None => Ok(ok_with(json!({"playing": false, "title": null}))),
             },
+            "spotify_shuffle" => {
+                let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
+                self.music_op(self.deps.music.set_shuffle(on).await).await
+            }
+            "spotify_repeat" => {
+                let mode = match str_arg(args, "mode")? {
+                    "list" => RepeatMode::All,
+                    "song" => RepeatMode::One,
+                    _ => RepeatMode::Off,
+                };
+                self.music_op(self.deps.music.set_repeat(mode).await).await
+            }
+            "spotify_radio" => self.spotify_radio(args).await,
+            "spotify_playlists" => self.spotify_playlists().await,
             "spotify_like" => {
                 let liked = args.get("liked").and_then(Value::as_bool).unwrap_or(true);
                 self.music_op(self.deps.music.set_liked(liked).await).await
@@ -1233,7 +1296,7 @@ impl CarTools {
     /// the model at once instead of after the reply.
     fn check_media_args(&self, name: &str, args: &Value) -> ServiceResult<()> {
         match name {
-            "spotify_play" => music_target(args).map(|_| ()),
+            "spotify_play" | "spotify_radio" => music_target(args).map(|_| ()),
             "spotify_queue" => music_target(args)?
                 .map(|_| ())
                 .ok_or_else(|| ServiceError::invalid("say what to queue")),
@@ -1315,13 +1378,21 @@ impl CarTools {
     }
 
     async fn spotify_play(&self, args: &Value) -> ServiceResult<Value> {
+        let shuffle = args.get("shuffle").and_then(Value::as_bool);
         match music_target(args)? {
             None => {
-                self.music_op(self.deps.music.resume().await).await?;
+                self.deps.music.resume().await?;
+                if let Some(on) = shuffle {
+                    self.deps.music.set_shuffle(on).await?;
+                }
                 Ok(ok_with(json!({"resumed": true})))
             }
             Some(target) => {
-                let item = self.deps.music.play(target).await?;
+                let options = PlayOptions {
+                    shuffle,
+                    ..PlayOptions::default()
+                };
+                let item = self.deps.music.play_with(target, options).await?;
                 Ok(ok_with(
                     json!({"title": item.title, "subtitle": item.subtitle, "uri": item.uri}),
                 ))
@@ -1334,6 +1405,28 @@ impl CarTools {
             music_target(args)?.ok_or_else(|| ServiceError::invalid("say what to queue"))?;
         let item = self.deps.music.queue(target).await?;
         Ok(ok_with(json!({"queued": item.title, "uri": item.uri})))
+    }
+
+    async fn spotify_radio(&self, args: &Value) -> ServiceResult<Value> {
+        let uri = match music_target(args)? {
+            Some(MusicTarget::Uri { uri }) => Some(uri),
+            _ => self.deps.music.now_playing().await?.and_then(|now| now.uri),
+        };
+        let uri = uri.ok_or_else(|| ServiceError::invalid("no song plays: say what to start"))?;
+        self.music_op(self.deps.music.radio(&uri).await).await
+    }
+
+    async fn spotify_playlists(&self) -> ServiceResult<Value> {
+        let page = self.deps.music.browse(MusicPage::LIBRARY).await?;
+        let items = page.sections.iter().flat_map(|s| &s.items);
+        let lists = items.filter(|item| item.kind == MusicKind::Playlist);
+        let lists: Vec<Value> = lists
+            .map(|item| json!({"title": item.title, "uri": item.uri}))
+            .collect();
+        Ok(ok_with(json!({
+            "playlists": &lists[..lists.len().min(MAX_PLAYLISTS)],
+            "more": lists.len().saturating_sub(MAX_PLAYLISTS),
+        })))
     }
 
     async fn music_op(&self, result: ServiceResult<()>) -> ServiceResult<Value> {
@@ -2137,11 +2230,22 @@ fn music_kind(text: &str) -> Option<MusicKind> {
     })
 }
 
-/// Accepts `spotify:<kind>:<id>` and `spotify:user:<name>:playlist:<id>` only, with
+fn repeat_name(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Off => "off",
+        RepeatMode::All => "list",
+        RepeatMode::One => "song",
+    }
+}
+
+/// Accepts the liked songs, `spotify:<kind>:<id>` and `spotify:user:<name>:playlist:<id>` only, with
 /// alphanumeric parts of 1 to 64 characters. Anything else could reach an intent or URL.
 fn valid_spotify_uri(uri: &str) -> bool {
     let part_ok =
         |s: &str| (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if uri == MusicPage::LIKED {
+        return true;
+    }
     let parts: Vec<&str> = uri.split(':').collect();
     match parts.as_slice() {
         ["spotify", kind, id] => MUSIC_KINDS.contains(kind) && part_ok(id),
@@ -2290,7 +2394,7 @@ mod tests {
         let defs = definitions();
         let names: HashSet<&str> = defs.iter().map(|d| d.name).collect();
         assert_eq!(names.len(), defs.len());
-        assert_eq!(defs.len(), 13 + 10 + 14 + 5 + 1 + 3);
+        assert_eq!(defs.len(), 13 + 14 + 14 + 5 + 1 + 3);
         for d in defs {
             assert_eq!(
                 d.input_schema["additionalProperties"],
@@ -2388,7 +2492,11 @@ mod tests {
             ("org.example.blank".into(), "  ".into()),
         ];
         let defs = definitions_for(&cfg);
-        assert_eq!(defs.len(), definitions().len());
+        // The player on the Pi has no volume of its own.
+        assert_eq!(defs.len(), definitions().len() - 1);
+        assert!(defs.iter().all(|d| d.name != "spotify_set_volume"));
+        cfg.apps.spotify.connect_device = false;
+        assert_eq!(definitions_for(&cfg).len(), definitions().len());
         let open = defs.iter().find(|d| d.name == "open_app").unwrap();
         let names: Vec<&str> = open.input_schema["properties"]["app"]["enum"]
             .as_array()
@@ -2452,6 +2560,8 @@ mod tests {
             "spotify:user:someone:playlist:37i9dQZF1DXcBWIGoYBM5M"
         ));
         assert!(!valid_spotify_uri("spotify:track:abc;rm"));
+        assert!(valid_spotify_uri(MusicPage::LIKED));
+        assert!(!valid_spotify_uri("spotify:collection:x"));
         assert!(!valid_spotify_uri("spotify:track:"));
         assert!(!valid_spotify_uri("spotify:track:ab cd"));
         assert!(!valid_spotify_uri("spotify:bogus:abc"));

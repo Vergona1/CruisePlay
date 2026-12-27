@@ -11,10 +11,11 @@ use carlink_assistant::AssistantError;
 use carlink_assistant::bridge::ToolBridge;
 use carlink_assistant::tools::{CarTools, ToolDeps, serve_http, serve_in_process, serve_stdio};
 use carlink_core::apps::{
-    AppInfo, CallState, Contact, MusicItem, MusicKind, MusicTarget, NowPlaying, PhoneNumber,
-    SeekTo, VideoItem, VideoStatus, VideoTarget, WaitingCall,
+    AppInfo, CallState, Contact, MusicItem, MusicKind, MusicPage, MusicSection, MusicTarget,
+    NowPlaying, PhoneNumber, RepeatMode, SeekTo, VideoItem, VideoStatus, VideoTarget, WaitingCall,
 };
 use carlink_core::config::{Config, CurrentConfig, Units};
+use carlink_core::music::PlayOptions;
 use carlink_core::nav::{
     Destination, DestinationSource, FuelQuery, GeoPoint, MapTurn, NavApp, NavDelivery, NavOutcome,
     NavRequest, NavStatus, Place, PlaceQuery, PlaceSuggestion, ReportKind, RouteOption,
@@ -40,6 +41,15 @@ struct FakeMusic {
     slow: bool,
     /// Playing never returns, like a service that hangs.
     hang_play: bool,
+    now: Option<NowPlaying>,
+    /// What it was told to do.
+    told: Mutex<Vec<String>>,
+}
+
+impl FakeMusic {
+    fn tell(&self, what: String) {
+        self.told.lock().unwrap().push(what);
+    }
 }
 
 #[async_trait]
@@ -53,6 +63,42 @@ impl MusicPlayer for FakeMusic {
             std::future::pending::<()>().await;
         }
         unavailable()
+    }
+    async fn play_with(&self, target: MusicTarget, how: PlayOptions) -> ServiceResult<MusicItem> {
+        if how == PlayOptions::default() {
+            return self.play(target).await;
+        }
+        self.tell(format!("{target:?} {:?}", how.shuffle));
+        unavailable()
+    }
+    async fn set_shuffle(&self, on: bool) -> ServiceResult<()> {
+        self.tell(format!("shuffle {on}"));
+        Ok(())
+    }
+    async fn set_repeat(&self, mode: RepeatMode) -> ServiceResult<()> {
+        self.tell(format!("repeat {mode:?}"));
+        Ok(())
+    }
+    async fn radio(&self, uri: &str) -> ServiceResult<()> {
+        self.tell(format!("radio {uri}"));
+        Ok(())
+    }
+    async fn browse(&self, uri: &str) -> ServiceResult<MusicPage> {
+        let item = |n: usize, kind| MusicItem {
+            title: format!("List {n}"),
+            uri: format!("spotify:playlist:{n}"),
+            kind,
+            ..MusicItem::default()
+        };
+        let lists = (0..60).map(|n| item(n, MusicKind::Playlist));
+        Ok(MusicPage {
+            uri: uri.into(),
+            sections: vec![MusicSection {
+                items: lists.chain([item(60, MusicKind::Artist)]).collect(),
+                ..MusicSection::default()
+            }],
+            ..MusicPage::default()
+        })
     }
     async fn pause(&self) -> ServiceResult<()> {
         if self.slow {
@@ -80,7 +126,7 @@ impl MusicPlayer for FakeMusic {
         unavailable()
     }
     async fn now_playing(&self) -> ServiceResult<Option<NowPlaying>> {
-        Ok(None)
+        Ok(self.now.clone())
     }
     async fn set_liked(&self, _: bool) -> ServiceResult<()> {
         unavailable()
@@ -901,7 +947,7 @@ async fn the_in_process_server_lists_every_enabled_tool() {
     let r = rig(cfg, false);
     let (client, _task) = serve_in_process(Arc::clone(&r.tools)).await.expect("serve");
     let listed = client.list_all_tools().await.expect("list");
-    assert_eq!(listed.len(), 45);
+    assert_eq!(listed.len(), 48);
     assert!(!listed.iter().any(|t| t.name == "go_home"));
 }
 
@@ -922,6 +968,65 @@ async fn a_slow_tool_returns_a_timeout_object() {
 }
 
 const TRACK: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+#[tokio::test]
+async fn the_music_is_mixed_repeated_and_continued_by_voice() {
+    let music = FakeMusic {
+        now: Some(NowPlaying {
+            title: "Song".into(),
+            uri: Some(TRACK.into()),
+            shuffle: Some(true),
+            repeat: Some(RepeatMode::All),
+            context_title: Some("The road list".into()),
+            ..NowPlaying::default()
+        }),
+        ..FakeMusic::default()
+    };
+    let r = rig_with(Config::default(), music);
+    let liked = json!({"uri": "spotify:collection", "shuffle": true});
+    for (tool, args) in [
+        ("spotify_play", liked),
+        ("spotify_shuffle", json!({"on": false})),
+        ("spotify_repeat", json!({"mode": "song"})),
+        ("spotify_repeat", json!({"mode": "list"})),
+        ("spotify_radio", json!({})),
+        ("spotify_radio", json!({"uri": "spotify:artist:abc"})),
+    ] {
+        r.immediate.invoke(tool, &args).await;
+    }
+    let told = r.music.told.lock().unwrap().clone();
+    assert!(told[0].contains("spotify:collection") && told[0].ends_with("Some(true)"));
+    let of_the_song = format!("radio {TRACK}");
+    let rest = [
+        "shuffle false",
+        "repeat One",
+        "repeat All",
+        of_the_song.as_str(),
+        "radio spotify:artist:abc",
+    ];
+    assert_eq!(told[1..], rest);
+
+    // In a voice session the radio waits until the reply was spoken, like all music.
+    let v = r.tools.invoke("spotify_radio", &json!({})).await;
+    assert_eq!(v["deferred"], json!(true), "{v}");
+    let bad = json!({"uri": "spotify:track:a b"});
+    let v = r.tools.invoke("spotify_radio", &bad).await;
+    assert_eq!(v["ok"], json!(false), "{v}");
+
+    let v = r.tools.invoke("spotify_now_playing", &json!({})).await;
+    assert_eq!(
+        (&v["shuffle"], &v["repeat"], &v["list"]),
+        (&json!(true), &json!("list"), &json!("The road list"))
+    );
+    let v = r.tools.invoke("spotify_playlists", &json!({})).await;
+    assert_eq!(v["playlists"].as_array().unwrap().len(), 50);
+    assert_eq!(v["playlists"][1]["uri"], json!("spotify:playlist:1"));
+    assert_eq!(v["more"], json!(10));
+    // The player on the Pi has no volume of its own, so nobody promises one.
+    let volume = json!({"percent": 40});
+    let v = r.tools.invoke("spotify_set_volume", &volume).await;
+    assert_eq!(v["kind"], json!("not_found"));
+}
 
 #[tokio::test]
 async fn dropped_media_actions_never_run() {
@@ -1526,7 +1631,7 @@ async fn the_navigation_tools_reach_the_model_with_closed_schemas() {
         .await
         .expect("bridge");
     let wire = bridge.responses_tools(false, "web_search");
-    assert_eq!(wire.len(), 46);
+    assert_eq!(wire.len(), 49);
     for (name, arguments, required) in [
         ("add_stop", vec!["lat", "lon", "place"], json!(["place"])),
         ("remove_stops", vec![], json!([])),
