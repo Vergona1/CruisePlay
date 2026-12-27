@@ -6,6 +6,7 @@
 //! ending a call run on their own. Of the taps on apps and Home only the newest
 //! counts, because Android can take a minute to start. Pings are answered at once.
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -545,6 +546,59 @@ async fn newest_tap(
     }
 }
 
+/// Works through the music commands in their order. To start something can take seconds: a
+/// newer choice does not wait for that. The player has got the first one by then, or it was
+/// still being looked up and is forgotten.
+async fn music_in_order(
+    to: Arc<Services>,
+    reply: mpsc::Sender<ShellEvent>,
+    mut commands: mpsc::Receiver<Queued>,
+) {
+    let mut waiting = VecDeque::new();
+    loop {
+        let next = match waiting.pop_front() {
+            Some(next) => Some(next),
+            None => commands.recv().await,
+        };
+        let Some((command, front)) = next else {
+            return;
+        };
+        let starts = starts_music(&command);
+        let work = run(&to, command, &front, &reply);
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut work => break,
+                Some(newer) = commands.recv(), if waiting.len() < QUEUE => {
+                    let ends = starts && ends_start(&newer.0);
+                    waiting.push_back(newer);
+                    if ends {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn starts_music(command: &ShellCommand) -> bool {
+    type M = MusicCommand;
+    let ShellCommand::Music(command) = command else {
+        return false;
+    };
+    matches!(command, M::Play { .. } | M::TakeOver)
+}
+
+/// Whether nobody waits for the start of other music any more.
+fn ends_start(command: &ShellCommand) -> bool {
+    type M = MusicCommand;
+    let ShellCommand::Music(newer) = command else {
+        return false;
+    };
+    matches!(newer, M::Pause | M::Next | M::Previous) || starts_music(command)
+}
+
 /// The newest navigation that waits or runs.
 type LastRoute = Arc<Mutex<Option<ShellCommand>>>;
 
@@ -602,11 +656,13 @@ impl Lanes {
         };
         let (front, taps) = mpsc::channel(QUEUE);
         tokio::spawn(newest_tap(to.clone(), reply.clone(), taps));
+        let (music, commands) = mpsc::channel(QUEUE);
+        tokio::spawn(music_in_order(to.clone(), reply.clone(), commands));
         Self {
             to: to.clone(),
             reply: reply.clone(),
             free: Arc::new(Semaphore::new(QUEUE)),
-            music: queue(),
+            music,
             video: queue(),
             phone: queue(),
             front,
@@ -1184,6 +1240,9 @@ async fn pairing(to: &Services, command: PairingCommand) -> ServiceResult<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
+    use carlink_core::apps::{MusicItem, MusicKind, MusicTarget, NowPlaying, SeekTo};
+    use carlink_core::music::PlayOptions;
+
     use super::*;
 
     #[test]
@@ -1455,6 +1514,107 @@ pub(crate) mod tests {
             removed: Arc::default(),
         };
         (Arc::new(services), stop)
+    }
+
+    /// Starts nothing until `slow` is over, and writes down what it is asked for.
+    struct SlowMusic(Arc<Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl MusicPlayer for SlowMusic {
+        async fn search(
+            &self,
+            _: &str,
+            _: &[MusicKind],
+            _: usize,
+        ) -> ServiceResult<Vec<MusicItem>> {
+            Ok(Vec::new())
+        }
+        async fn play(&self, target: MusicTarget) -> ServiceResult<MusicItem> {
+            let MusicTarget::Uri { uri } = target else {
+                return Err(ServiceError::invalid("unused"));
+            };
+            self.note(&uri);
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            self.note("too slow");
+            Err(ServiceError::timeout("Spotify did not start that"))
+        }
+        async fn pause(&self) -> ServiceResult<()> {
+            self.note("pause");
+            Ok(())
+        }
+        async fn resume(&self) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn next(&self) -> ServiceResult<()> {
+            self.note("next");
+            Ok(())
+        }
+        async fn previous(&self) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn seek(&self, _: SeekTo) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn queue(&self, _: MusicTarget) -> ServiceResult<MusicItem> {
+            Err(ServiceError::invalid("unused"))
+        }
+        async fn set_volume(&self, _: u8) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn now_playing(&self) -> ServiceResult<Option<NowPlaying>> {
+            Ok(None)
+        }
+        async fn set_liked(&self, _: bool) -> ServiceResult<()> {
+            Ok(())
+        }
+        async fn set_shuffle(&self, _: bool) -> ServiceResult<()> {
+            self.note("shuffle");
+            Ok(())
+        }
+    }
+
+    impl SlowMusic {
+        fn note(&self, what: &str) {
+            self.0.lock().unwrap().push(what.into());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pause_does_not_wait_for_a_list_that_is_slow_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (to, _stop) = services(dir.path()).await;
+        let mut to = Arc::try_unwrap(to).ok().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        to.music = Arc::new(SlowMusic(log.clone()));
+        let to = Arc::new(to);
+        let (reply, mut replies) = mpsc::channel(8);
+        let lanes = Lanes::start(&to, &reply);
+        let play = |uri: &str| MusicCommand::Play {
+            target: MusicTarget::Uri { uri: uri.into() },
+            options: PlayOptions::default(),
+        };
+        tokio::time::pause();
+        for command in [
+            play("one"),
+            MusicCommand::SetShuffle { on: true },
+            play("two"),
+            MusicCommand::Next,
+            MusicCommand::Pause,
+        ] {
+            lanes.dispatch(ShellCommand::Music(command)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        // Each has reached the player, and the order is kept.
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["one", "shuffle", "two", "next", "pause"]
+        );
+        // What nobody waits for any more is no failure.
+        assert!(replies.try_recv().is_err());
+        lanes.dispatch(ShellCommand::Music(play("three"))).await;
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        let failed = replies.try_recv();
+        assert!(matches!(failed, Ok(ShellEvent::CommandFailed { .. })));
     }
 
     #[tokio::test]
