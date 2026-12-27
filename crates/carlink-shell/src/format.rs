@@ -241,6 +241,28 @@ pub fn call_day(unix_ms: u64, now_ms: u64, twelve_hour: bool) -> String {
     }
 }
 
+/// The day an episode came out, from `"2026-12-24"`: `"Dec 24"`, and with its year when
+/// that is another one than now.
+pub fn release_day(date: &str, now_ms: u64) -> Option<String> {
+    use chrono::Datelike;
+    let day = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok()?;
+    let now = DateTime::from_timestamp_millis(now_ms as i64)?;
+    let this = now.with_timezone(&Local).year() == day.year();
+    let form = if this { "%b %-d" } else { "%b %-d, %Y" };
+    Some(day.format(form).to_string())
+}
+
+/// How long something is, in minutes: `"41 min"`, `"1 hr 12 min"`. A part of a minute
+/// counts as one.
+pub fn minutes(ms: u64) -> String {
+    let all = ms.div_ceil(60_000).max(1);
+    match (all / 60, all % 60) {
+        (0, _) => format!("{all} min"),
+        (hours, 0) => format!("{hours} hr"),
+        (hours, rest) => format!("{hours} hr {rest} min"),
+    }
+}
+
 /// The Unix time at which a clock showed `clock_ms`, counted from the start of 1970 on
 /// that clock: one with our time, or with UTC. An hour that our clock skipped is
 /// taken as the next one.
@@ -319,6 +341,20 @@ mod tests {
         assert_eq!(duration_s(-3.0), "0:00");
         assert_eq!(percent(120.0), "100%");
         assert_eq!(percent(f32::NAN), "--");
+    }
+
+    #[test]
+    fn the_day_and_the_length_of_an_episode() {
+        // The middle of 2026, whatever the time zone.
+        let now = 1_782_000_000_000;
+        assert_eq!(release_day("2026-12-05", now).as_deref(), Some("Dec 5"));
+        let old = release_day("2024-02-29", now);
+        assert_eq!(old.as_deref(), Some("Feb 29, 2024"));
+        assert_eq!(release_day("2026", now), None);
+        assert_eq!(minutes(0), "1 min");
+        assert_eq!(minutes(41 * 60_000), "41 min");
+        assert_eq!(minutes(60 * 60_000), "1 hr");
+        assert_eq!(minutes(71 * 60_000 + 1), "1 hr 12 min");
     }
 
     #[test]

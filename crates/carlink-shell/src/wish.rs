@@ -4,7 +4,7 @@
 
 use carlink_core::apps::{NowPlaying, RepeatMode, SeekTo};
 use carlink_core::ipc::MusicCommand;
-use carlink_core::music::{MusicDevice, SleepLeft, SleepTimer};
+use carlink_core::music::{MusicDevice, SleepLeft, SleepTimer, SoundSettings};
 
 /// How long a wish is shown when nothing is heard of it, ms. Then the truth is back.
 pub(crate) const HOLD_MS: u64 = 4_000;
@@ -182,6 +182,63 @@ impl Wishes {
     }
 }
 
+/// What was just chosen for the sound of the music, until the settings say it too.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Sound {
+    wishes: Vec<(String, serde_json::Value, u64)>,
+}
+
+impl Sound {
+    const KEYS: &str = "apps.spotify.";
+
+    /// A setting was tapped.
+    pub(crate) fn choose(&mut self, key: &str, value: &serde_json::Value, now_ms: u64) {
+        let Some(key) = key.strip_prefix(Self::KEYS) else {
+            return;
+        };
+        self.wishes.retain(|(known, ..)| known != key);
+        self.wishes.push((key.to_owned(), value.clone(), now_ms));
+    }
+
+    /// The settings came: what they say too is no wish any more.
+    pub(crate) fn tell(&mut self, told: Option<SoundSettings>) {
+        let changes = |key: &str, value: &serde_json::Value| {
+            told.is_some_and(|mut sound| {
+                set(&mut sound, key, value);
+                Some(sound) != told
+            })
+        };
+        self.wishes.retain(|(key, value, _)| changes(key, value));
+    }
+
+    /// One could not be set.
+    pub(crate) fn failed(&mut self) {
+        self.wishes.clear();
+    }
+
+    /// `told` with what was just chosen.
+    pub(crate) fn shown(&self, told: Option<SoundSettings>, now_ms: u64) -> Option<SoundSettings> {
+        let mut sound = told?;
+        for (key, value, at) in &self.wishes {
+            if now_ms.saturating_sub(*at) < HOLD_MS {
+                set(&mut sound, key, value);
+            }
+        }
+        Some(sound)
+    }
+}
+
+fn set(sound: &mut SoundSettings, key: &str, value: &serde_json::Value) {
+    match (key, value.as_u64(), value.as_bool()) {
+        ("bitrate_kbps", Some(kbps), _) => {
+            sound.quality_kbps = u32::try_from(kbps).unwrap_or(sound.quality_kbps);
+        }
+        ("same_loudness", _, Some(on)) => sound.same_loudness = on,
+        ("similar_songs", _, Some(on)) => sound.similar_songs = Some(on),
+        _ => {}
+    }
+}
+
 /// The sleep timer: what is left of it, as it was told or just chosen.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Sleep {
@@ -300,6 +357,13 @@ impl Devices {
         Some(items)
     }
 
+    #[cfg(test)]
+    pub(crate) fn rename_all(&mut self, name: &str) {
+        for device in self.told.iter_mut().flatten() {
+            device.name = name.to_owned();
+        }
+    }
+
     /// Forgets the list: the daemon that told it is gone.
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
@@ -321,6 +385,37 @@ mod tests {
     }
 
     const UNIX: u64 = 1_010_000;
+
+    #[test]
+    fn a_setting_of_the_sound_shows_at_once_and_ends_with_the_truth() {
+        let told = Some(SoundSettings {
+            quality_kbps: 160,
+            same_loudness: false,
+            similar_songs: None,
+        });
+        let mut sound = Sound::default();
+        sound.choose("shell.theme", &serde_json::json!("night"), 0);
+        sound.choose("apps.spotify.bitrate_kbps", &serde_json::json!(320), 0);
+        sound.choose("apps.spotify.similar_songs", &serde_json::json!(false), 10);
+        let shown = sound.shown(told, 100).unwrap();
+        assert_eq!(
+            (shown.quality_kbps, shown.similar_songs),
+            (320, Some(false))
+        );
+        assert!(!shown.same_loudness);
+        assert_eq!(sound.shown(told, HOLD_MS + 10), told);
+        // An answer to the first tap leaves the second one.
+        let first = told.map(|told| SoundSettings {
+            quality_kbps: 320,
+            ..told
+        });
+        sound.tell(first);
+        assert_eq!(sound.shown(told, 100).unwrap().quality_kbps, 160);
+        assert_eq!(sound.shown(told, 100).unwrap().similar_songs, Some(false));
+        sound.failed();
+        assert_eq!(sound.shown(told, 100), told);
+        assert_eq!(sound.shown(None, 100), None);
+    }
 
     #[test]
     fn a_wish_shows_until_the_player_has_it_or_time_is_up() {
