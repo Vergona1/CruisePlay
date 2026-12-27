@@ -235,8 +235,9 @@ Calls and the assistant:
 - A call that starts from elsewhere (handset, assistant) opens the phone screen
   once, unless an external app is in front: then the map stays, the dock shows
   the caller's name and the Phone button turns green.
-- The Recents tab of the phone lists the calls since the shell started, the missed ones in
-  red; a tap calls back. It is there once there was a call. Calls from before are not known.
+- The Recents tab of the phone lists the newest 50 calls of the iPhone, together with those that the shell saw
+  itself, the missed ones in red; a tap calls back. While the iPhone does not give its list, the page says so and
+  only the calls since the shell started are there.
   A missed call puts a red number on the Phone icon until the phone was looked at.
 - Pressing the clock or a turn starting from the steering wheel opens the assistant's card. It
   closes about 4 s after a turn the user did not open.
@@ -307,8 +308,8 @@ Search, lists and text:
   their keyboard is open, so the keys are as large as on the search screen. The
   contact list narrows as the name is typed.
 - The dial pad has a `+` key, offered as the first character only.
-- The launcher shows the 8 fixed tiles, then one tile per Android app the daemon
-  lists by package (`AppId::Android`), at most 8.
+- The launcher shows the 9 fixed tiles, then one tile per Android app the daemon
+  lists by package (`AppId::Android`), at most 40.
 - The daemon link has a bounded queue: a snapshot replaces the queued snapshot of
   the same kind; answers and toasts are capped at 256; connect and disconnect
   stay in order. A covered window cannot grow it without limit.
@@ -329,8 +330,8 @@ Search, lists and text:
 - `keyboard`: on-screen keyboard model with letters and two layers of symbols (all of printable ASCII), one-shot shift, backspace auto-repeat (400 ms delay, 80 ms interval), 256-character cap.
 - `layout`: geometry for every screen from the window size and the safe area.
 - `screen`: screen stack (max depth 8). `Screen::app_id` is `None` for the YouTube controls.
-- `tiles`: launcher tiles; 8 fixed tiles in a fixed order, then up to 8 Android apps from the daemon's list.
-- `icons`: 39 icons drawn with egui shapes (no image files, no font glyphs).
+- `tiles`: launcher tiles; 9 fixed tiles in a usual order, then up to 40 Android apps from the daemon's list.
+- `icons`: icons drawn with egui shapes (no image files, no font glyphs).
 - `theme`: dark and light palettes, contrast checks, night mode.
 - `demo`: fake daemon used by `--demo`. `demo/music.rs` has made-up music with a queue, long lists, episodes, devices and lyrics. Scripted incoming and waiting call, Spotify sign-in, arrival, assistant reply, and parked/moving vehicle.
 - `ipc_client`: tokio thread with a reconnect loop (1 s delay), sends `Hello`, checks the protocol version, pings, logs each distinct down reason once. `command_name` gives the log name of a command.

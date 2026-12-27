@@ -12,8 +12,8 @@
 
 | | |
 |---|---|
-| ![Music with the next turn in the side bar](docs/images/music-turn.png) | **Maps and music together.** Waze and Google Maps run on the Pi. The next turn can stay in the side bar while another app is open (off by default, [why](#good-to-know)). |
-| ![Music library](docs/images/music-library.png) | **Spotify, built in.** Library, search, playlists, podcasts, lyrics and the queue, made for a car screen. It needs Spotify Premium. |
+| ![Music with the next turn in the side bar](docs/images/music-turn.png) | **Maps and music together.** Waze and Google Maps run on the Pi. The next turn can stay in the side bar while another app is open ([how, and how to switch it off](#good-to-know)). |
+| ![Music library](docs/images/music-library.png) | **Spotify, built in.** Library, search, playlists and podcasts, made for a car screen. More pages: what comes next (Up next), lyrics, sleep timer, speed of podcasts, other devices, quality and loudness. It needs Spotify Premium. These new pages have [not been tried with a real account in the truck](#does-it-work) yet. |
 | ![Favorites on the phone screen](docs/images/phone.png) | **Phone.** Calls, favorites, recents and contacts from your iPhone over Bluetooth. |
 | ![An answer of the assistant](docs/images/assistant.png) | **Voice assistant.** The voice button in the car starts it. It can start a route, play music or make a call. It needs your own OpenAI API key. |
 | ![Starlink status](docs/images/starlink.png) | **YouTube and Starlink.** Videos on the car screen. The map of what blocks the sky above a Starlink dish, its speed, delay, power and warnings. |
@@ -62,8 +62,12 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 |---|---|
 | Picture in both sizes, touch, music, voice button | Works in our truck |
 | Waze with the position from the car | Works in our truck |
+| The new Spotify pages (More, Up next, library, lyrics, sleep timer, devices, sound) | Tested with made-up answers only. **Not yet tried with a real account in the truck** |
+| Next turn on the car's own displays | The car accepted our first turns. Whether a display shows them, nobody has seen yet. [Experiment E11](docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments) |
 | Speed, gear and other data from the car | Read in our truck, [some values not proven yet](docs/SYNC4-GUIDE.md) |
 | Phone calls | Tried once in the truck, needs more testing |
+| Contacts, favorites and recent calls | The iPhone sometimes refuses them, probably while it is locked. The Pi keeps asking. [More](docs/SYNC4-GUIDE.md#p22-the-iphone-does-not-give-its-contacts-and-calls) |
+| Start of CarPlay | Mostly 2 to 3 seconds after the Pi is up. When SYNC itself is not ready, once about a minute and a half. [Why](docs/SYNC4-GUIDE.md#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) |
 | YouTube, Starlink | Works on the Pi, full test in the truck still open |
 | Sudden power cuts | Files are saved, checked and restored, but without a battery nothing is certain |
 | Other Fords | **Unknown. [Tell us what you measured](docs/SYNC4-RESEARCH.md)** |
@@ -72,7 +76,8 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 
 - **[How Ford SYNC 4 talks to a CarPlay device](docs/SYNC4-GUIDE.md):** every step, every problem we met and how it was fixed. Start here.
 - **[Message reference](docs/SYNC4-REFERENCE.md):** what both sides send, with fields and times.
-- **[Research notes](docs/SYNC4-RESEARCH.md):** what was tried, what is unknown, and experiments for your own Ford.
+- **[Research notes](docs/SYNC4-RESEARCH.md):** what was tried and what is unknown.
+- **[Experiments](docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments):** what is still open and how to find out, with a short introduction for newcomers. Many need only a normal drive.
 - **[Installer](deploy/README.md)** and **[state for developers](HANDOFF.md)**.
 - **[AGENTS.md](AGENTS.md):** start page for AI agents.
 
@@ -101,7 +106,7 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 
 **What CruisePlay changes in Android.** At each start `carlinkd` empties the status bar, switches off the banners of notifications (heads-up, for all apps) and takes the right to picture in picture from Google Maps and Waze, whose small floating map covered other apps. The notifications themselves still arrive, and YouTube and all other apps keep their picture in picture. `quiet_apps = false` under `[apps.waydroid]` brings back what was set in Android before, at the next restart of `carlinkd`. `deploy/waydroid-setup.sh configure` also switches off the opening film of Android, so that apps open about 8 s sooner after power-on (expected, not measured yet); `--boot-film` keeps it.
 
-**Reading the next turn is on by default** (`nav.control.turns = true`). A helper app inside Android reads the notifications of Waze and Google Maps, and Waze's turn panel while Waze is in front, to show the next turn in the side bar, also beside other apps, and on the home screen, while the map is not in front, and on the car's own displays (`iap2.guidance`, "Directions on the car's displays" in the settings under Vehicle; never tried in the truck). **This probably conflicts with Waze's terms**, which forbid automated access to its content. Whoever does not want that sets `turns = false` in the settings file and starts `carlinkd` again; then there is no next turn anywhere.
+**Reading the next turn is on by default** (`nav.control.turns = true`). A helper app inside Android reads the notifications of Waze and Google Maps, and Waze's turn panel while Waze is in front, to show the next turn in the side bar, also beside other apps, and on the home screen, while the map is not in front, and on the car's own displays (`iap2.guidance`, "Directions on the car's displays" in the settings under Vehicle; the car accepted them, but whether it shows them is [not known](docs/SYNC4-REFERENCE.md#35-turns-on-the-cars-own-displays)). **This probably conflicts with Waze's terms**, which forbid automated access to its content. Whoever does not want that sets `turns = false` in the settings file and starts `carlinkd` again; then there is no next turn anywhere.
 
 **Names and logos.** Waze, Google Maps, YouTube, Spotify and Starlink are names and marks of their owners. The app icons here are our own drawings, made so that you find the app at a glance. This project is not connected with any of these companies.
 

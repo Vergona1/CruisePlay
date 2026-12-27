@@ -30,6 +30,10 @@ phone-facing destination API with its web page.
 | `spotify/control.rs` | Up next, queue, order, sleep timer, speed and other devices of that player; publishes `CoreEvent::MusicStatus` |
 | `discovery.rs` | The car in the device list of the Spotify app (mDNS through avahi). Only with `librespot` |
 | `connect.rs` | The in-process Spotify Connect device on librespot. **Only with the cargo feature `librespot`** |
+| `way_out.rs` | Sees that the car is on another network: which own address leads to the internet. The Connect device then connects anew |
+| `spotify_pages.rs`, `spotify_catalog.rs`, `spotify_likes.rs`, `spotify_pictures.rs` | The pages of the music screen, where they come from, the liked songs, the covers (see "Pages") |
+| `focus.rs` | One player at a time: Spotify and YouTube pause each other |
+| `routine/` | Usual places: what the car learns from its drives, without file, clock or network |
 | `launcher.rs` | `AppLauncher`; follows `CoreEvent::Foreground` from every service and raises the window that belongs in front |
 | `windows.rs` | Raises Chromium, Waydroid and the shell through `wlr-foreign-toplevel-management` |
 | `location.rs` | Mock GPS for Android: picks the route (helper app or shell) and sends even positions |
@@ -47,6 +51,11 @@ phone-facing destination API with its web page.
 | `process.rs` | Argv-only subprocess runner with timeouts and a bounded output capture; no shell. `ChildEnv` carries `WAYLAND_DISPLAY` / `XDG_RUNTIME_DIR` from `[media]`, and the D-Bus session address when the daemon has none, to Chromium and `waydroid` (never to the root helper) |
 | `encode.rs` | Base64url, SHA-256, random tokens and codes |
 | `android_size.rs` | How large Android draws |
+| `sharpness.rs`, `sharpness_watch.rs` | How fine the maps are drawn with the map quality "Automatic" |
+| `map_care.rs` | Finds a damaged map while Waze runs, and mends it when that costs no route |
+| `android_start.rs` | When Android starts after power-on, and how much of the Pi it gets then |
+| `tailnet.rs` | Who asks the setup page over Tailscale |
+| `field.rs` | The text field that has the focus on a page of a browser window |
 | `android_health.rs`, `android_watch.rs`, `waydroid/heal.rs` | Whether Android works, and starting it again |
 | `bin/carlink-intent.rs` | Root helper for the Android container, and for saving and removing a Wi-Fi network |
 
@@ -67,13 +76,13 @@ Read from the `carlink-core` TOML config. Sections used here:
   `render_scale_wide_pct`, `quiet_apps`, `redraw_after_resize`
 - `[shell]` `app_size_pct` (how large Android draws), `map_quality` (how fine)
 - `[apps.youtube]` `enabled`, `chromium_command`, `chromium_args`, `profile_dir`,
-  `devtools_port`, `home_url`, `allowed_hosts`, `max_height`, `shorts_autoplay`,
-  `command_timeout_ms`
+  `devtools_port`, `home_url`, `allowed_hosts`, `dark`, `page_scale_pct`,
+  `max_height`, `shorts_autoplay`, `command_timeout_ms`
 - `[apps.starlink]` `enabled`, `account_url`, `profile_dir`, `dish_addr`,
   `page_scale_pct`, `dark`, `close_after_min`
 - `[apps.spotify]` `enabled`, `client_id`, `redirect_uri`, `refresh_token_file`,
   `api_base`, `accounts_base`, `device_name`, `market`, `connect_device`,
-  `bitrate_kbps`
+  `bitrate_kbps`, `same_loudness`, `similar_songs`, `poll_interval_ms`
 - `[media]` `wayland_display`, `xdg_runtime_dir` (environment of Chromium and
   `waydroid`), `pw_cat_path`, `media_sink` (audio of the Connect device)
 - `[general]` `data_dir` (the Connect device keeps its state in `<data_dir>/spotify`)
@@ -661,7 +670,8 @@ the Spotify app, or from `sign_in(ConnectDevice)` (redirect
 `http://127.0.0.1:5588/login`, librespot's own client id). The car stays in the
 device list after a sign-in: another account that picks it takes over. **Anybody
 on the same Wi-Fi can do that.** When the session ends the device reconnects after 1, 2, 5, 10,
-30, then 60 s. Credentials and tokens are never logged.
+30, then 60 s. The same happens when the car changes the network, because the old connection stays open and dead
+([P21](../../docs/SYNC4-GUIDE.md#p21-an-online-service-is-dead-after-the-truck-has-left-home)). Credentials and tokens are never logged.
 
 What it can do beyond play and pause (`spotify/control.rs`):
 
@@ -769,8 +779,8 @@ less than 5 s remain); the daemon waits 20 s for it.
 
 - An Android session that ends by itself, with the same compositor, is started again by the next
   app only: it looks the same as one that the owner has ended.
-- The in-process librespot Connect device and the tap in the Spotify app were never
-  tested with a real account (see above).
+- No test reaches the real Spotify. The Connect device has a real sign-in in the truck and was in the device list
+  of the Spotify app there (SEEN), but the new pages of the music screen have not met a real account yet (see above).
 - Voice control of Waze has not been tried on the real Waze (see "First test of the voice control").
 - A route started by hand in Waze is known only after an operation has seen it. Until then a new
   destination replaces it without a question.
@@ -784,9 +794,8 @@ less than 5 s remain); the daemon waits 20 s for it.
   does not answer that, all of the library is read again, every 3 minutes at most. Nor is it known
   whether Spotify marks an empty library (`sync_token`): without a mark the sign stays "not known" for
   an account without likes.
-- Nothing here has run on the Pi. UNCONFIRMED there: the window `app_id`s, that
-  labwc raises on `activate`, the `appops` / `settings` / `am` commands for the
-  location app, and switching between the two mock GPS routes.
+- Waze with the position from the car runs in the truck (SEEN), YouTube on the Pi. Not looked at separately there:
+  switching between the two mock GPS routes.
 - Signing in to Spotify "with Google" may be refused by Google in a browser that
   is controlled through DevTools. An e-mail and password sign-in is not affected.
 - Typing into a sign-in page works in the page itself, not in a field inside an

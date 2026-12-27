@@ -276,7 +276,7 @@ controller had not become host ([P1](../../docs/SYNC4-GUIDE.md#p1-the-role-knob-
 
 ## Tests
 
-`cargo test -p carlink-usb` runs the platform-neutral modules on Windows (127 tests): descriptor
+`cargo test -p carlink-usb` runs the platform-neutral modules on Windows: descriptor
 blob sizes and layouts (the reduced c3/c4 included), the exact `f_uac1` attribute sets, the
 NDP and datagram alignment, batching without loss, the IN buffer size for the four
 SET_NTB_INPUT_SIZE cases, the serial-rotation rule, the 208-byte HID report, the request table
