@@ -874,6 +874,8 @@ async fn harness_with(format: AudioFormat, mock: Mock, tweak: impl FnOnce(&mut C
     cfg.assistant.tts.realtime_url = format!("ws://{tts}/v1/realtime");
     cfg.assistant.allowed_hosts = vec!["127.0.0.1".into()];
     cfg.assistant.max_followups = 0;
+    // The volume is a tool of the Web API only.
+    cfg.apps.spotify.connect_device = false;
     cfg.assistant.idle_close_s = 1;
     if silent_tts {
         cfg.assistant.tts.timeout_ms = 400;

@@ -1461,7 +1461,7 @@ Tool names (the MCP tool list; `assistant.tools.disabled` and `timeouts_ms` refe
 | Group | Tools |
 |---|---|
 | YouTube | `youtube_search`, `youtube_play`, `youtube_pause`, `youtube_resume`, `youtube_mute`, `youtube_unmute`, `youtube_set_volume`, `youtube_seek`, `youtube_next`, `youtube_previous`, `youtube_fullscreen`, `youtube_close`, `youtube_status` |
-| Spotify | `spotify_search`, `spotify_play`, `spotify_pause`, `spotify_resume`, `spotify_next`, `spotify_previous`, `spotify_queue`, `spotify_set_volume`, `spotify_now_playing`, `spotify_like` |
+| Spotify | `spotify_search`, `spotify_play`, `spotify_pause`, `spotify_resume`, `spotify_next`, `spotify_previous`, `spotify_queue`, `spotify_shuffle`, `spotify_repeat`, `spotify_radio`, `spotify_playlists`, `spotify_now_playing`, `spotify_like`; `spotify_set_volume` only without `apps.spotify.connect_device`, because the player on the Pi has no volume of its own |
 | Navigation | `navigate`, `search_places`, `find_fuel`, `cancel_navigation`, `navigation_status`, `usual_destinations`, `add_stop`, `remove_stops`, `route_options`, `choose_route`, `route_preferences`, `turn_map_with_car`, `trip_progress`, `report_road` |
 | Phone | `phone_call`, `phone_answer`, `phone_hang_up`, `phone_find_contact`, `phone_status` |
 | Vehicle | `get_vehicle_state` |

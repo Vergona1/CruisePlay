@@ -313,8 +313,9 @@ impl SpotifyPlayer {
             }
             return Ok(item);
         };
+        let target = self.meant(target).await?;
         let (context, uri) = match self.local_command(&target).await? {
-            LocalCommand::Play(list) if pages::is_list(&list) => (list, None),
+            LocalCommand::Play(list) if pages::can_shuffle(&list) => (list, None),
             LocalCommand::PlayIn { context, uri } => (context, Some(uri)),
             // A song has no order.
             command => return Ok(started(self.play_locally(player, command).await?)),
@@ -338,6 +339,9 @@ impl SpotifyPlayer {
         list: &str,
         sort: carlink_core::music::MusicSort,
     ) -> ServiceResult<Vec<String>> {
+        if let Some(songs) = self.pages.ordered(list, sort).filter(|s| !s.is_empty()) {
+            return Ok(songs);
+        }
         let read = async {
             let mut songs: Vec<String> = Vec::new();
             loop {

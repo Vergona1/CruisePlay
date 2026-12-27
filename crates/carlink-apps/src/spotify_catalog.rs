@@ -4,14 +4,15 @@
 //! The same requests as librespot's own, but songs, albums and artists are
 //! asked for many at a time. The records are read field by field: what is
 //! missing stays empty and never costs the rest. The library (likes, saved
-//! albums, followed artists) and the queue are not in librespot; their messages
-//! are small and written here by hand.
+//! albums, followed artists and podcasts) and the queue are not in librespot; their
+//! messages are small and written here by hand. Playlists are changed in `changes`.
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use carlink_core::apps::MusicPage;
+use carlink_core::apps::{MusicKind, MusicPage};
 use carlink_core::{ServiceError, ServiceResult};
 use futures_util::StreamExt;
 use futures_util::stream;
@@ -21,7 +22,7 @@ use librespot_protocol::context::Context;
 use librespot_protocol::extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery};
 use librespot_protocol::extension_kind::ExtensionKind;
 use librespot_protocol::metadata as wire;
-use librespot_protocol::playlist4_external::{ListAttributes, SelectedListContent};
+use librespot_protocol::playlist4_external::{ListAttributes, MetaItem, SelectedListContent};
 use protobuf::{CodedInputStream, CodedOutputStream, Message};
 use reqwest::Method;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -30,22 +31,28 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 use crate::spotify_pages::{
-    AlbumRecord, ArtistRecord, ArtistRef, Catalog, ContextRecord, ITEM_COVER, ListRecord,
-    SavedItems, TrackRecord, best_picture, picture_url, plain_uri, played_lists,
+    AlbumRecord, ArtistRecord, ArtistRef, Catalog, ContextRecord, EpisodeRecord, Found, ITEM_COVER,
+    ListChange, ListRecord, SavedItems, ShowRecord, TrackRecord, best_picture, picture_url,
+    plain_uri, played_lists,
 };
 use crate::spotify_pictures::picture_address;
 
+mod changes;
 mod library;
+mod rights;
 
 pub(crate) use library::Saved;
 use library::{Part, Source};
+use rights::Rights;
 
 /// Records in one request.
 const BATCH: usize = 50;
 /// Requests at the same time.
 const SIDE_BY_SIDE: usize = 6;
-/// Playlists read from the library.
-const MAX_LISTS: usize = 200;
+/// Pause before a request for records that failed is sent once more.
+const ONCE_MORE: Duration = Duration::from_millis(500);
+/// Playlists read from the library, with its folders.
+const MAX_LISTS: usize = 2000;
 
 /// Media type of the messages of the library.
 const LIBRARY_TYPE: &str = "application/vnd.collection-v2.spotify.proto";
@@ -53,10 +60,12 @@ const LIBRARY_TYPE: &str = "application/vnd.collection-v2.spotify.proto";
 const SAVED: &str = "collection";
 /// The set with the followed artists.
 const FOLLOWED: &str = "artist";
+/// The set with the followed podcasts. ASSUMED: named like the one of the artists.
+const PODCASTS: &str = "show";
 /// Entries in one page of the library.
 const LIBRARY_PAGE: i32 = 300;
 /// Lists asked for that were played last.
-const MAX_PLAYED: usize = 30;
+const MAX_PLAYED: usize = 50;
 
 /// The session, asked on the runtime of the device thread.
 pub(crate) struct SessionCatalog {
@@ -115,10 +124,19 @@ fn is_refusal(e: &Error) -> bool {
     )
 }
 
+/// For a request that is about nothing that could be missing: no such address is a refusal.
+fn never_missing(mut e: Error) -> Error {
+    if e.kind == ErrorKind::NotFound {
+        e.kind = ErrorKind::Unimplemented;
+    }
+    e
+}
+
 fn in_words(e: &Error) -> ServiceError {
     match e.kind {
         ErrorKind::NotFound => ServiceError::not_found("Spotify does not have that"),
         ErrorKind::ResourceExhausted => ServiceError::unavailable("Spotify asks to wait a moment"),
+        _ if is_refusal(e) => ServiceError::not_supported("Spotify does not allow that here"),
         _ => ServiceError::unavailable("Spotify did not answer"),
     }
 }
@@ -163,10 +181,10 @@ impl SessionCatalog {
         &self,
         kind: ExtensionKind,
         uris: &[String],
-    ) -> ServiceResult<Vec<(String, M)>> {
+    ) -> ServiceResult<Found<(String, M)>> {
         let session = self.session.clone();
         let batches: Vec<Vec<String>> = uris.chunks(BATCH).map(<[String]>::to_vec).collect();
-        let raw = self
+        let (raw, whole) = self
             .ask(async move {
                 let answers: Vec<_> = stream::iter(batches)
                     .map(|uris| batch(session.clone(), kind, uris))
@@ -176,7 +194,38 @@ impl SessionCatalog {
                 joined(answers)
             })
             .await?;
-        Ok(parsed(raw))
+        Ok(Found {
+            all: parsed(raw),
+            whole,
+        })
+    }
+
+    fn rights(&self) -> Rights {
+        let catalogue = self.session.get_user_attribute("catalogue");
+        Rights {
+            country: self.session.country(),
+            catalogue: catalogue.unwrap_or_else(|| "premium".into()),
+            unix_s: carlink_core::time::unix_ms() / 1000,
+        }
+    }
+
+    /// URIs of a small set of the library, the last one first.
+    async fn set(&self, set: &'static str) -> ServiceResult<Vec<String>> {
+        let mut all = Part::new(0);
+        all.go_on(self, set).await?;
+        Ok(all.uris())
+    }
+}
+
+/// Reads records of one kind.
+fn read_all<M, T>(found: Found<(String, M)>, read: impl Fn(String, &M) -> T) -> Found<T> {
+    let all = found
+        .all
+        .into_iter()
+        .map(|(uri, record)| read(uri, &record));
+    Found {
+        all: all.collect(),
+        whole: found.whole,
     }
 }
 
@@ -226,7 +275,12 @@ async fn batch(
     kind: ExtensionKind,
     uris: Vec<String>,
 ) -> Result<Vec<(String, Vec<u8>)>, Error> {
-    let together = request(&session, kind, &uris).await;
+    let mut together = request(&session, kind, &uris).await;
+    if together.as_ref().is_err_and(|e| !is_refusal(e)) {
+        // One lost answer shall not cost a part of the page.
+        tokio::time::sleep(ONCE_MORE).await;
+        together = request(&session, kind, &uris).await;
+    }
     if uris.len() < 2 || !one_by_one(&together) {
         return together;
     }
@@ -235,7 +289,8 @@ async fn batch(
         async move { request(&session, kind, &[uri]).await }
     });
     let answers = stream::iter(single).buffered(SIDE_BY_SIDE).collect().await;
-    joined(answers)
+    // What is missing of these is asked for again with the next page.
+    joined(answers).map(|(found, _)| found)
 }
 
 /// Whether it is worth asking for each record alone. A connection that fails would only fail
@@ -247,8 +302,9 @@ fn one_by_one<T>(together: &Result<Vec<T>, Error>) -> bool {
     }
 }
 
-/// What several requests found. An error only when nothing was found and one of them failed.
-fn joined<T>(answers: Vec<Result<Vec<T>, Error>>) -> Result<Vec<T>, Error> {
+/// What several requests found, and whether none of them failed. An error only when nothing
+/// was found and one of them failed.
+fn joined<T>(answers: Vec<Result<Vec<T>, Error>>) -> Result<(Vec<T>, bool), Error> {
     let mut found = Vec::new();
     let mut failed = None;
     for answer in answers {
@@ -260,7 +316,7 @@ fn joined<T>(answers: Vec<Result<Vec<T>, Error>>) -> Result<Vec<T>, Error> {
     }
     match failed {
         Some(e) if found.is_empty() => Err(e),
-        _ => Ok(found),
+        failed => Ok((found, failed.is_none())),
     }
 }
 
@@ -341,7 +397,14 @@ fn library_since(who: &str, set: &str, mark: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// `WriteRequest` with one entry: its URI, when it was added, whether it goes.
-fn library_change(who: &str, uri: &str, on: bool, unix_s: i32, id: &str) -> Result<Vec<u8>, Error> {
+fn library_change(
+    who: &str,
+    set: &str,
+    uri: &str,
+    on: bool,
+    unix_s: i32,
+    id: &str,
+) -> Result<Vec<u8>, Error> {
     let entry = message(|out| {
         out.write_string(1, uri)?;
         out.write_int32(2, unix_s)?;
@@ -349,7 +412,7 @@ fn library_change(who: &str, uri: &str, on: bool, unix_s: i32, id: &str) -> Resu
     })?;
     message(|out| {
         out.write_string(1, who)?;
-        out.write_string(2, SAVED)?;
+        out.write_string(2, set)?;
         out.write_bytes(3, &entry)?;
         out.write_string(4, id)
     })
@@ -462,7 +525,7 @@ fn plain_isrc(text: &str) -> Option<String> {
     (plain.len() == 12).then_some(plain)
 }
 
-fn track(uri: String, t: &wire::Track) -> TrackRecord {
+fn track(uri: String, t: &wire::Track, rights: &Rights) -> TrackRecord {
     let of = t.album.as_ref();
     let own = uri_of("track", t.gid()).filter(|own| *own != uri);
     let others = t.alternative.iter();
@@ -477,6 +540,39 @@ fn track(uri: String, t: &wire::Track) -> TrackRecord {
         artists: artist_refs(&t.artist),
         album: of.map(|a| album(uri_of("album", a.gid()).unwrap_or_default(), a)),
         duration_ms: u64::try_from(t.duration()).ok().filter(|d| *d > 0),
+        explicit: t.explicit(),
+        gone: rights.track(t),
+        number: u32::try_from(t.number()).unwrap_or(0),
+        disc: u32::try_from(t.disc_number()).unwrap_or(0),
+    }
+}
+
+fn show(uri: String, s: &wire::Show) -> ShowRecord {
+    ShowRecord {
+        uri,
+        name: s.name().into(),
+        publisher: s.publisher().into(),
+        image: image(&s.cover_image, &[]),
+        episodes: s
+            .episode
+            .iter()
+            .filter_map(|e| uri_of("episode", e.gid()))
+            .collect(),
+    }
+}
+
+fn episode(uri: String, e: &wire::Episode, rights: &Rights) -> EpisodeRecord {
+    let day = &e.publish_time;
+    let of = e.show.as_ref();
+    EpisodeRecord {
+        uri,
+        title: e.name().into(),
+        show: of.map(|s| show(uri_of("show", s.gid()).unwrap_or_default(), s)),
+        released: (day.year(), day.month(), day.day()),
+        duration_ms: u64::try_from(e.duration()).ok().filter(|d| *d > 0),
+        image: image(&e.cover_image, &[]),
+        explicit: e.explicit(),
+        gone: rights.episode(e),
     }
 }
 
@@ -527,13 +623,20 @@ fn list(uri: String, about: &ListAttributes, owner: &str, length: i32) -> ListRe
         format: about.format().into(),
         length: u32::try_from(length).ok().filter(|n| *n > 0),
         image: best_picture(sizes.collect(), ITEM_COVER).or_else(|| picture_url(about.picture())),
-        tracks: Vec::new(),
+        ..ListRecord::default()
     }
 }
 
 /// The playlists of a library. Folders are passed over, what is in them is
 /// not.
-fn lists(library: &SelectedListContent) -> Vec<ListRecord> {
+fn lists(library: &SelectedListContent, who: &str) -> Vec<ListRecord> {
+    // The owner sees a list that others may change too, but not whether it can be changed
+    // when Spotify leaves that out.
+    let own = |meta: &MetaItem| {
+        let may = meta.capabilities.as_ref();
+        let may = may.is_none_or(|may| may.can_edit_items.unwrap_or(true));
+        meta.owner_username() == who && may
+    };
     let about = &library.contents.meta_items;
     library
         .contents
@@ -541,9 +644,12 @@ fn lists(library: &SelectedListContent) -> Vec<ListRecord> {
         .iter()
         .zip(about)
         .filter_map(|(item, meta)| {
-            let (_, uri) = plain_uri(item.uri())?;
-            uri.starts_with("spotify:playlist:")
-                .then(|| list(uri, &meta.attributes, meta.owner_username(), meta.length()))
+            let (kind, uri) = plain_uri(item.uri())?;
+            (kind == MusicKind::Playlist).then(|| ListRecord {
+                own: own(meta),
+                added: item.attributes.timestamp(),
+                ..list(uri, &meta.attributes, meta.owner_username(), meta.length())
+            })
         })
         .collect()
 }
@@ -570,11 +676,13 @@ impl Catalog for SessionCatalog {
         self.session.username()
     }
 
-    async fn lists(&self) -> ServiceResult<Vec<ListRecord>> {
+    async fn lists(&self) -> ServiceResult<Found<ListRecord>> {
         let session = self.session.clone();
         self.ask(async move {
-            let answer = session.spclient().get_rootlist(0, Some(MAX_LISTS)).await?;
-            Ok(lists(&SelectedListContent::parse_from_bytes(&answer)?))
+            let (parts, whole) = changes::library(&session).await?;
+            let who = session.username();
+            let all = parts.iter().flat_map(|part| lists(part, &who)).collect();
+            Ok(Found { all, whole })
         })
         .await
     }
@@ -583,14 +691,16 @@ impl Catalog for SessionCatalog {
         let session = self.session.clone();
         let uri = uri.to_string();
         self.ask(async move {
-            let id = SpotifyId::try_from(&SpotifyUri::from_uri(&uri)?)?;
-            let answer = session.spclient().get_playlist(&id).await?;
-            let found = SelectedListContent::parse_from_bytes(&answer)?;
+            let (found, whole) = changes::read(&session, &uri).await?;
             let owner = found.owner_username();
-            let mut record = list(uri, &found.attributes, owner, found.length());
-            let items = found.contents.items.iter();
-            record.tracks = items.map(|i| i.uri().to_string()).collect();
-            Ok(record)
+            let may = found.capabilities.as_ref();
+            let may = may.is_none_or(|may| may.can_edit_items.unwrap_or(true));
+            Ok(ListRecord {
+                own: owner == session.username() && may,
+                entries: changes::entries(&found),
+                cut: !whole,
+                ..list(uri, &found.attributes, owner, found.length())
+            })
         })
         .await
     }
@@ -613,9 +723,10 @@ impl Catalog for SessionCatalog {
         .await
     }
 
-    async fn tracks(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>> {
+    async fn tracks(&self, uris: &[String]) -> ServiceResult<Found<TrackRecord>> {
+        let rights = self.rights();
         let found = self.records(ExtensionKind::TRACK_V4, uris).await?;
-        Ok(found.into_iter().map(|(uri, t)| track(uri, &t)).collect())
+        Ok(read_all(found, |uri, t| track(uri, t, &rights)))
     }
 
     async fn recordings(&self, uris: &[String]) -> ServiceResult<Vec<TrackRecord>> {
@@ -623,19 +734,30 @@ impl Catalog for SessionCatalog {
         let uris = uris.to_vec();
         let raw = self.ask(async move { request(&session, ExtensionKind::TRACK_V4, &uris).await });
         let found = parsed(raw.await?).into_iter();
-        Ok(found.map(|(uri, t)| track(uri, &t)).collect())
+        let rights = self.rights();
+        Ok(found.map(|(uri, t)| track(uri, &t, &rights)).collect())
     }
 
-    async fn albums(&self, uris: &[String]) -> ServiceResult<Vec<AlbumRecord>> {
+    async fn albums(&self, uris: &[String]) -> ServiceResult<Found<AlbumRecord>> {
         let found = self.records(ExtensionKind::ALBUM_V4, uris).await?;
-        Ok(found.into_iter().map(|(uri, a)| album(uri, &a)).collect())
+        Ok(read_all(found, album))
     }
 
-    async fn artists(&self, uris: &[String]) -> ServiceResult<Vec<ArtistRecord>> {
+    async fn artists(&self, uris: &[String]) -> ServiceResult<Found<ArtistRecord>> {
         let country = self.session.country();
         let found = self.records(ExtensionKind::ARTIST_V4, uris).await?;
-        let read = |(uri, a)| artist(uri, &a, &country);
-        Ok(found.into_iter().map(read).collect())
+        Ok(read_all(found, |uri, a| artist(uri, a, &country)))
+    }
+
+    async fn shows(&self, uris: &[String]) -> ServiceResult<Found<ShowRecord>> {
+        let found = self.records(ExtensionKind::SHOW_V4, uris).await?;
+        Ok(read_all(found, show))
+    }
+
+    async fn episodes(&self, uris: &[String]) -> ServiceResult<Found<EpisodeRecord>> {
+        let rights = self.rights();
+        let found = self.records(ExtensionKind::EPISODE_V4, uris).await?;
+        Ok(read_all(found, |uri, e| episode(uri, e, &rights)))
     }
 
     async fn saved(&self) -> ServiceResult<SavedItems> {
@@ -643,29 +765,81 @@ impl Catalog for SessionCatalog {
     }
 
     async fn followed(&self) -> ServiceResult<Vec<String>> {
-        let mut all = Part::new(0);
-        all.go_on(self, FOLLOWED).await?;
-        Ok(all.uris())
+        self.set(FOLLOWED).await
+    }
+
+    async fn podcasts(&self) -> ServiceResult<Vec<String>> {
+        self.set(PODCASTS).await
     }
 
     async fn save(&self, uri: &str, on: bool) -> ServiceResult<()> {
         let session = self.session.clone();
         let asked = uri.to_string();
+        let set = match plain_uri(uri) {
+            Some((MusicKind::Playlist, _)) => {
+                let follow = async move { changes::follow(&session, &asked, on).await };
+                let follow = async move { follow.await.map_err(never_missing) };
+                return self.ask(follow).await;
+            }
+            Some((MusicKind::Track | MusicKind::Album, _)) => SAVED,
+            Some((MusicKind::Artist, _)) => FOLLOWED,
+            Some((MusicKind::Show, _)) => PODCASTS,
+            _ => return Err(ServiceError::invalid("This cannot be saved")),
+        };
         let sending = self.saved.sending();
         self.ask(async move {
             let now = carlink_core::time::unix_ms();
             let unix_s = i32::try_from(now / 1000).unwrap_or(i32::MAX);
             let id = &crate::encode::sha256_hex(format!("{asked}{now}").as_bytes())[..16];
-            let body = library_change(&session.username(), &asked, on, unix_s, id)?;
+            let body = library_change(&session.username(), set, &asked, on, unix_s, id)?;
             send_library(&session, "/collection/v2/write", &body)
                 .await
                 .map(drop)
+                .map_err(never_missing)
         })
         .await?;
+        if set != SAVED {
+            // The liked songs did not change.
+            sending.elsewhere();
+            return Ok(());
+        }
         let at = i64::try_from(carlink_core::time::unix_ms() / 1000).unwrap_or(i64::MAX);
         let (uri, gone) = (uri.to_string(), !on);
         sending.done(self.account(), Entry { at, uri, gone });
         Ok(())
+    }
+
+    async fn change_list(&self, uri: &str, change: &ListChange) -> ServiceResult<()> {
+        let (session, uri, change) = (self.session.clone(), uri.to_string(), change.clone());
+        self.ask(async move { changes::change(&session, &uri, &change).await })
+            .await
+    }
+
+    async fn create_list(&self, name: &str) -> ServiceResult<String> {
+        let (session, name) = (self.session.clone(), name.to_string());
+        let made = self.ask(async move {
+            let uri = changes::create(&session, &name).await;
+            let uri = uri.map_err(never_missing)?;
+            // Without a place in the library nobody would find it again.
+            let follow = changes::follow(&session, &uri, true).await;
+            follow.map_err(never_missing).map(|()| uri)
+        });
+        let (kind, uri) = plain_uri(&made.await?).unwrap_or_default();
+        if kind != MusicKind::Playlist || uri.is_empty() {
+            return Err(ServiceError::backend("Spotify made no playlist"));
+        }
+        Ok(uri)
+    }
+
+    async fn lyrics(&self, uri: &str) -> ServiceResult<Value> {
+        let session = self.session.clone();
+        let uri = uri.to_string();
+        self.ask(async move {
+            let id = SpotifyId::try_from(&SpotifyUri::from_uri(&uri)?)?;
+            let answer = session.spclient().get_lyrics(&id).await?;
+            Ok(serde_json::from_slice(&answer).unwrap_or_default())
+        })
+        .await
     }
 
     async fn played(&self) -> ServiceResult<Vec<String>> {
@@ -681,25 +855,6 @@ impl Catalog for SessionCatalog {
                 .await?;
             let answer: Value = serde_json::from_slice(&answer).unwrap_or_default();
             Ok(played_lists(&answer))
-        })
-        .await
-    }
-
-    async fn queue(&self, uri: &str) -> ServiceResult<()> {
-        let session = self.session.clone();
-        let command = serde_json::json!({"command": {
-            "endpoint": "add_to_queue",
-            "track": {"uri": uri, "metadata": {"is_queued": "true"}, "provider": "queue"},
-        }});
-        self.ask(async move {
-            let here = session.device_id();
-            let path = format!("/connect-state/v1/player/command/from/{here}/to/{here}");
-            let body = command.to_string();
-            session
-                .spclient()
-                .request_as_json(&Method::POST, &path, None, Some(&body))
-                .await
-                .map(drop)
         })
         .await
     }
@@ -747,13 +902,23 @@ mod tests {
         }
         song.album = Some(on.clone()).into();
 
-        let read = track("u".into(), &song);
+        let rights = Rights {
+            country: "US".into(),
+            catalogue: "premium".into(),
+            unix_s: 0,
+        };
+        song.set_explicit(true);
+        song.set_number(7);
+        song.set_disc_number(2);
+        let read = track("u".into(), &song, &rights);
+        assert!(read.explicit && !read.gone);
+        assert_eq!((read.number, read.disc), (7, 2));
         assert_eq!((read.uri.as_str(), read.duration_ms), ("u", Some(1000)));
         assert_eq!(read.artists[0].name, "Tom");
         assert_eq!(read.isrc.as_deref(), Some("USAAA0000001"));
         let others = [vec![3; 16], vec![4; 16]].map(|id| uri_of("track", &id).unwrap());
         assert_eq!(read.alternatives, others);
-        let itself = track(others[0].clone(), &song);
+        let itself = track(others[0].clone(), &song, &rights);
         assert_eq!(itself.alternatives, others[1..]);
         let its_album = read.album.unwrap();
         assert_eq!(its_album.image, picture_url(&[2; 20]));
@@ -778,7 +943,7 @@ mod tests {
         assert_eq!(artist("t".into(), &by, "FR").top_tracks.len(), 1);
 
         // An empty record is no trouble.
-        let empty = track("e".into(), &wire::Track::new());
+        let empty = track("e".into(), &wire::Track::new(), &rights);
         assert_eq!((empty.title.as_str(), empty.album), ("", None));
     }
 
@@ -804,11 +969,19 @@ mod tests {
             contents.meta_items.push(meta);
         }
         library.contents = Some(contents).into();
-        let found = lists(&library);
+        let mut mine = Item::new();
+        mine.set_uri(format!("spotify:playlist:{}", "1".repeat(22)));
+        library.contents.mut_or_insert_default().items.push(mine);
+        let mut meta = MetaItem::new();
+        meta.set_owner_username("me".into());
+        let contents = library.contents.mut_or_insert_default();
+        contents.meta_items.push(meta);
+        let mut found = lists(&library, "me");
+        assert!(found.pop().unwrap().own && !found[0].own);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].uri, format!("spotify:playlist:{id}"));
         assert!(found[0].by_spotify && found[0].image.is_some());
-        assert!(lists(&SelectedListContent::new()).is_empty());
+        assert!(lists(&SelectedListContent::new(), "me").is_empty());
     }
 
     #[test]
@@ -827,11 +1000,17 @@ mod tests {
         // Failed requests are no answer; what came is still worth showing.
         let gone = || failed(ErrorKind::NotFound);
         assert!(joined(vec![gone(), failed(ErrorKind::Unknown)]).is_err());
-        assert!(joined(vec![gone(), gone()]).unwrap().is_empty());
-        assert_eq!(
-            joined(vec![failed(ErrorKind::Unknown), Ok(vec![1])]).unwrap(),
-            [1]
-        );
+        assert_eq!(joined(vec![gone(), gone()]).unwrap(), (vec![], true));
+        // And it is known that something is missing.
+        let part = joined(vec![failed(ErrorKind::Unknown), Ok(vec![1])]);
+        assert_eq!(part.unwrap(), (vec![1], false));
+        // Only a refusal says that Spotify does not want it.
+        let said = |kind| in_words(&Error::new(kind, "x")).kind();
+        assert_eq!(said(ErrorKind::PermissionDenied), "not_supported");
+        assert_ne!(said(ErrorKind::ResourceExhausted), "not_supported");
+        assert_ne!(said(ErrorKind::Unavailable), "not_supported");
+        let nowhere = never_missing(Error::not_found("x"));
+        assert_eq!(in_words(&nowhere).kind(), "not_supported");
     }
 
     #[test]
@@ -897,7 +1076,7 @@ mod tests {
         let asked = library_since("me", SAVED, "mark").unwrap();
         assert_eq!(asked, b"\x0a\x02me\x12\x0acollection\x1a\x04mark");
 
-        let change = library_change("me", "spotify:track:a", false, 7, "id").unwrap();
+        let change = library_change("me", SAVED, "spotify:track:a", false, 7, "id").unwrap();
         let entry = [b"\x0a\x0fspotify:track:a".as_slice(), b"\x10\x07\x18\x01"].concat();
         let mut wanted = b"\x0a\x02me\x12\x0acollection\x1a\x15".to_vec();
         wanted.extend(entry);

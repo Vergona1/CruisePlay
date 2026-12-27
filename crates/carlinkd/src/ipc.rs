@@ -1060,8 +1060,12 @@ async fn music(
         MusicCommand::Play { target, options } => music.play_with(target, options).await.map(drop),
         MusicCommand::Queue { target } => {
             let item = music.queue(target).await?;
-            to.events
-                .toast(ToastLevel::Info, format!("Added to queue: {}", item.title));
+            // The name is not always known, and an address is none.
+            let said = match item.title.as_str() {
+                "" => "Added to queue".to_string(),
+                title => format!("Added to queue: {title}"),
+            };
+            to.events.toast(ToastLevel::Info, said);
             Ok(())
         }
         MusicCommand::SkipTo { uri, uid } => music.skip_to(&uri, uid.as_deref()).await,

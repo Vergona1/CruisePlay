@@ -198,6 +198,19 @@ impl State {
     }
 }
 
+/// A song of a page, with what is known of its releases.
+#[derive(Debug, Clone, Copy)]
+pub struct Release<'a> {
+    /// The song.
+    pub uri: &'a str,
+    /// Other releases of it.
+    pub others: &'a [String],
+    /// The number of the recording.
+    pub isrc: Option<&'a str>,
+    /// There is a record of it: the others are really all.
+    pub known: bool,
+}
+
 /// A change on its way. Until it is dropped, the song shows what is wished.
 #[derive(Debug)]
 pub struct Wish<'a> {
@@ -407,6 +420,43 @@ impl Likes {
             Some((liked, _)) => Some(*liked),
             None => state.verdict(uri).liked(),
         }
+    }
+
+    /// The same for the songs of a page.
+    pub fn shown_all(&self, songs: &[Release<'_>]) -> Vec<Option<bool>> {
+        let state = self.lock();
+        let recordings: HashSet<&str> = {
+            let known = state.recordings.iter();
+            let liked = known.filter(|(uri, isrc)| {
+                let saved = state.saved.as_ref();
+                !isrc.is_empty() && saved.is_some_and(|saved| saved.contains(*uri))
+            });
+            liked.map(|(_, isrc)| isrc.as_str()).collect()
+        };
+        let whole = state.saved.is_some() && state.whole;
+        let learning = state.missing().next().is_some();
+        let one = |song: &Release<'_>| {
+            if let Some((liked, _)) = state.wishes.get(song.uri) {
+                return Some(*liked);
+            }
+            let saved = state.saved.as_ref();
+            let there = |uri: &str| saved.is_some_and(|saved| saved.contains(uri));
+            if there(song.uri)
+                || song.others.iter().any(|other| there(other))
+                || song.isrc.is_some_and(|isrc| recordings.contains(isrc))
+            {
+                return Some(true);
+            }
+            // One of the songs not asked for yet may be the same recording.
+            let sure = whole && song.known && !(song.isrc.is_some() && learning);
+            sure.then_some(false)
+        };
+        songs.iter().map(one).collect()
+    }
+
+    /// Nothing was read of the library of this account.
+    pub fn is_empty(&self) -> bool {
+        self.lock().saved.is_none()
     }
 
     /// The owner wants a song liked, or not any more.

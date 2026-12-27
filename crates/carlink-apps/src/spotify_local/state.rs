@@ -12,7 +12,7 @@ use carlink_core::music::MusicOrigin;
 
 use super::{LocalCommand, PlayedList, Stock};
 use crate::spotify_likes::Likes;
-use crate::spotify_pages::{TrackRecord, is_list, plain_uri};
+use crate::spotify_pages::{TrackRecord, can_shuffle, is_list, plain_uri};
 
 /// Steps in a song that follow each other within this time add up.
 const STEPS_ADD_UP: Duration = Duration::from_secs(2);
@@ -84,7 +84,7 @@ pub struct Load {
 /// `true` for a list with an order of its own that may be mixed. The episodes of a podcast
 /// are not.
 pub(crate) fn mixes(uri: &str) -> bool {
-    is_list(uri) && !uri.starts_with("spotify:show:")
+    can_shuffle(uri)
 }
 
 /// The page of a list, by the name that the connection has for it.
@@ -98,7 +98,7 @@ pub(crate) fn page_of(context: &str) -> Option<String> {
         return Some(MusicPage::LIKED.into());
     }
     let (_, uri) = plain_uri(context)?;
-    (is_list(&uri) || uri.starts_with("spotify:show:")).then_some(uri)
+    is_list(&uri).then_some(uri)
 }
 
 /// The songs to go on with after the connection to Spotify is lost, until Spotify has

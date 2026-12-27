@@ -41,7 +41,7 @@ impl Car {
         let client = crate::geocode::build_client(Duration::from_secs(5)).unwrap();
         let player = Arc::new(SpotifyPlayer::new(Arc::new(cfg), client, events));
         let catalog = Arc::new(FakeCatalog {
-            songs: ["s1", "s2"].map(song).to_vec(),
+            songs: ["s2", "s1"].map(song).to_vec(),
             ..FakeCatalog::default()
         });
         let mut local = FakeLocal::new(false);
@@ -252,10 +252,43 @@ async fn a_list_starts_mixed_with_one_command() {
     let item = car.player.play_with(one, mixed).await.unwrap();
     assert_eq!((item.uri, item.kind), (song("s1"), MusicKind::Track));
     assert_eq!(car.sent(), [LocalCommand::Play(song("s1"))]);
-    // Without the order nothing starts.
+    // In the order of the screen, also when its page is not kept any more.
     let sorted = PlayOptions {
         sort: MusicSort::Title,
         ..PlayOptions::default()
+    };
+    let in_order = LocalCommand::PlayWith {
+        context: list.clone(),
+        uri: None,
+        shuffle: None,
+        order: vec![song("s1"), song("s2")],
+    };
+    for _ in 0..2 {
+        car.player.play_with(target.clone(), sorted).await.unwrap();
+        assert_eq!(car.sent(), std::slice::from_ref(&in_order));
+    }
+    // A podcast is never mixed.
+    let show = MusicTarget::Uri {
+        uri: uri("show", "talk"),
+    };
+    car.player.play_with(show, mixed).await.unwrap();
+    let [LocalCommand::PlayWith { uri: first, .. }] = &car.sent()[..] else {
+        panic!("a podcast starts with an episode");
+    };
+    assert!(first.as_ref().unwrap().starts_with("spotify:episode:"));
+    // Words that name a list start it mixed too.
+    let words = MusicTarget::Search {
+        query: "liked songs".into(),
+        kind: Some(MusicKind::Playlist),
+    };
+    car.player.play_with(words, mixed).await.unwrap();
+    assert!(
+        matches!(&car.sent()[..], [LocalCommand::PlayWith { context, shuffle: Some(true), .. }]
+        if context == MusicPage::LIKED)
+    );
+    // Without the order nothing starts.
+    let target = MusicTarget::Uri {
+        uri: uri("playlist", "p2"),
     };
     car.catalog.down.store(true, Ordering::SeqCst);
     assert!(car.player.play_with(target, sorted).await.is_err());
@@ -449,7 +482,10 @@ async fn without_a_player_here_nothing_of_this_is_offered() {
     crate::install_test_crypto();
     let client = crate::geocode::build_client(Duration::from_secs(5)).unwrap();
     let player = SpotifyPlayer::new(Arc::default(), client, EventBus::new(4));
-    assert_eq!(player.music_status(), MusicStatus::default());
+    // Only the Web API is there, and it can like a song.
+    let mut like = MusicStatus::default();
+    like.can.save = vec![MusicKind::Track];
+    assert_eq!(player.music_status(), like);
     for refused in [
         player.clear_queue().await,
         player.set_speed(150).await,
