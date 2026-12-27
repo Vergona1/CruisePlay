@@ -2,7 +2,8 @@
 //! their way, and what was just changed on them and is not true yet.
 //!
 //! A long list comes in parts, which are joined here. A page with gaps does not take the
-//! place of a fuller one, and an old page stays until the new one is there.
+//! place of a fuller one, and an old page stays until the new one is there. What comes
+//! next is different: there the newest answer always counts.
 
 use std::sync::Arc;
 
@@ -151,6 +152,22 @@ fn items(page: &MusicPage) -> impl Iterator<Item = &MusicItem> {
     page.sections.iter().flat_map(|s| &s.items)
 }
 
+/// Gives songs that came without their names what an older page knew of them.
+fn keep_names(page: &mut MusicPage, old: &MusicPage) {
+    for item in page.sections.iter_mut().flat_map(|s| &mut s.items) {
+        let same = |old: &&MusicItem| old.uri == item.uri && old.subtitle.is_some();
+        if item.subtitle.is_none()
+            && let Some(old) = items(old).find(same)
+        {
+            *item = MusicItem {
+                uid: item.uid.take(),
+                saved: item.saved.or(old.saved),
+                ..old.clone()
+            };
+        }
+    }
+}
+
 /// A reason as the start of a sentence.
 fn capital(text: &str) -> String {
     let mut chars = text.trim().chars();
@@ -255,7 +272,10 @@ impl MusicPages {
         }) = self.at(&key)
         {
             let fuller = !have.incomplete || count(have) > count(&page);
-            if page.incomplete && fuller {
+            if page.incomplete && key.uri == MusicPage::QUEUE {
+                // The songs before it are over: only the names are taken from there.
+                keep_names(&mut page, have);
+            } else if page.incomplete && fuller {
                 return;
             }
             // The parts behind an unchanged beginning still hold.
@@ -653,6 +673,33 @@ mod tests {
         assert_eq!(count(pages.get(&key).unwrap().as_ref().unwrap()), 4);
         told(&mut pages, &key.request(), gaps(6), 72_000);
         assert_eq!(count(pages.get(&key).unwrap().as_ref().unwrap()), 6);
+    }
+
+    #[test]
+    fn of_what_comes_next_the_newest_answer_counts_also_with_gaps() {
+        let (mut pages, key) = (MusicPages::default(), PageKey::of(MusicPage::QUEUE));
+        let named = |mut item: MusicItem| {
+            item.title = format!("Name of {}", item.uri);
+            item.subtitle = Some("Sample Band".into());
+            item
+        };
+        let first = songs(0, 3).into_iter().map(named).collect();
+        told(&mut pages, &key.request(), page(&key.uri, first, 3), 0);
+        // One song on, and without a connection the names are missing.
+        let mut next = MusicPage {
+            incomplete: true,
+            ..page(&key.uri, songs(1, 2), 2)
+        };
+        next.sections[0].items[1].uid = Some("another".into());
+        told(&mut pages, &key.request(), next, 1_000);
+        let shown = pages.get(&key).unwrap().as_ref().unwrap();
+        assert_eq!(uids(shown), ["u1", "another"]);
+        let names: Vec<_> = items(shown).map(|i| i.title.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Name of spotify:track:1", "Name of spotify:track:2"]
+        );
+        assert!(pages.take_due(&key, 1_000 + AGAIN_MS), "asked for again");
     }
 
     #[test]
