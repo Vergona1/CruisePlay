@@ -927,7 +927,13 @@ impl ShellApp {
         } else {
             plain("Calls", link.unwrap_or("Ready"))
         };
-        [calls, plain("Music", music), contacts, favourites, recents]
+        // How it travels, when something may come.
+        let codec = settings.filter(|s| link.is_none() && s.phone_audio);
+        let music = PhoneRow {
+            hint: codec.and_then(|s| s.phone_codec.clone()),
+            ..plain("Music", music)
+        };
+        [calls, music, contacts, favourites, recents]
     }
 
     /// Bluetooth itself, and what it does with the phone.
@@ -1760,8 +1766,11 @@ mod tests {
         let now = app.state.now_playing.as_mut().expect("a song");
         (now.source, now.playing) = (MediaSource::Phone, true);
         assert_eq!(known(&app)[1], "Playing");
+        let codec = |app: &ShellApp| app.iphone_rows(NOW)[1].hint.clone();
+        assert_eq!(codec(&app).as_deref(), Some("AAC, 44.1 kHz"));
         app.state.settings.as_mut().unwrap().phone_audio = false;
         assert_eq!(known(&app)[1], "Off");
+        assert_eq!(codec(&app), None);
         // How the last read ended, and when one brought something.
         app.state.call.contacts_at_unix_ms = Some(NOW);
         let at = format::clock_text(NOW, app.imperial());

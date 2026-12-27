@@ -959,6 +959,7 @@ mod tests {
                 title: title.into(),
                 ..PhoneTrack::default()
             }),
+            codec: None,
         }
     }
 

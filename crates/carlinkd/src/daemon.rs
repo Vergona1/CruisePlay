@@ -528,6 +528,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         vehicle: vehicle_bus.clone(),
         carplay: carplay.clone(),
         directions: directions.clone(),
+        phone_music: phone.music.clone(),
     });
     hub.show(carlink_core::ShellEvent::Spotify(apps.spotify.status()));
     hub.show(carlink_core::ShellEvent::MusicStatus(music.music_status()));

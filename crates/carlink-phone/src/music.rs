@@ -9,6 +9,7 @@ use carlink_core::{LocalAudio, ServiceError, ServiceResult};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use crate::codec::PhoneCodec;
 use crate::service::{COMMAND_TIMEOUT, MUSIC_PROFILE, PROFILE_PROPERTY};
 
 /// A position that is off by less than this is the same playback going on.
@@ -45,6 +46,8 @@ pub struct PhoneMusicState {
     /// It says that it plays. Not every app on it says so.
     pub playing: bool,
     pub track: Option<PhoneTrack>,
+    /// How its music travels, as long as it may play here.
+    pub codec: Option<PhoneCodec>,
 }
 
 impl PhoneMusicState {
@@ -226,6 +229,7 @@ mod tests {
                 updated_unix_ms,
                 ..PhoneTrack::default()
             }),
+            codec: None,
         }
     }
 

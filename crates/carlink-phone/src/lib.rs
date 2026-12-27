@@ -25,6 +25,7 @@ mod air;
 pub mod audio;
 pub mod call;
 mod call_log;
+pub mod codec;
 pub mod contacts;
 pub mod error;
 pub mod hfp;
@@ -53,6 +54,7 @@ use carlink_core::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+pub use codec::PhoneCodec;
 pub use contacts::ContactBook;
 pub use error::PhoneError;
 pub use music::{PhoneKey, PhoneMusic, PhoneMusicState, PhoneTrack};

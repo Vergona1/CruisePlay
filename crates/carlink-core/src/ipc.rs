@@ -587,6 +587,9 @@ pub struct SettingsSnapshot {
     pub phone_audio: bool,
     /// `phone.to_spotify`.
     pub phone_to_spotify: bool,
+    /// How the music of the phone travels over Bluetooth, such as "AAC, 44.1 kHz".
+    /// `None` while no phone could play here.
+    pub phone_codec: Option<String>,
     /// Imperial units in the UI.
     pub imperial_units: bool,
     /// Assistant enabled.
