@@ -648,7 +648,9 @@ impl ShellState {
                     self.asked = Asked::default();
                 }
                 tracing::warn!(command, error = error.message(), "a command failed");
-                self.push_toast(ToastLevel::Error, crate::words::failure(&error), now_ms);
+                if !crate::words::is_out_of_date(&error) {
+                    self.push_toast(ToastLevel::Error, crate::words::failure(&error), now_ms);
+                }
             }
             ShellEvent::Pong => {}
         }
@@ -1606,6 +1608,21 @@ mod tests {
             0,
         );
         assert!(s.music_results.is_empty(), "a stale id must not overwrite");
+    }
+
+    #[test]
+    fn music_that_nobody_waits_for_any_more_failed_without_a_word() {
+        let mut s = ShellState::new();
+        let failed = |why: &str| {
+            event(ShellEvent::CommandFailed {
+                command: "music.play".into(),
+                error: ServiceError::unavailable(format!("Could not play the music: {why}")),
+            })
+        };
+        s.apply(failed("Something else was wanted meanwhile"), 0);
+        assert!(s.toasts.is_empty());
+        s.apply(failed("Spotify is not connected"), 0);
+        assert_eq!(s.toasts.len(), 1);
     }
 
     #[test]

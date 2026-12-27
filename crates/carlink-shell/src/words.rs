@@ -8,7 +8,7 @@ const DID_NOT_WORK: &str = "That did not work";
 
 /// Reasons that the driver can do something about, by a word in them, and how that is
 /// said. The first one counts.
-const HELP: [(&str, &str); 31] = [
+const HELP: [(&str, &str); 40] = [
     ("no internet", "There is no internet"),
     ("no phone", "Connect your iPhone first"),
     ("premium", "It needs Spotify Premium"),
@@ -17,6 +17,15 @@ const HELP: [(&str, &str); 31] = [
     ("still busy", "Try again soon"),
     ("asks to wait", "Try again soon"),
     ("still connecting", "Spotify is still connecting"),
+    ("pick the car", "Pick the car in Spotify on your phone"),
+    ("is not online", "Pick the car in Spotify on your phone"),
+    ("spotify is not connected", "Spotify is not connected"),
+    ("from the next song on", "It works from the next song on"),
+    ("still being read", "Your liked songs are still loading"),
+    ("liked songs first", "Open your liked songs first"),
+    ("did not take the music", "The other device did not answer"),
+    ("volume knob", "Use the volume knob of the car"),
+    ("sign in again", "Sign in to Spotify in Settings"),
     ("second spotify sign-in", "See the setup page for Spotify"),
     ("did not answer", "Spotify did not answer"),
     ("starting", "It is still getting ready"),
@@ -44,7 +53,7 @@ const HELP: [(&str, &str); 31] = [
 
 /// Starts of reasons that the music player writes for the driver. They are said as they
 /// are; those that begin with [`REFUSED`] say all of it.
-const SAID: [&str; 12] = [
+const SAID: [&str; 14] = [
     REFUSED,
     "Spotify found ",
     "It is already in this playlist",
@@ -55,12 +64,19 @@ const SAID: [&str; 12] = [
     "There are no songs ",
     "There is no radio ",
     "There are no words ",
-    "Only songs and episodes ",
+    "Only songs",
+    "Spotify has no ",
     "The music plays on another device",
+    "Spotify plays on another device",
 ];
 
 /// The service does not let this player do something.
 const REFUSED: &str = "Spotify does not ";
+
+/// The driver wanted something else before it was done: there is nothing to say of it.
+pub fn is_out_of_date(error: &ServiceError) -> bool {
+    error.message().contains("Something else was wanted")
+}
 
 /// What the driver reads when a command failed. The daemon puts what was tried in
 /// front of the reason, with a colon between them.
@@ -181,6 +197,73 @@ mod tests {
         ] {
             assert_eq!(failure(&error), words);
         }
+    }
+
+    /// The sentences that the player in `carlink-apps` writes for the driver.
+    #[test]
+    fn a_reason_of_the_player_says_more_than_to_try_again() {
+        for (reason, words) in [
+            (
+                "Spotify is not connected: pick the car in the Spotify app on your phone",
+                "Pick the car in Spotify on your phone",
+            ),
+            ("Spotify is not connected", "Spotify is not connected"),
+            (
+                "Spotify is still connecting: try again in a moment",
+                "Spotify is still connecting",
+            ),
+            (
+                "Spotify can do that from the next song on",
+                "It works from the next song on",
+            ),
+            (
+                "Your liked songs are still being read, try again in a minute",
+                "Your liked songs are still loading",
+            ),
+            (
+                "The other device did not take the music",
+                "The other device did not answer",
+            ),
+            (
+                "Spotify always plays at full volume: use the volume knob of the car",
+                "Use the volume knob of the car",
+            ),
+            (
+                "Spotify refused the saved login; sign in again",
+                "Sign in to Spotify in Settings",
+            ),
+            (
+                "Spotify plays on another device: restart it there",
+                "Spotify plays on another device. Restart it there",
+            ),
+            (
+                "Only songs, episodes and albums can be added",
+                "Only songs, episodes and albums can be added",
+            ),
+            (
+                "That needs the second Spotify sign-in: see the setup page",
+                "See the setup page for Spotify",
+            ),
+            (
+                "No internet, and nothing more is loaded",
+                "There is no internet",
+            ),
+            ("Spotify asks to wait a moment", "Try again soon"),
+            ("Spotify did not answer in time", "Spotify did not answer"),
+            // Here it helps.
+            ("The music did not come over: try it again", "Try again"),
+            ("Spotify could not start that", "Try again"),
+            ("Spotify did not start that", "Try again soon"),
+        ] {
+            let error = ServiceError::unavailable(format!("Could not control the music: {reason}"));
+            assert!(!is_out_of_date(&error));
+            assert_eq!(
+                failure(&error),
+                format!("Could not control the music. {words}")
+            );
+        }
+        let error = "Could not play the music: Something else was wanted meanwhile";
+        assert!(is_out_of_date(&ServiceError::unavailable(error)));
     }
 
     #[test]
