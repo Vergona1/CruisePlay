@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::intro::END_MS;
 use carlink_core::ipc::{PairingState, SettingsSnapshot};
@@ -19,6 +19,7 @@ use carlink_core::{
     VehicleState, VideoStatus,
 };
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 
 /// Events a slow shell may fall behind before it gets the whole state again.
 const DEPTH: usize = 256;
@@ -30,7 +31,8 @@ pub const CONTINUE_S: u32 = 60;
 #[derive(Debug, Clone)]
 pub struct Waiting {
     destination: Destination,
-    since: Instant,
+    /// The shell takes the card away then and says nothing about it.
+    until: Instant,
     /// The route of the last drive, not a new one.
     again: bool,
 }
@@ -41,7 +43,7 @@ pub struct IntroNow {
     /// It greets somebody.
     pub greet: bool,
     /// When the first picture went to the car.
-    pub since: Option<tokio::time::Instant>,
+    pub since: Option<Instant>,
 }
 
 /// The latest of every state.
@@ -80,6 +82,7 @@ pub struct Snapshot {
     /// The app to open again after Android has started anew.
     pub open_again: Option<AppId>,
     pub android: AndroidStatus,
+    /// The last card; [`Snapshot::card`] says whether it is still there.
     pub arrival: Option<Waiting>,
     /// What the driver answered to the card about the route of the last drive.
     pub continued: Option<bool>,
@@ -91,9 +94,14 @@ impl Snapshot {
         self.foreground.clone().unwrap_or(AppId::Home)
     }
 
+    /// The card about a destination that is on the screen.
+    pub fn card(&self) -> Option<&Waiting> {
+        self.arrival.as_ref().filter(|w| Instant::now() < w.until)
+    }
+
     /// The card about the route of the last drive is shown.
     pub fn asks_to_continue(&self) -> bool {
-        self.arrival.as_ref().is_some_and(|w| w.again)
+        self.card().is_some_and(|w| w.again)
     }
 
     /// The keyboard and the video gate; open while nothing is known.
@@ -101,7 +109,7 @@ impl Snapshot {
         self.gates.unwrap_or((true, true))
     }
 
-    fn replay(&self, banner: Duration) -> Vec<ShellEvent> {
+    fn replay(&self) -> Vec<ShellEvent> {
         let mut out = Vec::new();
         // First, so that no other picture comes before it.
         if let Some(IntroNow { greet, since }) = self.intro {
@@ -167,13 +175,8 @@ impl Snapshot {
         if let Some(app) = self.open_again.clone() {
             out.push(ShellEvent::OpenAgain { app });
         }
-        if let Some(waiting) = &self.arrival {
-            let whole = if waiting.again {
-                Duration::from_secs(u64::from(CONTINUE_S))
-            } else {
-                banner
-            };
-            let left = whole.saturating_sub(waiting.since.elapsed());
+        if let Some(waiting) = self.card() {
+            let left = waiting.until - Instant::now();
             if left >= Duration::from_secs(1) {
                 let destination = waiting.destination.clone();
                 let timeout_s = left.as_secs() as u32;
@@ -246,8 +249,7 @@ impl Hub {
     /// The whole state and every change after it, with nothing in between.
     pub fn attach(&self) -> (Vec<ShellEvent>, broadcast::Receiver<Arc<ShellEvent>>) {
         let inner = self.lock();
-        let banner = Duration::from_secs(u64::from(self.banner_s));
-        (inner.now.replay(banner), self.out.subscribe())
+        (inner.now.replay(), self.out.subscribe())
     }
 
     /// Whether a shell is connected.
@@ -266,10 +268,10 @@ impl Hub {
     /// The banner was answered.
     pub fn arrival_done(&self, accept: bool) {
         let now = &mut self.lock().now;
-        if now.asks_to_continue() {
+        // A tap in the last moment may come when the time is over.
+        if now.arrival.take().is_some_and(|w| w.again) {
             now.continued = Some(accept);
         }
-        now.arrival = None;
     }
 
     /// Events were lost: what was still expected may never come.
@@ -323,7 +325,7 @@ impl Hub {
                     true
                 }
                 (IntroStep::Run { .. }, Some(intro)) if intro.since.is_none() => {
-                    intro.since = Some(tokio::time::Instant::now());
+                    intro.since = Some(Instant::now());
                     true
                 }
                 (IntroStep::Run { .. }, _) => false,
@@ -363,11 +365,17 @@ impl Hub {
             ShellEvent::Pairing(v) => put(&mut now.pairing, v.clone()),
             ShellEvent::Wifi(v) => put(&mut now.wifi, v.clone()),
             ShellEvent::Settings(v) => put(&mut now.settings, Some(v.clone())),
-            ShellEvent::Arrival { destination, .. }
-            | ShellEvent::ContinueRoute { destination, .. } => {
+            ShellEvent::Arrival {
+                destination,
+                timeout_s,
+            }
+            | ShellEvent::ContinueRoute {
+                destination,
+                timeout_s,
+            } => {
                 now.arrival = Some(Waiting {
                     destination: destination.clone(),
-                    since: Instant::now(),
+                    until: Instant::now() + Duration::from_secs(u64::from(*timeout_s)),
                     again: matches!(event, ShellEvent::ContinueRoute { .. }),
                 });
                 true
@@ -460,6 +468,30 @@ mod tests {
         std::iter::from_fn(|| rx.try_recv().ok())
             .map(|e| ShellEvent::clone(&e))
             .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_that_nobody_answers_is_over_with_its_time() {
+        let hub = Hub::new(20);
+        let dest = || {
+            let dest = Destination::from_query("Camp", DestinationSource::Shortcut);
+            Arc::new(dest)
+        };
+        let seconds = |n: u32| tokio::time::sleep(Duration::from_secs(u64::from(n)));
+        hub.on_core(CoreEvent::DestinationArrived(dest()));
+        seconds(19).await;
+        assert!(hub.read(|s| s.card().is_some() && !s.asks_to_continue()));
+        seconds(1).await;
+        assert!(hub.read(|s| s.card().is_none()));
+
+        hub.on_core(CoreEvent::ContinueRoute(dest()));
+        seconds(CONTINUE_S - 1).await;
+        assert!(hub.read(Snapshot::asks_to_continue));
+        seconds(1).await;
+        assert!(hub.read(|s| s.card().is_none() && !s.asks_to_continue()));
+        // The finger was faster than the message.
+        hub.arrival_done(true);
+        assert_eq!(hub.read(|s| s.continued), Some(true));
     }
 
     #[test]
@@ -556,7 +588,7 @@ mod tests {
             navigating: true,
             ..NavStatus::default()
         }));
-        assert!(hub.read(|s| s.arrival.is_none()));
+        assert!(hub.read(|s| s.card().is_none()));
     }
 
     #[test]

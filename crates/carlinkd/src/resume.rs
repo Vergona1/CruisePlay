@@ -1140,7 +1140,7 @@ impl Resume {
             let (navigating, talks) = self
                 .d
                 .hub
-                .read(|s| (s.nav.navigating || s.arrival.is_some(), Seen::of(s).talks));
+                .read(|s| (s.nav.navigating || s.card().is_some(), Seen::of(s).talks));
             if navigating || start.elapsed() >= CLOCK_UNTIL {
                 return;
             }
@@ -1161,7 +1161,7 @@ impl Resume {
         let until = Instant::now() + Duration::from_secs(u64::from(crate::hub::CONTINUE_S));
         while Instant::now() < until {
             sleep(LOOK).await;
-            if self.d.hub.read(|s| s.arrival.is_none()) {
+            if self.d.hub.read(|s| s.card().is_none()) {
                 break;
             }
         }
