@@ -1225,6 +1225,8 @@ impl CarTools {
     async fn youtube_play(&self, args: &Value) -> ServiceResult<Value> {
         let target = self.video_target(args)?;
         let started = self.deps.video.play(target).await?;
+        // The driver asked to see it, whatever is in front now.
+        self.deps.launcher.launch(AppId::YouTube).await?;
         let url = Some(started.url).filter(|u| is_youtube_page(u));
         Ok(ok_with(json!({"title": started.title, "url": url})))
     }

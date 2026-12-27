@@ -17,12 +17,13 @@
 //!   still connecting is recorded and sent afterwards.
 //! * Conversation: the backend works on a `Session` until it returns a [`SessionEnd`]. An
 //!   active call or the car ending the speech session closes it at once, whatever the state
-//!   (spec 07 section 7.3, spec 08 sections 3.6 and 6.7). `assistant.max_session_s` bounds it.
+//!   (spec 07 section 7.3, spec 08 sections 3.6 and 6.7). After
+//!   `assistant.max_session_s` no new turn begins; the one that runs is finished.
 //! * Closing, however the conversation ended: the speech stream is closed (restoring media), then
 //!   the backend's sockets, and `MediaInterrupted(false)` is published. Media actions the model
 //!   asked for are started after that, so the music is not cut by the speech stream; they are
-//!   dropped instead when the session did not complete (cancel, barge-in, a call, an error, the
-//!   time limit).
+//!   dropped instead when the session did not complete (cancel, barge-in, a call, an error, a turn
+//!   that never ends).
 //!
 //! A backend connects without car audio, has `run(&mut self, &mut Session)` and a bounded
 //! `close(self)`. `Session` owns the open car stream and the recorded microphone audio.
@@ -72,6 +73,10 @@ const PLAYOUT_WAIT: Duration = Duration::from_secs(10);
 /// Longest wait for a tone to come out from behind other audio.
 const TONE_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the turn that runs at the time limit may still take. Only one that never ends takes
+/// longer: a tool has a minute at most, and so do most replies.
+const LAST_TURN: Duration = Duration::from_secs(300);
+
 /// How long the pipeline serves alone after the service refused the live session.
 const LIVE_RETRY: Duration = Duration::from_secs(600);
 
@@ -91,7 +96,7 @@ pub enum SessionEnd {
     Preempted,
     /// The daemon is shutting down.
     Shutdown,
-    /// `assistant.max_session_s` was reached.
+    /// The turn that ran when `assistant.max_session_s` was reached did not end.
     TimedOut,
 }
 
@@ -105,9 +110,16 @@ struct Session<'a> {
     shutdown: &'a mut Shutdown,
     watch: Watch,
     mic: MicQueue,
+    /// `assistant.max_session_s` is over then: no new turn begins.
+    last_turn_at: Instant,
 }
 
 impl Session<'_> {
+    /// The turn that is over was the last one of this session.
+    fn is_over(&self) -> bool {
+        Instant::now() >= self.last_turn_at
+    }
+
     /// Plays the listening earcon. Returns when the microphone may be used: audio before that is
     /// ignored, so the tone never counts as speech.
     async fn start_listening(&mut self, earcons: bool) -> Instant {
@@ -274,6 +286,7 @@ pub struct Runtime {
     deps: AssistantDeps,
     openai: OpenAi,
     refusal: Arc<Mutex<Refusal>>,
+    last_turn: Duration,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -293,7 +306,15 @@ impl Runtime {
             deps,
             openai,
             refusal: Arc::new(Mutex::new(Refusal::default())),
+            last_turn: LAST_TURN,
         }
+    }
+
+    /// Another limit for the turn that runs when the session's time is over (tests).
+    #[doc(hidden)]
+    pub fn with_last_turn(mut self, limit: Duration) -> Self {
+        self.last_turn = limit;
+        self
     }
 
     /// Loads the key, checks the endpoint URLs against the production host policy and builds
@@ -476,6 +497,7 @@ impl Runtime {
                 recorded: Recording::new(0),
                 open_at: None,
             },
+            last_turn_at: Instant::now(),
         };
         let open_at = session.start_listening(a.earcons).await;
         let wait = Duration::from_millis(a.no_speech_timeout_ms);
@@ -571,7 +593,8 @@ impl Runtime {
         shutdown: &mut Shutdown,
     ) -> Result<SessionEnd, AssistantError> {
         let max = Duration::from_secs(u64::from(self.cfg.assistant.max_session_s));
-        let deadline = TokioInstant::now() + max;
+        let last_turn_at = Instant::now() + max;
+        let deadline = TokioInstant::now() + max + self.last_turn;
         let mut watch = Watch::new(self.deps.telephony.watch_calls());
         let a = &self.cfg.assistant;
         // The live session starts at once, but a slow or failed start must not end the opening.
@@ -611,6 +634,7 @@ impl Runtime {
                 recorded: Recording::new(a.max_listen_ms + a.no_speech_timeout_ms),
                 open_at: None,
             },
+            last_turn_at,
         };
 
         let mut live = None;

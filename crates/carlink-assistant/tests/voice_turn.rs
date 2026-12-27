@@ -2138,7 +2138,10 @@ async fn prewarm_before_the_first_press_reaches_the_service() {
 
 /// Runs one session to its end and returns how long it took.
 async fn run_once(h: &Harness, limit: Duration) -> Duration {
-    let rt = runtime(h, loopback_policy());
+    run_with(&runtime(h, loopback_policy()), limit).await
+}
+
+async fn run_with(rt: &Runtime, limit: Duration) -> Duration {
     let (_trig_tx, mut trig_rx) = mpsc::channel::<VoiceTrigger>(8);
     let (_shutdown_handle, mut shutdown) = ShutdownHandle::new();
     let started = std::time::Instant::now();
@@ -2159,7 +2162,36 @@ fn interrupts(events: &[CoreEvent]) -> Vec<bool> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_time_limit_stops_the_reply_and_closes_the_car_stream() {
+async fn the_time_limit_lets_the_reply_end_and_begins_no_new_turn() {
+    install_crypto();
+    let play = ("spotify_play", r#"{"query":"road trip jazz"}"#);
+    for calls in [vec![play], vec![("spotify_pause", "{}")]] {
+        let plays = u32::from(calls == [play]);
+        let mock = Mock {
+            calls,
+            tts_stream_ms: 4_000,
+            ..Mock::default()
+        };
+        let h = harness_with(AudioFormat::SPEECH_16K, mock, |cfg| {
+            cfg.assistant.max_session_s = 3;
+            cfg.assistant.vad.end_silence_ms = 200;
+        })
+        .await;
+        let mut events = h.events.subscribe();
+        // Another turn would be waited for 20 s.
+        let took = run_once(&h, Duration::from_secs(15)).await;
+        assert!(took > Duration::from_millis(4_500), "cut off: {took:?}");
+        let all = drain(&mut events);
+        assert!(!all.iter().any(|e| is_error_with(e, "time limit")));
+        assert_eq!(interrupts(&all), vec![true, false]);
+        assert_eq!(h.closes.load(Ordering::SeqCst), 1, "the car stream closed");
+        // What it promised in the reply is done.
+        assert_eq!(h.music.plays.load(Ordering::SeqCst), plays);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_never_ends_is_stopped_and_the_car_stream_closed() {
     install_crypto();
     let mock = Mock {
         calls: vec![("spotify_play", r#"{"query":"road trip jazz"}"#)],
@@ -2167,12 +2199,13 @@ async fn the_time_limit_stops_the_reply_and_closes_the_car_stream() {
         ..Mock::default()
     };
     let mut h = harness_with(AudioFormat::SPEECH_16K, mock, |cfg| {
-        cfg.assistant.max_session_s = 3;
+        cfg.assistant.max_session_s = 2;
         cfg.assistant.vad.end_silence_ms = 200;
     })
     .await;
     let mut events = h.events.subscribe();
-    let took = run_once(&h, Duration::from_secs(20)).await;
+    let rt = runtime(&h, loopback_policy()).with_last_turn(Duration::from_secs(1));
+    let took = run_with(&rt, Duration::from_secs(20)).await;
     assert!(took < Duration::from_millis(4_500), "took {took:?}");
     assert_eq!(h.closes.load(Ordering::SeqCst), 1, "the car stream closed");
 
