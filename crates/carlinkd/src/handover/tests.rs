@@ -249,7 +249,9 @@ impl World {
                         self.here.song = self.here.song.map(|song| song + 1);
                         self.here.at_ms = 0;
                     } else {
-                        (self.here.plays, self.here.dry) = (false, true);
+                        // A silence that was chosen is none for want of songs.
+                        let chosen = std::mem::take(&mut self.look.ends_here);
+                        (self.here.plays, self.here.dry) = (false, !chosen);
                     }
                 }
             }
@@ -817,6 +819,28 @@ fn a_pause_in_the_car_is_not_answered_by_the_phone() {
     world.run(60);
     assert_eq!(world.count(&Act::Press(PhoneKey::Play)), 1);
     assert!(!world.phone.plays && !world.phone_plays);
+}
+
+#[test]
+fn a_sleep_timer_at_the_end_of_the_last_song_leaves_the_phone_silent() {
+    // Set before the phone is started, while it waits, and turned off again in time.
+    for (set_after, off_after) in [(0, None), (20, None), (0, Some(10)), (20, Some(5))] {
+        let mut world = World::moved();
+        world.here.at_ms = LENGTH - 50_000;
+        world.lose_internet(0);
+        world.run(set_after);
+        assert_eq!(world.handover.hides_phone(), set_after > 0);
+        world.look.ends_here = true;
+        if let Some(seconds) = off_after {
+            world.run(seconds);
+            world.look.ends_here = false;
+        }
+        world.run(120);
+        assert!(!world.here.plays && !world.look.ends_here);
+        let wanted = off_after.is_some();
+        assert_eq!(world.phone_plays, wanted, "{set_after}: {:?}", world.done);
+        assert_eq!((world.phone.plays, world.double), (wanted, 0));
+    }
 }
 
 #[test]
