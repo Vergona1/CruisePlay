@@ -195,8 +195,10 @@ after the microphone opens is the turn's item; the id of the turn before is igno
   having an effect, because it drives the player's page. Outputs go back in call order.
 - Text the model writes before a tool call ("Let me check.") is spoken while the tool runs.
 - Opening watches for shutdown, a call, Cancel and a second press; whatever had opened is closed.
-- `max_session_s` counts from the press and ends in the normal closing sequence: speech stopped,
-  playout flushed, car stream closed, then the sockets (each at most 1 s).
+- `max_session_s` counts from the press. After it no new turn begins, but the one that runs is
+  finished: its tools, its reply and the media it asked for. Only a turn that goes on for five more
+  minutes is cut off, in the normal closing sequence: speech stopped, playout flushed, car stream
+  closed, then the sockets (each at most 1 s).
 - Sizes the service controls are bounded: 1 MiB per WebSocket message and per server-sent event,
   2 MiB per Responses answer.
 - Outside a voice session (`serve_http`, `serve_stdio`) the tools must come from
@@ -205,8 +207,8 @@ after the microphone opens is the turn's item; the id of the turn before is igno
   confirmed, because nobody can confirm by voice. `navigate` ignores `replace`: the banner on the screen asks.
 - One turn can ask for at most 8 deferred media actions.
 - Deferred media (`spotify_play`, `youtube_play`, ...) starts only after a session that ran to its
-  end, and only if no call is in progress then. Cancel, barge-in, a call, an error and the session
-  time limit drop it, and so does a press while it starts; that press is served next. Each deferred
+  end, and only if no call is in progress then. Cancel, barge-in, a call, an error and a
+  turn that never ends drop it, and so does a press while it starts; that press is served next. Each deferred
   action has its tool timeout. A video is not started when the car has begun to move and
   `allow_video_in_motion` is off.
 - A phone call is dialled only when a reply was played after the read-back and the user's very next

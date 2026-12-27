@@ -114,6 +114,8 @@ pub(crate) struct HfpLink {
     /// The phone whose call is out of reach, when its address is known. Another phone may
     /// be up meanwhile, but never this one.
     pub lost: Option<String>,
+    /// It is down because the telephony service is, not because of the phone.
+    pub service_gone: bool,
 }
 
 /// The Linux call backend: picks a telephony service, keeps the session up
@@ -155,7 +157,10 @@ impl DbusBackend {
     /// The telephony service is gone or stopped: no session, no hands-free link.
     fn go_down(&self) {
         self.set_session(None);
-        self.link.send_replace(HfpLink::default());
+        self.link.send_replace(HfpLink {
+            service_gone: true,
+            ..HfpLink::default()
+        });
     }
 
     /// The service does not answer. A call is kept for a while; then it goes, and the
@@ -178,6 +183,7 @@ impl DbusBackend {
         self.link.send_replace(HfpLink {
             in_call: line.in_call(now),
             lost: line.lost_phone(now).map(str::to_owned),
+            service_gone: true,
             ..HfpLink::default()
         });
         busy.send_replace(false);
@@ -297,6 +303,7 @@ impl DbusBackend {
                     address: phone.and_then(|p| p.address.clone()),
                     in_call: line.in_call(now),
                     lost: line.lost_phone(now).map(str::to_owned),
+                    service_gone: false,
                 });
                 if !tell(&events, news).await {
                     self.go_down();

@@ -110,8 +110,10 @@ row (perhaps the truck's own Bluetooth has it) is asked after 30, 60, 120 and th
 every 300 s, and one note on the screen says so. The schedule starts over when the car starts (the
 CarPlay session comes up after at least a minute without one). A phone that its
 owner disconnected is left alone until then, unless it comes back by itself. A
-newer BlueZ gives the reason; with 5.82 the phone is called back once, and left
-alone when that link is ended within a minute. The phone book has its own link
+newer BlueZ gives the reason. With 5.82 nobody knows it: when the link ends again within a
+minute after it was called back, the phone is called after 30, 60, 120 and then every 300 s,
+and one note on the screen says so. A link that ended with the telephony service does not
+count. The phone book has its own link
 through obexd.
 
 Most phones bring their music profile (A2DP) with hands-free; one that does not

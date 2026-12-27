@@ -1467,6 +1467,10 @@ impl<'c, 's> Talk<'c, 's> {
         if self.s.tools.has_deferred() || self.turns > u32::from(self.a.max_followups) {
             return Ok(Some(SessionEnd::Completed));
         }
+        if self.s.is_over() {
+            tracing::info!("the session's time is over; no further turn");
+            return Ok(Some(SessionEnd::Completed));
+        }
         self.listen_again(now);
         let instructions = backend_instructions(self.rt);
         self.link.update_backend(&instructions)?;

@@ -430,7 +430,7 @@ allowed_hosts = ["api.openai.com"]
 sample_rate = 24000
 half_duplex = true
 idle_close_s = 20
-max_session_s = 120
+max_session_s = 600
 max_followups = 5
 no_speech_timeout_ms = 8000
 max_listen_ms = 30000
@@ -573,6 +573,22 @@ timeouts_ms = [
     [
     "report_road",
     30000,
+],
+    [
+    "youtube_search",
+    60000,
+],
+    [
+    "youtube_play",
+    60000,
+],
+    [
+    "youtube_resume",
+    60000,
+],
+    [
+    "youtube_fullscreen",
+    60000,
 ],
 ]
 confirm_calls = true
