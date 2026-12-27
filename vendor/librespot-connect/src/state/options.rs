@@ -99,6 +99,22 @@ impl ConnectState {
         Ok(())
     }
 
+    /// The rest of the list came late: it is mixed with what was not heard yet.
+    pub fn shuffle_rest(&mut self) -> Result<(), Error> {
+        let ctx = self.get_context(ContextType::Default)?;
+        let place = self.place_in_list(ctx);
+        if place.is_none() || self.has_next_round() {
+            return self.fill_up_next_tracks();
+        }
+
+        let next = place.map_or(0, |i| i + 1);
+        self.clear_next_tracks();
+        let ctx = self.get_context_mut(ContextType::Default)?;
+        ctx.tracks.shuffle_from(next, rand::rng());
+        self.update_context_index(ContextType::Default, next)?;
+        self.fill_up_next_tracks()
+    }
+
     pub fn shuffling_context(&self) -> bool {
         self.player().options.shuffling_context
     }

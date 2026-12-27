@@ -269,6 +269,14 @@ impl ConnectState {
             }
         }
 
+        if ty == ContextType::Autoplay {
+            // they never become a part of the list. A page that would have to be asked for
+            // isn't needed: more similar tracks are asked for when these are nearly over
+            next_contexts.retain(|page| !page.tracks.is_empty());
+            self.add_similar(next_contexts)?;
+            return Ok(None);
+        }
+
         if next_contexts.is_empty() {
             return Ok(None);
         }
@@ -294,8 +302,17 @@ impl ConnectState {
         Ok(Some(next_contexts))
     }
 
+    /// Whether the current track is in what is there of the list
+    pub fn is_track_in_list(&self) -> bool {
+        let ctx = self.get_context(ContextType::Default);
+        ctx.is_ok_and(|ctx| {
+            let mut tracks = ctx.tracks.iter();
+            tracks.any(|t| self.current_track(|now| now.uri == t.uri))
+        })
+    }
+
     /// Where the last track of the list that was the current one is in `ctx`
-    fn place_in_list(&self, ctx: &StateContext) -> Option<usize> {
+    pub(super) fn place_in_list(&self, ctx: &StateContext) -> Option<usize> {
         let last = self.last_of_list()?;
         last.get_context_index()
             .filter(|i| ctx.tracks.get(*i).is_some_and(|t| t.uri == last.uri))
@@ -514,6 +531,21 @@ impl ConnectState {
         }
 
         Ok(at)
+    }
+
+    /// Adds more similar tracks to those that are there
+    pub fn add_similar(&mut self, pages: Vec<ContextPage>) -> Result<(), Error> {
+        for page in pages {
+            let provider = Some(Provider::Autoplay);
+            let more =
+                self.state_context_from_page(page, HashMap::new(), None, None, None, provider);
+            let ctx = self.get_context_mut(ContextType::Autoplay)?;
+            for t in more.tracks {
+                ctx.tracks.push(t)
+            }
+        }
+
+        Ok(())
     }
 
     pub fn fill_context_from_page(&mut self, page: ContextPage) -> Result<(), Error> {

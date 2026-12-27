@@ -166,6 +166,9 @@ struct SpircTask {
     /// is set when transferring, and used after resolving the contexts to finish the transfer
     pub transfer_state: Option<TransferState>,
 
+    /// when the music of another device was asked for, and whether it was paused since
+    transfer_asked: Option<(Instant, bool)>,
+
     /// shuffle, repeat context and repeat track as the player was last told them
     told_options: Option<(bool, bool, bool)>,
 
@@ -231,6 +234,8 @@ const UPDATE_STATE_DELAY: Duration = Duration::from_millis(200);
 // the main loop has to wait for the answer to a state update. Without a network there is none,
 // and the next track has to start nevertheless
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
+// music that comes later than this was sent by somebody else
+const TRANSFER_TIME: Duration = Duration::from_secs(20);
 // tracks in [SpircView::next]
 const VIEW_NEXT_TRACKS: usize = 50;
 
@@ -350,6 +355,7 @@ impl Spirc {
             session,
 
             transfer_state: None,
+            transfer_asked: None,
             told_options: None,
             autoplay: None,
             stop_after_track: false,
@@ -752,6 +758,16 @@ impl SpircTask {
         let next_context = match next_context {
             Err(why) => {
                 error!("{why}");
+                // similar tracks have to be asked for while the last one of the list plays
+                let is_over = !self.connect_state.has_next_tracks(None)
+                    && self.transfer_state.is_none()
+                    && self.wants_autoplay()
+                    && !self.connect_state.repeat_context();
+                if !is_over && self.context_resolver.try_page_again(&why) {
+                    // what was moved here goes on in the part of the list that is there
+                    let known = self.connect_state.is_track_in_list();
+                    return known && self.finish_transfer();
+                }
                 self.context_resolver.mark_next_unavailable();
                 self.connect_state.more_pages = self.context_resolver.more_of_list();
                 // without the last page we still have to set up the state with the others
@@ -792,12 +808,32 @@ impl SpircTask {
         {
             self.add_autoplay_resolving_when_required();
             true
+        } else if self.connect_state.more_pages
+            && self.transfer_state.is_none()
+            && !self
+                .connect_state
+                .has_next_tracks(Some(CONTEXT_FETCH_THRESHOLD))
+        {
+            // the list was nearly over, and this page is not the last one
+            self.connect_state.fill_up_or_go_on();
+            true
         } else {
             false
         };
 
         self.context_resolver.remove_used_and_invalid();
         update_state
+    }
+
+    /// Sets up what follows a track that was moved here, without waiting for the whole list.
+    fn finish_transfer(&mut self) -> bool {
+        let Some(transfer) = self.transfer_state.take() else {
+            return false;
+        };
+        if let Err(why) = self.connect_state.finish_transfer(transfer) {
+            error!("what follows the transferred track is not known: {why}");
+        }
+        true
     }
 
     // todo: is the time_delta still necessary?
@@ -822,11 +858,13 @@ impl SpircTask {
                 }
             }
             SpircCommand::Transfer(request) if !self.connect_state.is_active() => {
+                self.transfer_asked = Some((Instant::now(), false));
                 let device_id = self.session.device_id();
-                self.session
-                    .spclient()
-                    .transfer(device_id, device_id, request.as_ref())
-                    .await?;
+                let spclient = self.session.spclient();
+                let asked = spclient.transfer(device_id, device_id, request.as_ref());
+                tokio::time::timeout(LOAD_TIMEOUT, asked)
+                    .await
+                    .map_err(|_| Error::deadline_exceeded("no answer to the transfer"))??;
                 return Ok(());
             }
             SpircCommand::Activate if !self.connect_state.is_active() => {
@@ -861,6 +899,15 @@ impl SpircTask {
             }
             // the playback is here already
             SpircCommand::Transfer(..) => self.handle_play()?,
+            SpircCommand::Pause | SpircCommand::Play
+                if !self.connect_state.is_active() && self.transfer_asked.is_some() =>
+            {
+                // the music is still on its way
+                if let Some((_, paused)) = self.transfer_asked.as_mut() {
+                    *paused = matches!(cmd, SpircCommand::Pause);
+                }
+                return Ok(());
+            }
             // a load makes this the active device, once it has what it is to play
             _ if !self.connect_state.is_active() && !matches!(cmd, SpircCommand::Load(_)) => {
                 warn!("SpircCommand::{cmd:?} will be ignored while Not Active")
@@ -1505,7 +1552,9 @@ impl SpircTask {
             _ => 0,
         };
 
-        let is_playing = !transfer.playback.is_paused();
+        let paused_since = matches!(self.transfer_asked.take(), Some((at, true))
+            if at.elapsed() < TRANSFER_TIME);
+        let is_playing = !transfer.playback.is_paused() && !paused_since;
 
         if self.connect_state.current_track(|t| t.is_autoplay()) || autoplay {
             if let Some(ctx_uri) = ctx_uri {
@@ -1755,6 +1804,7 @@ impl SpircTask {
         if !self.connect_state.is_active() {
             self.handle_activate();
         }
+        self.transfer_asked = None;
 
         if self.connect_state.current_track(MessageField::is_some) {
             self.load_track(cmd_options.start_playing, cmd_options.seek_to)?;
@@ -1864,6 +1914,7 @@ impl SpircTask {
     }
 
     async fn find_in_pages(&mut self, wanted: &WantedTrack, deadline: Instant) -> Option<usize> {
+        self.context_resolver.hurry();
         for _ in 0..FIND_TRACK_MAX_PAGES {
             let ctx = self.connect_state.get_context(ContextType::Default).ok()?;
             let index = wanted.position_in(&ctx.tracks);
@@ -1873,7 +1924,12 @@ impl SpircTask {
 
             let next = self.context_resolver.get_next_context(Vec::new);
             let context = timeout_at(deadline, next).await.ok()?;
+            let failed = context.is_err();
             self.handle_next_context(context);
+            if failed && self.context_resolver.is_page_missed() {
+                // it is asked for again later, and the driver doesn't wait for that
+                return None;
+            }
         }
         None
     }
@@ -2052,6 +2108,11 @@ impl SpircTask {
     }
 
     fn add_autoplay_resolving_when_required(&mut self) {
+        let few = Some(CONTEXT_FETCH_THRESHOLD);
+        if self.connect_state.more_pages && !self.connect_state.has_next_tracks(few) {
+            self.context_resolver.hurry();
+        }
+
         let require_load_new = !self
             .connect_state
             .has_next_tracks(Some(CONTEXT_FETCH_THRESHOLD))
@@ -2103,6 +2164,16 @@ impl SpircTask {
     }
 
     fn handle_next(&mut self, play: bool) -> Result<(), Error> {
+        if !self.connect_state.has_next_tracks(None) && self.context_resolver.is_page_missed() {
+            self.finish_transfer();
+        }
+        let state = &mut self.connect_state;
+        if !state.has_next_tracks(None) && state.more_pages && state.repeat_context() {
+            // a page that is still missing comes in the next round
+            state.more_pages = false;
+            state.fill_up_or_go_on();
+        }
+
         if self.connect_state.next_track()?.is_some() {
             self.add_autoplay_resolving_when_required();
             self.load_track(play, 0)

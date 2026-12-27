@@ -17,6 +17,7 @@ use crate::{
     state::ConnectConfig,
 };
 use futures_util::stream::pending;
+use rand::{Rng, SeedableRng, rngs::SmallRng};
 use std::ops::Range;
 
 struct Deaf;
@@ -131,6 +132,7 @@ fn task() -> (SpircTask, Spirc, PlayerEventChannel) {
         shutdown: false,
         session,
         transfer_state: None,
+        transfer_asked: None,
         told_options: None,
         autoplay: None,
         stop_after_track: false,
@@ -905,4 +907,375 @@ async fn the_devices_of_the_account_are_known() {
     let devices: Vec<_> = view.devices.iter().map(|d| (&*d.name, d.active)).collect();
     assert_eq!(devices, [("Car", true), ("Kitchen", false)]);
     assert_eq!(view.devices[1].kind, "SPEAKER");
+}
+
+/// Songs of a list are lower than 300, those of the queue higher.
+fn queue_of(next: &[usize]) -> &[usize] {
+    let queued = next.iter().take_while(|n| (300..400).contains(*n)).count();
+    assert!(
+        next[queued..].iter().all(|n| !(300..400).contains(n)),
+        "the queue is in one piece: {next:?}"
+    );
+    &next[..queued]
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_queue_stays_in_front_after_previous() {
+    async fn at_five() -> Bench {
+        let mut bench = Bench::new().await;
+        bench.plays(LIST, at(6)).await;
+        for n in [300, 301] {
+            bench.spirc.add_to_queue(uri(n)).unwrap();
+        }
+        bench.spirc.prev().unwrap();
+        bench.settle().await;
+        assert_eq!(bench.now(), 5);
+        assert_eq!(bench.next()[..4], [300, 301, 6, 7]);
+        bench
+    }
+
+    let bench = at_five().await;
+    bench.spirc.shuffle(true).unwrap();
+    bench.settle().await;
+    assert_eq!(queue_of(&bench.next()), [300, 301]);
+
+    let bench = at_five().await;
+    let eight = bench.view().next[4].clone();
+    assert_eq!(eight.uri, uri(8));
+    bench.spirc.skip_to(eight.uri, Some(eight.uid)).unwrap();
+    bench.settle().await;
+    assert_eq!((bench.now(), &bench.next()[..3]), (8, &[300, 301, 9][..]));
+
+    let bench = at_five().await;
+    bench.spirc.add_to_queue(uri(302)).unwrap();
+    bench.settle().await;
+    assert_eq!(bench.next()[..4], [300, 301, 302, 6]);
+    let first = bench.view().next[0].uid.clone();
+    bench.spirc.move_queued(first, None).unwrap();
+    bench.settle().await;
+    assert_eq!(bench.next()[..4], [301, 302, 300, 6]);
+}
+
+#[tokio::test]
+async fn a_queue_that_is_longer_than_the_next_songs_keeps_its_order() {
+    let (mut task, _spirc, _told) = task();
+    task.load_context_from_tracks(uris(0..20)).unwrap();
+    let state = &mut task.connect_state;
+    state.set_current_track(5).unwrap();
+    state.reset_playback_to_position(Some(5)).unwrap();
+    for n in 300..390 {
+        let track = state.queued_track(&uri(n)).unwrap();
+        state.add_to_queue(track, false);
+    }
+    state.prev_track().unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..93 {
+        state.next_track().unwrap();
+        heard.push(number(&state.current_track(|t| t.uri.clone())));
+    }
+    assert_eq!(heard, (300..390).chain(5..8).collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn similar_songs_that_are_off_can_be_turned_off_again() {
+    let mut bench = Bench::new().await;
+    let options = LoadRequestOptions {
+        similar: uris(400..410),
+        queue: uris(300..302),
+        ..at(19)
+    };
+    bench.plays(LIST, options).await;
+    bench.spirc.set_autoplay(Some(false)).unwrap();
+    bench.settle().await;
+    assert_eq!((bench.now(), bench.next()), (400, vec![300, 301]));
+    bench.ends().await;
+    bench.sounds().await;
+    assert_eq!((bench.now(), bench.next()), (300, vec![301]));
+    bench.spirc.set_autoplay(Some(false)).unwrap();
+    bench.settle().await;
+    bench.ends().await;
+    assert_eq!((bench.now(), bench.next()), (301, vec![]));
+    bench.sounds().await;
+    // and the list can still be repeated
+    bench.spirc.repeat(true).unwrap();
+    bench.settle().await;
+    assert_eq!(bench.next()[..2], [0, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn similar_songs_that_are_off_do_not_follow_a_list_that_was_repeated() {
+    let (mut task, _spirc, _told) = task();
+    task.load_context_from_tracks(uris(0..4)).unwrap();
+    let state = &mut task.connect_state;
+    let similar = list("spotify:station:made-up", vec![page(400..410)]);
+    state.set_current_track(0).unwrap();
+    state
+        .update_context(similar, ContextType::Autoplay)
+        .unwrap();
+    state.set_repeat_context(true);
+    state.reset_playback_to_position(Some(0)).unwrap();
+    state.drop_similar().unwrap();
+    let next = |state: &ConnectState| -> Vec<_> {
+        let next = state.next_shown(200);
+        next.iter().map(|t| number(&t.uri)).collect()
+    };
+    assert_eq!(next(state)[..5], [1, 2, 3, 0, 1], "still repeated");
+    state.handle_set_repeat_context(false).unwrap();
+    assert_eq!(next(state), [1, 2, 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn more_similar_songs_do_not_become_a_part_of_the_list() {
+    let mut bench = Bench::with(|task| {
+        let similar = page(400..410);
+        let later = page(410..415);
+        // the songs have no list of their own, and one like it is asked for with this
+        let answer = list("spotify:station:made-up", vec![similar, later]);
+        let answers = &mut task.context_resolver.answers;
+        answers.insert("spotify:web-api".into(), answer);
+        task.autoplay = Some(true);
+    })
+    .await;
+    let request = LoadRequest::from_tracks(uris(0..2), plain());
+    bench.spirc.load(request).unwrap();
+    bench.settle().await;
+    bench.sounds().await;
+    let similar: Vec<_> = (400..415).collect();
+    assert_eq!(bench.next(), [&[1][..], &similar].concat());
+    for _ in 0..15 {
+        bench.spirc.next().unwrap();
+        bench.settle().await;
+    }
+    // they are nearly over, and more of them came
+    assert_eq!((bench.now(), bench.next().len()), (413, 1 + 15));
+    assert_eq!(bench.view().next[5].from, TrackOrigin::Similar);
+}
+
+/// These pages do not come before `lost` is over.
+fn gap(task: &mut SpircTask, pages: &[&str], lost: Duration) {
+    let till = Instant::now() + lost;
+    let pages = pages.iter().map(|page| (page.to_string(), till));
+    task.context_resolver.gaps.extend(pages);
+}
+
+const SECOND: &str = "spotify:album:second";
+const THIRD: &str = "spotify:album:third";
+
+#[tokio::test(start_paused = true)]
+async fn a_page_that_does_not_come_is_asked_for_again() {
+    for pages in [&[SECOND][..], &[THIRD], &[SECOND, THIRD]] {
+        let lost = Duration::from_secs(200);
+        let mut bench = Bench::with(|task| gap(task, pages, lost)).await;
+        bench.plays(LONG, plain()).await;
+        let mut heard = vec![bench.now()];
+        for _ in 1..200 {
+            bench.spirc.next().unwrap();
+            bench.settle().await;
+            heard.push(bench.now());
+        }
+        assert_eq!(heard, (0..200).collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_that_comes_while_the_last_song_plays_is_not_too_late() {
+    let lost = Duration::from_secs(3600);
+    let mut bench = Bench::with(|task| gap(task, &[SECOND], lost)).await;
+    bench.plays(LONG, at(49)).await;
+    assert_eq!((bench.now(), bench.next()), (49, vec![]));
+    sleep(lost).await;
+    assert_eq!(bench.next()[..2], [50, 51]);
+    bench.ends().await;
+    assert_eq!(bench.now(), 50);
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_that_was_moved_here_goes_on_without_the_whole_list() {
+    async fn moved(song: usize, shuffle: bool, lost: Duration) -> Bench {
+        let mut bench = Bench::with(|task| {
+            gap(task, &[SECOND], lost);
+            let mut transfer = TransferState::new();
+            let options = transfer.options.mut_or_insert_default();
+            options.shuffling_context = Some(shuffle);
+            transfer.playback.mut_or_insert_default().current_track =
+                MessageField::some(page(song..song + 1).tracks.remove(0));
+            let session = transfer.current_session.mut_or_insert_default();
+            session.context.mut_or_insert_default().uri = Some(LONG.into());
+            task.handle_transfer(transfer).unwrap();
+        })
+        .await;
+        bench.sounds().await;
+        assert_eq!(bench.now(), song);
+        bench
+    }
+
+    let bench = moved(3, false, Duration::from_secs(1200)).await;
+    assert_eq!(bench.next()[..2], [4, 5]);
+    sleep(Duration::from_secs(1200)).await;
+    assert_eq!(bench.next(), (4..54).collect::<Vec<_>>());
+
+    let bench = moved(3, true, Duration::from_secs(1200)).await;
+    assert!(bench.next().iter().all(|n| *n < 50) && bench.next().len() == 49);
+    sleep(Duration::from_secs(1200)).await;
+    assert!(bench.next().iter().any(|n| *n >= 50));
+
+    // the song is in the part that is missing
+    let mut bench = moved(60, false, Duration::from_secs(300)).await;
+    assert!(bench.next().is_empty());
+    sleep(Duration::from_secs(300)).await;
+    assert_eq!(bench.next()[..2], [61, 62]);
+    bench.ends().await;
+    assert_eq!(bench.now(), 61);
+
+    let mut bench = moved(60, false, Duration::from_secs(1_000_000)).await;
+    bench.heard();
+    bench.ends().await;
+    assert_eq!(bench.now(), 0);
+    assert!(!bench.heard().2, "it plays on");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_with_a_missing_page_has_an_end() {
+    let forever = Duration::from_secs(1_000_000);
+    let no_more = |task: &mut SpircTask| gap(task, &[SECOND, THIRD], forever);
+    // it is repeated as far as it is there
+    let mut bench = Bench::with(no_more).await;
+    let repeat = LoadRequestOptions {
+        playing_track: Some(PlayingTrack::Uri(uri(49))),
+        ..with(Options {
+            repeat: true,
+            ..Options::default()
+        })
+    };
+    bench.plays(LONG, repeat).await;
+    bench.heard();
+    bench.ends().await;
+    assert_eq!((bench.now(), &bench.next()[..2]), (0, &[1, 2][..]));
+    assert!(!bench.heard().2, "it plays on");
+
+    // or similar songs follow
+    let mut bench = Bench::with(|task| {
+        no_more(task);
+        task.autoplay = Some(true);
+    })
+    .await;
+    bench.plays(LONG, at(49)).await;
+    let similar = bench.view().next;
+    assert!(similar.iter().all(|t| t.from == TrackOrigin::Similar));
+    assert!(!similar.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_page_of_a_shuffled_list_repeats_no_song() {
+    let lost = Duration::from_secs(1200);
+    let mut bench = Bench::with(|task| gap(task, &[SECOND], lost)).await;
+    bench.plays(LONG, shuffled()).await;
+    let mut heard = vec![bench.now()];
+    for _ in 1..200 {
+        bench.spirc.next().unwrap();
+        bench.settle().await;
+        heard.push(bench.now());
+    }
+    assert!(heard[..15].iter().all(|n| *n < 50), "the others came later");
+    assert!(heard[25..60].iter().any(|n| *n >= 100), "and were mixed in");
+    let mut all = heard.clone();
+    all.sort_unstable();
+    assert_eq!(all, (0..200).collect::<Vec<_>>(), "each song once");
+    // the order of the list is still known
+    let place = heard[199];
+    bench.spirc.shuffle(false).unwrap();
+    bench.settle().await;
+    let after: Vec<_> = (place + 1..200).take(50).collect();
+    assert_eq!(bench.next(), after);
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_that_was_paused_on_its_way_here_arrives_paused() {
+    for (between, plays) in [
+        (None, true),
+        (Some(SpircCommand::Pause), false),
+        (Some(SpircCommand::Play), true),
+    ] {
+        let (mut task, _spirc, _told) = task();
+        // nobody answers here
+        let asked = task.handle_command(SpircCommand::Transfer(None)).await;
+        assert!(asked.is_err());
+        if let Some(command) = between {
+            task.handle_command(command).await.unwrap();
+        }
+        let mut transfer = TransferState::new();
+        transfer.playback.mut_or_insert_default().current_track =
+            MessageField::some(page(3..4).tracks.remove(0));
+        let session = transfer.current_session.mut_or_insert_default();
+        let context = session.context.mut_or_insert_default();
+        context.uri = Some("-".into());
+        context.pages = vec![page(0..20)];
+        task.handle_transfer(transfer).unwrap();
+        let started = matches!(task.play_status, SpircPlayStatus::LoadingPlay { .. });
+        assert_eq!(started, plays);
+    }
+}
+
+/// Whatever is tapped, the queue stays in front in its order, and the music goes on.
+#[tokio::test(start_paused = true)]
+async fn no_order_of_taps_loses_the_queue() {
+    for seed in 0..8 {
+        let mut rng = SmallRng::seed_from_u64(seed);
+        let lost = Duration::from_secs(rng.random_range(0..2000));
+        let mut bench = Bench::with(|task| gap(task, &[SECOND], lost)).await;
+        let list = [LIST, LONG][seed as usize % 2];
+        let similar = if seed % 3 == 0 {
+            uris(400..460)
+        } else {
+            Vec::new()
+        };
+        let options = LoadRequestOptions {
+            similar,
+            ..at(rng.random_range(0..20))
+        };
+        bench.plays(list, options).await;
+        let mut queue: Vec<usize> = Vec::new();
+        let mut newest = 300;
+        for step in 0..40 {
+            let view = bench.view();
+            let next = bench.next();
+            match rng.random_range(0..12) {
+                0..3 if !next.is_empty() => {
+                    bench.spirc.next().unwrap();
+                    if !queue.is_empty() {
+                        queue.remove(0);
+                    }
+                }
+                3..6 => bench.spirc.prev().unwrap(),
+                6 | 7 if newest < 399 => {
+                    bench.spirc.add_to_queue(uri(newest)).unwrap();
+                    queue.push(newest);
+                    newest += 1;
+                }
+                8 => bench.spirc.shuffle(rng.random()).unwrap(),
+                9 => bench.spirc.repeat(rng.random()).unwrap(),
+                10 if !next.is_empty() => {
+                    let at = rng.random_range(0..next.len().min(20));
+                    let track = view.next[at].clone();
+                    if at < queue.len() {
+                        queue.remove(at);
+                    }
+                    bench.spirc.skip_to(track.uri, Some(track.uid)).unwrap();
+                }
+                11 if rng.random() => bench.spirc.set_autoplay(Some(false)).unwrap(),
+                _ if !queue.is_empty() => {
+                    let from = rng.random_range(0..queue.len());
+                    let uid = view.next[from].uid.clone();
+                    bench.spirc.move_queued(uid, None).unwrap();
+                    let moved = queue.remove(from);
+                    queue.push(moved);
+                }
+                _ => {}
+            }
+            bench.settle().await;
+            let context = format!("seed {seed}, step {step}");
+            assert!(bench.view().current.is_some(), "{context}");
+            assert_eq!(queue_of(&bench.next()), queue, "{context}");
+        }
+    }
 }

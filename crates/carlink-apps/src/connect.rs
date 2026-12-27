@@ -1782,6 +1782,7 @@ impl LocalPlayer for ConnectDevice {
 
     fn set_sound(&self, sound: SoundSettings) {
         let sound = in_steps(sound);
+        let before = self.sound().similar_songs;
         let news = self.state.send_if_modified(|state| {
             let news = state.sound != Some(sound);
             state.sound = Some(sound);
@@ -1793,7 +1794,10 @@ impl LocalPlayer for ConnectDevice {
         if let Some(player) = lock(&self.player).as_ref() {
             player.set_sound(bitrate(sound), sound.same_loudness);
         }
-        if let Some(spirc) = lock(&self.spirc).as_ref() {
+        // It changes what comes next, so only when it was changed.
+        if sound.similar_songs != before
+            && let Some(spirc) = lock(&self.spirc).as_ref()
+        {
             let _ = spirc.set_autoplay(sound.similar_songs);
         }
     }

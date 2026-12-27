@@ -567,7 +567,7 @@ async fn music_in_order(
         let Some((command, front)) = next else {
             return;
         };
-        let starts = starts_music(&command);
+        let current = command.clone();
         let work = run(&to, command, &front, &reply);
         tokio::pin!(work);
         loop {
@@ -575,7 +575,7 @@ async fn music_in_order(
                 biased;
                 () = &mut work => break,
                 Some(newer) = commands.recv(), if waiting.len() < QUEUE => {
-                    let ends = starts && ends_start(&newer.0);
+                    let ends = gives_way(&current, &newer.0);
                     waiting.push_back(newer);
                     if ends {
                         break;
@@ -586,21 +586,25 @@ async fn music_in_order(
     }
 }
 
-fn starts_music(command: &ShellCommand) -> bool {
+/// Whether nobody waits any more for the start that runs once `newer` was wanted.
+fn gives_way(runs: &ShellCommand, newer: &ShellCommand) -> bool {
     type M = MusicCommand;
-    let ShellCommand::Music(command) = command else {
+    let (ShellCommand::Music(runs), ShellCommand::Music(newer)) = (runs, newer) else {
         return false;
     };
-    matches!(command, M::Play { .. } | M::TakeOver)
-}
-
-/// Whether nobody waits for the start of other music any more.
-fn ends_start(command: &ShellCommand) -> bool {
-    type M = MusicCommand;
-    let ShellCommand::Music(newer) = command else {
-        return false;
-    };
-    matches!(newer, M::Pause | M::Next | M::Previous) || starts_music(command)
+    let other_music = matches!(newer, M::Play { .. } | M::TakeOver | M::Radio { .. });
+    match runs {
+        M::Play { .. } | M::TakeOver | M::Radio { .. } => {
+            other_music || matches!(newer, M::Pause | M::Next | M::Previous)
+        }
+        // The request is out, and the other device may still take the music.
+        M::PlayOn { .. } => {
+            other_music || matches!(newer, M::Pause | M::Next | M::Previous | M::PlayOn { .. })
+        }
+        // It only takes long when nothing is here yet: a skip has to wait for that.
+        M::Resume => other_music || matches!(newer, M::Pause),
+        _ => false,
+    }
 }
 
 /// The newest navigation that waits or runs.
@@ -1559,17 +1563,21 @@ pub(crate) mod tests {
             let MusicTarget::Uri { uri } = target else {
                 return Err(ServiceError::invalid("unused"));
             };
-            self.note(&uri);
-            tokio::time::sleep(Duration::from_secs(8)).await;
-            self.note("too slow");
-            Err(ServiceError::timeout("Spotify did not start that"))
+            self.starts_slowly(&uri).await?;
+            Err(ServiceError::invalid("unused"))
         }
         async fn pause(&self) -> ServiceResult<()> {
             self.note("pause");
             Ok(())
         }
         async fn resume(&self) -> ServiceResult<()> {
-            Ok(())
+            self.starts_slowly("resume").await
+        }
+        async fn radio(&self, uri: &str) -> ServiceResult<()> {
+            self.starts_slowly(uri).await
+        }
+        async fn play_on(&self, device: &str) -> ServiceResult<()> {
+            self.starts_slowly(device).await
         }
         async fn next(&self) -> ServiceResult<()> {
             self.note("next");
@@ -1610,6 +1618,13 @@ pub(crate) mod tests {
         fn note(&self, what: &str) {
             self.0.lock().unwrap().push(what.into());
         }
+
+        async fn starts_slowly(&self, what: &str) -> ServiceResult<()> {
+            self.note(what);
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            self.note("too slow");
+            Err(ServiceError::timeout("Spotify did not start that"))
+        }
     }
 
     #[tokio::test]
@@ -1632,6 +1647,18 @@ pub(crate) mod tests {
             MusicCommand::SetShuffle { on: true },
             play("two"),
             MusicCommand::Next,
+            MusicCommand::Radio {
+                uri: "radio".into(),
+            },
+            MusicCommand::Next,
+            MusicCommand::PlayOn {
+                device: "kitchen".into(),
+            },
+            MusicCommand::PlayOn {
+                device: "phone".into(),
+            },
+            MusicCommand::Next,
+            MusicCommand::Resume,
             MusicCommand::Pause,
         ] {
             lanes.dispatch(ShellCommand::Music(command)).await;
@@ -1640,10 +1667,21 @@ pub(crate) mod tests {
         // Each has reached the player, and the order is kept.
         assert_eq!(
             *log.lock().unwrap(),
-            ["one", "shuffle", "two", "next", "pause"]
+            [
+                "one", "shuffle", "two", "next", "radio", "next", "kitchen", "phone", "next",
+                "resume", "pause"
+            ]
         );
         // What nobody waits for any more is no failure.
         assert!(replies.try_recv().is_err());
+        // There is nothing to skip before the music is here.
+        log.lock().unwrap().clear();
+        for command in [MusicCommand::Resume, MusicCommand::Next] {
+            lanes.dispatch(ShellCommand::Music(command)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        assert_eq!(*log.lock().unwrap(), ["resume", "too slow", "next"]);
+        assert!(replies.try_recv().is_ok());
         lanes.dispatch(ShellCommand::Music(play("three"))).await;
         tokio::time::sleep(Duration::from_secs(9)).await;
         let failed = replies.try_recv();
