@@ -26,7 +26,8 @@ phone-facing destination API with its web page.
 | `signin.rs` | The browser window of a sign-in page: own Chromium process and profile, kept on the sign-in sites |
 | `starlink/dish.rs`, `history.rs`, `sky.rs` | Reads the Starlink dish over gRPC: state, last 15 minutes, map of the sky. Read only |
 | `starlink/account.rs` | The Starlink account website in its own Chromium: fence, Back, fields, offline page, closed when unused |
-| `spotify_local.rs` | `LocalPlayer`: what the player in this process can do without the Web API, and its play state |
+| `spotify_local.rs`, `spotify_local/state.rs` | `LocalPlayer`: what the player in this process can do without the Web API, its play state, and what goes on without a connection |
+| `spotify/control.rs` | Up next, queue, order, sleep timer, speed and other devices of that player; publishes `CoreEvent::MusicStatus` |
 | `discovery.rs` | The car in the device list of the Spotify app (mDNS through avahi). Only with `librespot` |
 | `connect.rs` | The in-process Spotify Connect device on librespot. **Only with the cargo feature `librespot`** |
 | `launcher.rs` | `AppLauncher`; follows `CoreEvent::Foreground` from every service and raises the window that belongs in front |
@@ -633,7 +634,7 @@ are in the library. The log says at info how a like was found: `direct`, `other 
 Spotify Connect device named `device_name` (type automobile) runs inside the
 daemon. It plays at `bitrate_kbps` (96, 160 or 320, which is the default and the
 best librespot 0.8 plays: it has no lossless; other values pick the next one
-below), without volume normalisation and always at full volume, because the
+below) and always at full volume, because the
 volume knob of the car is the control. The phone shows no volume slider for it.
 It writes 44.1 kHz s16 stereo into
 `<media.pw_cat_path> --playback --raw --target <media.media_sink>`.
@@ -644,6 +645,21 @@ the Spotify app, or from `sign_in(ConnectDevice)` (redirect
 device list after a sign-in: another account that picks it takes over. **Anybody
 on the same Wi-Fi can do that.** When the session ends the device reconnects after 1, 2, 5, 10,
 30, then 60 s. Credentials and tokens are never logged.
+
+What it can do beyond play and pause (`spotify/control.rs`):
+
+- **What comes next** is the player's own list, up to 50 songs, each with where it comes from: the queue,
+  the list, or similar songs. Random order and repeat shown on the screen are what the player does. For a song
+  alone, a podcast or similar songs the choice only counts for the next list.
+- **Same loudness** (`same_loudness`), **quality** and **similar songs** need no restart. Loudness changes
+  within the song, quality with the next one that is loaded.
+- **Speed of podcasts**: 80 to 200 % at the same pitch (`stretch.rs` in `vendor/librespot-playback`). Position
+  and length stay those of the episode. One hour of speech takes about 14 s of one core of a PC; the Pi was not measured.
+- **Sleep timer**: after 1 to 720 minutes, or at the end of the song. It is only in memory and ends with the player.
+- **Other devices** come from the connection to Spotify, and the music moves there and back. ASSUMED: never
+  tried with an account. When Spotify refuses it, the list goes away until somebody else signs in.
+
+A list that cannot be had changes nothing: what played goes on, and the screen gets an error within 8 s.
 
 Without internet the player goes on: while a song plays, the next 6 of its list are loaded
 (from 8 s into the song, one after the other, about 2.4 MB a minute at 320 kbit/s, in
@@ -659,7 +675,8 @@ C compiler for the target, which the development machine does not have for
 aarch64. State of verification:
 
 - `cargo clippy` and `cargo test` with `--features librespot` pass on the Windows
-  host, so it links there. The tests do not start the device.
+  host, so it links there. The tests run its real event loop and the real player with made-up lists and
+  sounds, never a connection.
 - `cargo check --target aarch64-unknown-linux-gnu --features librespot` fails
   in the `ring` build script (`aarch64-linux-gnu-gcc` not found).
 - `connect.rs` and `discovery.rs` were **never run against Spotify** by the tests.

@@ -432,6 +432,9 @@ The music has a switch of its own, `general.play_at_start` ("Play music at start
   guard in `carlink-apps` goes on with what played.
 - When only the daemon starts again, only music that was playing goes on, and not when the daemon ended right
   after a song began.
+- Kept with the song: its list, the song of that list after which it goes on when it came from the queue or was a
+  similar one, and the driver's choice of random order and repeat. The queue itself, the speed of podcasts and
+  the sleep timer are not kept.
 - The Spotify app in Android is never started from here. Was it in front, the built-in page opens.
 
 - The Pi has no battery for its clock. The age of a route counts only with the time of the car's
@@ -1188,7 +1191,7 @@ A new sign-in starts with everything again.
 | Devices | `Devices`, `PlayOn`, `TakeOver` | `MusicDevices`, `NowPlaying::device` |
 | Sleep timer | `SetSleep` | `MusicStatus::sleep`, once a minute |
 | Speed of episodes | `SetSpeed` | `NowPlaying::speed_pct` |
-| Sound | the settings `apps.spotify.bitrate_kbps`, `same_loudness`, `similar_songs` | `SettingsSnapshot::spotify_sound` is what was chosen, `MusicStatus::sound` what plays. They differ until the next start of the player |
+| Sound | the settings `apps.spotify.bitrate_kbps`, `same_loudness`, `similar_songs` | `SettingsSnapshot::spotify_sound` is what was chosen, `MusicStatus::sound` what plays. Loudness and similar songs change at once, the quality with the next song that is loaded |
 | Last searches | `Search`, `ForgetSearch` | `MusicSearches`, at most 10 |
 
 A page from the memory of the player has `stale`; the screen shows it and asks once more with `fresh`. A page
