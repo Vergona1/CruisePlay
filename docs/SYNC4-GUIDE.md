@@ -143,11 +143,12 @@ sequenceDiagram
 ```
 
 **Times (SEEN).** From "gadget presented" to "streaming" took 2.0 to 2.8 s in 13 of 15 starts that could be
-timed. In the other two the car asked for the role switch only after about 31 and 40 s.
+timed. In the other two the car asked for the role switch only after about 31 and 40 s. How long the slow case can
+last is in [section 3.2](#32-the-pi-as-a-phone-usb-device).
 
 | Step, counted from "gadget presented" | Typical |
 |---|---|
-| Role switch request | 0.34 to 0.66 s, sometimes up to 1.7 s |
+| Role switch request | 0.1 to 0.66 s, sometimes up to 1.7 s |
 | Pi is host | 0.53 to 0.80 s |
 | Car found on USB | 1.2 to 1.5 s |
 | iAP2 link opens | 1.5 to 2.2 s |
@@ -185,6 +186,7 @@ The firmware needs roughly 7 s before the kernel (ASSUMED, not timed in the truc
   proof that the port delivers it. Under load the kernel sometimes logs `Undervoltage detected!` for 2 to 4 s.
 - **SEEN** When the truck starts, the port goes off and on several times. The Pi often boots two to four times
   in a row, and some of these boots last only a few seconds. Every start must work without the one before.
+- **SEEN** Cranking the engine cut the power of the Pi twice, about 4 s after the Pi had started.
 - **CODE** The Pi never feeds 5 V into the port.
 
 ### 3.2 The Pi as a phone (USB device)
@@ -218,10 +220,18 @@ kept. The truck accepted these four configurations (SEEN):
 | 3 | `40 51` | **value 1**, index 0, length 0. Usually 60 to 150 ms later | ACK, then switch |
 
 **The slow start (SEEN).** Sometimes step 3 does not come. The truck then reads the HID report descriptor and sends
-the iAP2 detect bytes through HID once a second, about ten times ([exact bytes](SYNC4-REFERENCE.md#12-the-hid-message-of-a-slow-start)).
-This means "CarPlay is not starting on this attempt yet". Of 34 presentations in which the truck chose a
-configuration, 22 got the request within about 1.7 s and four after 3, 11, 31 and 40 s. In the other eight it did
-not come before the power went or we presented again. See
+the iAP2 detect bytes through HID once a second, exactly ten times within about 9 s, and then it is silent
+([exact bytes](SYNC4-REFERENCE.md#12-the-hid-message-of-a-slow-start)). Each new presenting gets ten questions again.
+This means "CarPlay is not starting on this attempt yet".
+
+| How long it takes (SEEN) | |
+|---|---|
+| SYNC is ready when the phone is presented | 0.1 to 0.4 s |
+| SYNC becomes ready while the phone is there | by itself, about 5 s after a presenting, or later, up to about 55 s |
+| The longest wait so far that ended with a request | seven presentings, none of them answered at once. The request came 5 s after the seventh, 93.7 s after the power |
+
+In the first recordings the truck chose a configuration 34 times. The request came within about 1.7 s in 22 of them and after 3, 11, 31 and
+40 s in four. In the other eight it did not come before the power went or we presented again. What the program does about it:
 [P2](#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch). All other requests and our answers:
 [reference, section 1](SYNC4-REFERENCE.md#1-usb).
 
@@ -319,7 +329,8 @@ starts CarPlay over the network instead ([section 3.9](#39-finding-each-other-an
 **After the proof (SEEN).** We send our identifier, language, name and USB identifier, and ask for position and vehicle status.
 Within 10 ms the car asks for power, now playing, call state, call details, lists and turns, always in that order. We
 answer all but the turns. Leaving those unanswered did no harm. So nothing about turns goes out before there is a route
-and CarPlay has a picture. Then we send them to the car's own displays (CODE, on by default, never tried in the truck):
+and CarPlay has a picture. Then we send them to the car's own displays, on by default. The car accepted our first turns and
+the session ran on (SEEN). Whether a display draws them, nobody has seen yet:
 [reference, section 3.5](SYNC4-REFERENCE.md#35-turns-on-the-cars-own-displays).
 
 Code: [session.rs](../crates/carlink-iap2/src/session.rs), [identification.rs](../crates/carlink-iap2/src/identification.rs).
@@ -512,7 +523,7 @@ The car kept the screen for about 7 to 11 s in the cases that could be timed. It
 
 If you do not offer the feature, the car still sends `updateViewArea` with number 1. It means nothing then. Ignore it (SEEN).
 
-The setting is `view_areas` under `[carplay]`, on by default. After two failed sessions in a row the program tries without it (CODE). Leave `force_width` and `force_height` unset: they
+The setting is `view_areas` under `[carplay]`, on by default. After several failed sessions in a row the program tries without it ([P13](#p13-the-picture-fills-only-part-of-the-screen), CODE). Leave `force_width` and `force_height` unset: they
 switch the areas off, because the rectangles no longer fit the stream (CODE). They were never needed here.
 
 How our own picture gets into these sizes is in [section 4.7](#47-one-picture-four-sizes).
@@ -776,9 +787,9 @@ The numbers are fixed names, given as the problems were written down. The text b
 | # | You see | Cause | Fix | Mark of the fix |
 |---|---|---|---|---|
 | [P1](#p1-the-role-knob-says-host-but-there-is-no-host) | The Pi reboots 1.1 s after the role switch | The kernel never really becomes host | Force host mode in the controller | SEEN |
-| [P2](#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) | No role switch request | Unknown | Present again when it stops asking | mixed |
+| [P2](#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) | No role switch request | SYNC is not ready yet | Present again when it stops asking | does no harm: SEEN |
 | [P3](#p3-the-program-crashes-when-the-car-appears) | Crash when the car appears | USB library built without a feature | Switch the feature on | SEEN |
-| [P4](#p4-restarting-the-program-costs-the-power) | A restart in the truck reboots the Pi | The car's host vanishes | Do not restart there | rule only |
+| [P4](#p4-restarting-the-program-costs-the-power) | A restart in the truck reboots the Pi | The car's host vanishes | Do not restart there once the Pi is host | rule only |
 | [P5](#p5-the-first-network-block-fails) | First network block fails | Car not ready | Retry, then claim again | SEEN |
 | [P6](#p6-no-invite-from-the-car) | iAP2 is fine, no session | No invite, or a late one | Wait or next start | open |
 | [P7](#p7-the-session-looks-dead-while-sound-is-set-up) | Session ends when sound starts | Car answers one by one | Wait 10 s | CODE |
@@ -795,6 +806,8 @@ The numbers are fixed names, given as the problems were written down. The text b
 | [P18](#p18-a-copied-program-file-does-not-start-carplay) | `Permission denied` | Rights lost by copying | Use the installer | SEEN |
 | [P19](#p19-the-kernel-log-is-flooded) | Thousands of `Mode Mismatch` lines | Not analysed | Filter them | open |
 | [P20](#p20-an-app-has-the-wrong-size-or-place) | One app too narrow, cut or huge | Four sizes mixed up | See the table there | mixed |
+| [P21](#p21-an-online-service-is-dead-after-the-truck-has-left-home) | An online service is dead after leaving home | A connection of the Wi-Fi at home stays open | Watch the own address, connect anew | CODE |
+| [P22](#p22-the-iphone-does-not-give-its-contacts-and-calls) | No contacts, favourites or recent calls | The iPhone refuses them | Unlock it. The Pi keeps asking | CODE |
 
 ### 5.2 USB and power
 
@@ -818,12 +831,15 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 #### P2. The car sees the phone but does not ask for the role switch
 
 - **Symptom.** `C0 53` is answered. After that only the HID message of [section 3.2](#32-the-pi-as-a-phone-usb-device) comes once a second.
-- **Cause.** Unknown. Perhaps SYNC's CarPlay part is not ready yet (ASSUMED). It asks exactly ten times in 9 s for each presenting, then it is silent (SEEN). It happens when the engine is cranked just as the Pi starts, and as long as the screen of the car is off (SEEN).
-- **Fix.** When the car has been silent for 3 s after its questions, leave the bus for 1 s and present the phone again. From the ninth time on wait at least 30 s. Without any question be patient for 45 s, then 60 s: the request also came by itself after 3, 11, 31 and 40 s.
-- **Result.** Mixed. Twice the request came about 0.1 s after the car had looked again: once after presenting again, once after a restart of the program. Two other times it did
-  not come in the short time that the recording went on.
+- **Cause.** SYNC decides when it is ready, not we. Probably the port has power before SYNC's CarPlay part is awake (ASSUMED). It happens when the engine is cranked just as the Pi starts, and as long as the
+  screen of the car is off (SEEN). The questions and the times are in [section 3.2](#32-the-pi-as-a-phone-usb-device).
+- **Fix.** Look again soon. When the car has been silent for 3 s after its ten questions, so about 12 s after a presenting, leave the bus for 1 s and present the phone again. It was 45 s before. From the ninth time on wait
+  at least 30 s. Without any question be patient for 45 s, then 60 s.
+- **Result.** Presenting again 36 times did no harm (SEEN). It does not seem to wake SYNC, but it gives the request a chance as soon as SYNC is ready: one start waited the full 45 s for nothing, and had the request 1.4 s after the new
+  presenting (SEEN).
 - **Check.** `with no role-switch request, and the car stopped asking; re-presenting`.
-- **Where.** `role_switch_quiet_ms` and `role_switch_grace_ms` under `[usb]`, [driver.rs](../crates/carlink-usb/src/driver.rs). SEEN.
+- **Where.** `role_switch_quiet_ms` and `role_switch_grace_ms` under `[usb]`, [ffs.rs](../crates/carlink-usb/src/ffs.rs) and [driver.rs](../crates/carlink-usb/src/driver.rs), commit
+  [0be162d](https://github.com/Vergona1/CruisePlay/commit/0be162d).
 
 #### P3. The program crashes when the car appears
 
@@ -839,7 +855,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
   0.11 s later (SEEN).
 - **Cause.** ASSUMED: the car takes a vanished host for an unplugged phone and switches the port off.
 - **Fix.** None in software. Install at home and let the next start of the truck load the new version. Never use `install.sh --start` in the truck.
-- **Exception.** One restart while the Pi was still a USB *device* kept the power (SEEN once).
+- **Exception.** One restart while the Pi was still a USB *device*, so before the role switch, kept the power (SEEN once). It is no reason to try it on a drive: nobody can see from the seat which role the Pi has.
 - **Where.** The idea of handing the host role over is described, not built: [ARCHITECTURE.md, section 3.10](ARCHITECTURE.md#310-power-cuts). The test for it is experiment E1 in
   [SYNC4-RESEARCH.md](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments).
 
@@ -847,7 +863,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 
 - **Symptom.** `NCM bulk OUT transfer error (1 in a row)`. It happened in 14 of 22 starts counted.
 - **Cause.** The car's network part does not take data right after it is switched on (ASSUMED).
-- **Fix.** Clear the error and try again after 200 ms, up to five times. If that fails, release the car and claim it again **without** touching the role. This worked in the
+- **Fix.** Clear the error and try again after 200 ms, up to five times. The errors went on for about 0.6 s after the role switch and were survived, again on a later day (SEEN). If that fails, release the car and claim it again **without** touching the role. This worked in the
   truck once: claimed again after 0.23 s, picture 3.9 s later.
 - **Check.** One error followed by `first network frame sent` is harmless. `car re-claimed (1 of 3)` is the harder case.
 - **Where.** [host.rs](../crates/carlink-usb/src/host.rs), [reclaim.rs](../crates/carlink-usb/src/reclaim.rs), commit
@@ -882,8 +898,10 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
   either at the TCP connection or, after an accepted SETUP, at `GET /info`.
 - **How often (SEEN).** 16 of 22 links that could be followed got an invite and a picture. The other six got no picture: four had no invite, one had it after 2.0 s but port 7000
   did not answer, and one had it only while our own attempt was already waiting.
-- **Cause.** ASSUMED: SYNC was still starting or was going down. All six recordings end within 20 s after our first attempt.
-- **Fix.** Try again: a pause of 1 s, then up to 3 s for an invite. After 120 s without a picture the program rebuilds the USB link (CODE, never needed in the recordings).
+- **Another form (SEEN once).** SYNC asked for the role switch only after 116 s, and then refused every connection to its port 7000 for more than 25 s. It ended when the power went off and on again. What would have
+  helped without that is open: [E25](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments).
+- **Cause.** ASSUMED: SYNC was still starting or was going down. The six recordings above end within 20 s after our first attempt.
+- **Fix.** Try again: a pause of 1 s, then up to 3 s for an invite. After 120 s without a picture the program rebuilds the USB link (CODE, never seen at work).
 - **Check.** `source=LegacyFallback` in place of `source=Invite`.
 - **Where.** [discovery.rs](../crates/carlink-airplay/src/discovery.rs), [lib.rs](../crates/carlink-airplay/src/lib.rs).
 
@@ -968,6 +986,14 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Trap for your own analysis.** Never compare wall-clock times across the jump. One of our own notes had a wait of "4 minutes" that was really 31 s. Use the boot ID and the time since the kernel started.
 - **Where.** [clock.rs](../crates/carlink-vehicle/src/clock.rs). SEEN: `system clock stepped from GNSS time`.
 
+#### P21. An online service is dead after the truck has left home
+
+- **Symptom.** The player is in the device list of Spotify, but picking it does nothing. The internet works.
+- **Cause.** The Pi starts on the Wi-Fi of the place where it is parked and loses it about 95 s later on the road. An open TCP connection does not notice that: it stays "established" and dead, and what goes into it is lost (SEEN).
+- **Fix.** Rule for every program with a long connection: look now and then which own address leads to the internet. When it is another one, connect anew. When none leads out for a moment, wait: the old network may come back.
+- **Check.** `the Spotify device connects anew` with the reason `the car is on another network`.
+- **Where.** [way_out.rs](../crates/carlink-apps/src/way_out.rs), used by [connect.rs](../crates/carlink-apps/src/connect.rs), commit [a0f5956](https://github.com/Vergona1/CruisePlay/commit/a0f5956). The fault is SEEN, the fix CODE.
+
 ### 5.5 Picture
 
 #### P13. The picture fills only part of the screen
@@ -1044,6 +1070,14 @@ moves: commits [7a2779f](https://github.com/Vergona1/CruisePlay/commit/7a2779f) 
 - **Fix.** Ask only after the phone has opened call sound once. A service that restarts does not mean that the call is over:
   [625e224](https://github.com/Vergona1/CruisePlay/commit/625e224), [2879446](https://github.com/Vergona1/CruisePlay/commit/2879446). CODE.
 - **Two kits.** When the car takes the sound of a call, leave it there until the driver asks for it: [8542d18](https://github.com/Vergona1/CruisePlay/commit/8542d18). CODE, from one recorded call.
+
+#### P22. The iPhone does not give its contacts and calls
+
+- **Symptom.** Calls work, but the phone book, the favourites or the recent calls stay empty. The iPhone refuses the lists (SEEN).
+- **Cause.** ASSUMED, one of two: the iPhone is still locked, or another car kit, such as the truck's own Bluetooth, uses the lists. Which one is not proven ([E26](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments)). "Sync Contacts" may also be off for the Pi.
+- **Fix.** Unlock the iPhone once. Nobody has to press a button in the car: the Pi asks again every few seconds, later every minute, as long as the phone is connected. Before, it gave up after three more tries.
+- **Check.** The `reason` in the log. What each one means, and all pauses: [README of carlink-phone](../crates/carlink-phone/README.md).
+- **Where.** [pbap.rs](../crates/carlink-phone/src/pbap.rs), commit [3dfac93](https://github.com/Vergona1/CruisePlay/commit/3dfac93). CODE.
 
 ---
 
@@ -1147,7 +1181,7 @@ sudo systemctl start carlinkd
 |---|---|
 | Nothing at all from the car | Another port or cable. It must be the data port that CarPlay uses |
 | `C0 53`, but no `ROLE SWITCH` | [P2](#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) |
-| "No runs left" | The probe allows three starts. A start at home uses one too, and the truck may start the Pi several times in a row. Give the probe command again |
+| `no probe runs left` | The probe allows three starts. A start at home uses one too, and the truck may start the Pi several times in a row. Give the probe command again |
 
 ### Stage 5. Second visit: switch the role
 

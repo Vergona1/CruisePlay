@@ -24,7 +24,7 @@ What was tried, what happened, what we do now. The details of the problems are i
 | The Pi restarts at the switch | Blame the supply, plan a battery | The voltage was normal | Dropped for the switch. Still the best cure for damaged files | SEEN |
 | Guard against restart loops | Pause 120 s after three failures | It also punished a crash of ours, and hid the phone from the car | 5 s, and the marker goes once the car is found | SEEN, [2267f35](https://github.com/Vergona1/CruisePlay/commit/2267f35) |
 | When to write that marker | After the ACK | The car may cut the power first | Before the ACK. 9 to 82 ms were always accepted | SEEN |
-| No role switch request | Present the phone again quickly | The request also came by itself after 3, 11, 31 and 40 s. But a start in which the engine was cranked waited the full 45 s for nothing: the car asks ten times in 9 s and is silent then, and 1.4 s after presenting again the request was there. 36 times presenting again did no harm | 3 s after the last question (`role_switch_quiet_ms`), else 45 s | SEEN. The short wait itself: CODE |
+| No role switch request | Wait 45 s; present the phone again quickly | The car asks ten times in 9 s and is silent then. One start waited the full 45 s for nothing and had the request 1.4 s after presenting again. 36 times presenting again did no harm. But SYNC decides: once seven presentings were needed | 3 s after the last question (`role_switch_quiet_ms`), else 45 s ([P2](SYNC4-GUIDE.md#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch)) | SEEN, [0be162d](https://github.com/Vergona1/CruisePlay/commit/0be162d) |
 | Network over USB | The kernel's `cdc_ncm`, or our own code | The kernel driver was never tried in the truck | Our own with a TAP. It logs every step and can claim the car again | CODE |
 | The first network block fails | End the attempt | That is a role change, which can cost the power | Repeat 5 times, then claim again without a role change | SEEN, [2267f35](https://github.com/Vergona1/CruisePlay/commit/2267f35) |
 | Start of CarPlay | iAP2 `4301`, the invite, our own attempt | SYNC 4 does not list `4301`. The invite works | Invite first, own attempt after 3 s | SEEN |
@@ -42,8 +42,10 @@ What was tried, what happened, what we do now. The details of the problems are i
 | Prepare for the cut | Close the apps in P | P does not mean that the drive is over | Only write and copy. Nothing closes | [d830520](https://github.com/Vergona1/CruisePlay/commit/d830520), [4bca96f](https://github.com/Vergona1/CruisePlay/commit/4bca96f) |
 | Files that survive | A read-only system, `data=journal`, the browser cache in memory, a card for constant writing | Considered, not built | See [ARCHITECTURE.md, 3.10](ARCHITECTURE.md#310-power-cuts) | |
 | Start intro | A film in the video stream; a splash program; drawn live by the shell | Not tried in the truck. A film has to be hidden when somebody touches, and it ends in a picture that may differ from the real one | Live over the real home screen, so that a touch counts from the first picture and the end is exact ([3.9a](ARCHITECTURE.md#39a-the-start-intro)) | CODE. What SYNC shows just before our first picture, and the load of the first 2 s, were never measured |
-| Turns on the car's own displays | Off until tried when parked; on without a guard | Nobody would ever see them; a car that refuses them could cost CarPlay at each start | On, as a trial with a note on the card before the first turn. [What a break means](ARCHITECTURE.md#61-turns-on-the-cars-own-displays) | CODE, never tried in the truck |
-| Restart without losing power | Leave the Pi as host for the next process | Not built, the reaction of SYNC is unknown | Open: experiment E1 | |
+| Turns on the car's own displays | Off until tried when parked; on without a guard | Nobody would ever see them; a car that refuses them could cost CarPlay at each start. The car took our first ones | On, as a trial with a note on the card before the first turn. [What a break means](ARCHITECTURE.md#61-turns-on-the-cars-own-displays) | Accepted: SEEN once. Drawn by a display: open, E11. Effect on the speed limit sign: open, E24 |
+| A new network on the road | Trust the open connection | The Pi joins the Wi-Fi at home and loses it about 95 s later. The connection stayed "established" and dead | Watch the own address of the way out, and connect anew ([P21](SYNC4-GUIDE.md#p21-an-online-service-is-dead-after-the-truck-has-left-home)) | Fault SEEN, fix CODE, [a0f5956](https://github.com/Vergona1/CruisePlay/commit/a0f5956) |
+| The iPhone refuses its lists | Three more tries, then a button | Nobody pressed it, and the phone was unlocked later | Ask as long as the phone is connected, no button ([P22](SYNC4-GUIDE.md#p22-the-iphone-does-not-give-its-contacts-and-calls)) | Refusal SEEN, fix CODE, [3dfac93](https://github.com/Vergona1/CruisePlay/commit/3dfac93) |
+| Restart without losing power | Leave the Pi as host for the next process | Not built, the reaction of SYNC is unknown. Before the role switch a restart kept the power (SEEN once) | Open: experiment E1 | |
 
 **Lessons**
 
@@ -69,27 +71,49 @@ What was tried, what happened, what we do now. The details of the problems are i
 | The phone's identifier was new in every session | fixed, it is stored |
 | Temperature always Celsius | a setting. The real unit is open |
 | Certificate and signature of the car | still **not checked** |
+| The number of calls in `4158` was always 0 | fixed |
+| Turns for the car's own displays left unanswered | built, and accepted by the car (SEEN once). Whether a display draws them is open |
+| A dead connection after a change of the network | not in the list, found on a drive: [P21](SYNC4-GUIDE.md#p21-an-online-service-is-dead-after-the-truck-has-left-home) |
+| The time limit of a talk with the assistant (120 s then) cut it off in the middle | fixed: the usual limit is 10 minutes, and the running answer is finished |
 
 ---
 
 ## 3. Known unknowns and experiments
 
-**Rules for all.** Park first. Change the setting at home and let the next start of the truck load it. One change for each start. Record with `fsync` for each line: 5 V, mode of the controller, state of the port, log of the
+**New here? Read this first.** SYNC 4 comes without a public description of what it expects from a phone. We only know what one truck did in front of us. Each row below is one
+open question, and a way to answer it. An answer makes a start faster, saves a file, or lets us drop a guess from the code. You need no knowledge of Rust for most of them: you change one line in the settings file at
+home, drive or park as the row says, and read the log afterwards. A result of "nothing changed" is worth as much as a success.
+
+| What it takes | Experiments |
+|---|---|
+| **Only a normal drive.** Change nothing, look at the log at home. Notes are best made by a passenger, or after parking | E2, E4, E11, E18, E20, E22, E26 |
+| **One changed setting**, then a normal start or drive | E5, E6, E7, E8, E24 |
+| **A visit to the parked truck**: press, tap, switch or measure something | E3, E9, E10, E12, E13, E14, E16, E17, E19 |
+| **A test build** by somebody who can change the program | E1, E15, E21 |
+| **Waiting for luck**: nobody can call it up, so know what to save when it happens | E25 |
+
+**What can go wrong.** E1, E3 and E19 **can or will cost the power of the Pi**: the port goes off, the Pi stops without warning and starts again, and a file that is being written may be lost. Do them parked, with nothing important open. E8 can end
+in a start without CarPlay, so go back to the usual setting at home. E16 needs a meter in the cable and reaches the limit of the port on purpose. The others cost at worst one start without a picture. No experiment sends anything to the
+functions that drive, brake or light the truck, and none needs attention from the driver on the road.
+
+**What to do with a result.** Write it down with its mark, SEEN only for what somebody saw in a vehicle, and send it with the [report template](#63-report-template). Another Ford is as welcome as another start of this one.
+
+**Rules for all.** Park first. Where a row needs a drive, a passenger looks and writes. Change the setting at home and let the next start of the truck load it. One change for each start. Record with `fsync` for each line: 5 V, mode of the controller, state of the port, log of the
 program ([how](SYNC4-GUIDE.md#73-collecting-your-own-data)). Compare at least five starts with the change and five without, because single starts vary. Keep the recordings private.
 
 | # | Unknown | Do | Record | What the result means |
 |---|---|---|---|---|
-| E1 | Does the port stay on when only the *program* ends, but the Pi stays host? | Needs a small test build that stops without writing the role knob. At home first. Expect a restart of the Pi | 5 V, `usb_role`, bus, time until the cut | Stays on: a restart without power loss is possible. Goes off: closing the interfaces alone is enough for the car, drop the idea |
+| E1 | Does the port stay on when only the *program* ends, but the Pi stays host? Known: before the role switch, still as a phone, a restart kept the power (SEEN once) | Needs a small test build that stops without writing the role knob. At home first. Expect a restart of the Pi | 5 V, `usb_role`, bus, time until the cut | Stays on: a restart without power loss is possible. Goes off: closing the interfaces alone is enough for the car, drop the idea |
 | E2 | Is "screen taken" an early sign of the cut? ([section 4](#4-a-possible-early-sign-of-the-cut)) | Change nothing. Note by hand: stop button, door, reverse gear, camera, radio page | `changeModes`, gear, position reports, 5 V, all in time since the kernel start | Always some seconds before the cut: a useful hint. Also with the camera or the radio: only a hint together with gear P |
 | E3 | How long does the port live after the engine is off, and after P? | Stop the engine, first with the door shut, then with the door opened | 5 V every 100 ms, gear, age of the last report | A fixed time gives a budget for saving. A change with the door shows the trigger |
-| E4 | Why is the role switch request sometimes slow? | Note for each start: cold or warm truck, how long it was off, other phones near | `gadget presented`, `C0 53`, first HID message, `40 51` | Slow only after a long stop: SYNC is still starting. Random: something else |
-| E5 | Does presenting again help? | `role_switch_grace_ms` 10000 in some starts, 45000 in others. The wait doubles after each try and is **never longer than 60 s**, so larger values change nothing | Time from the first presenting until `40 51`, and how often we presented | The same total time: only waiting helps. Earlier with 10000, right after presenting: present sooner. Later: keep 45000 |
+| E4 | Why is the role switch request sometimes slow? **Partly answered:** SYNC decides, it also comes without a new presenting, and once it took 93.7 s after the power. Probably the port has power before SYNC is awake (ASSUMED) | Note for each start: cold or warm truck, how long it was off, whether the engine was cranked, whether the screen was on, other phones near | `gadget presented`, `C0 53`, first HID message, `40 51`, all in time since the kernel start | Slow only after a long stop: SYNC is still starting. Random: something else |
+| E5 | Does presenting again help? **Mostly answered:** it does no harm (36 times), it does not seem to wake SYNC, and it brings the request 0.1 to 0.4 s later when SYNC is ready. Open: is 3 s of silence the best wait? | `role_switch_quiet_ms` 3000 in some starts, 1000 or 10000 in others | Time from the first presenting until `40 51`, and how often we presented | The same total time: leave it. Sooner with 1000: shorten it |
 | E6 | Does our own attempt after 3 s disturb the invite? | `start_trigger = "invite"` under `[carplay]` | Late invites, port 7000, picture | Late invites now lead to a picture: wait longer before our own attempt. No change: SYNC was not ready |
-| E7 | Is the wait of 220 ms needed, and why does the first block fail? | `ncm_alt_setting_delay_ms` 0, 220 and 500 | `NCM bulk OUT transfer error`, time to the first frame. So far: 14 of 22 starts | Fewer errors with 500: the car needs time. No change: another cause |
+| E7 | Is the wait of 220 ms needed, and why does the first block fail? | `ncm_alt_setting_delay_ms` 0, 220 and 500 | `NCM bulk OUT transfer error`, time to the first frame. So far: 14 of 22 starts, and once more with errors for about 0.6 s | Fewer errors with 500: the car needs time. No change: another cause |
 | E8 | Does the kernel's `cdc_ncm` work? | `ncm = "kernel"`, and unblock the module ([how](../deploy/README.md#options)), only for this test | Interface, link-local address, invite, pictures a second | Works: a simpler way exists. Fails: note the step, go back |
 | E9 | What does `nightMode` follow? | Lamps on and off, display mode in the Ford menu, tunnel or dusk | `/info`, and "first command of type" in the first-contact file. For later changes add one log line in `channel.rs` | Follows the lamps or the menu: maps can follow it. Never sent: read it at the start only |
 | E10 | Where do the media keys of the steering wheel arrive? | Press each key once, 5 s apart, with CarPlay in front, then with the radio in front | First-contact file: the first eight raw reports of each input device. Also `iap2 <-` lines | In PlaybackButtons: HID. In an iAP2 message: there. Nowhere: SYNC keeps them |
-| E11 | Do the car's displays show our turns? | They are on by default, so a drive with a route is enough. To see every kind of arrow when parked: `guidance_demo = true` under `[iap2]`. It sends a made-up route of 60 s once, when the car has asked and stands still | A photo of the cluster for yourself, `5201`, `5202` | Shown: note which fields. Nothing: compare the fields that the display declares |
+| E11 | Do the car's displays show our turns? **Half answered:** the car asked for displays 2 and 1 and accepted the first turns (SEEN). Nobody has looked whether one draws them | They are on by default, so a drive with a route is enough: a passenger looks behind the wheel. To see every kind of arrow when parked: `guidance_demo = true` under `[iap2]`. It sends a made-up route of 60 s once, when the car has asked and stands still | What the cluster shows, page by page. The log lines of [reference, 3.5](SYNC4-REFERENCE.md#35-turns-on-the-cars-own-displays), `5201`, `5202` | Shown: note which fields. Nothing: compare the fields that the display declares |
 | E12 | Units of range and temperature | Read the dashboard at the same moment. Switch SYNC between miles and km and look again | Log line `iAP2 vehicle status changed (raw values)` | The raw value follows the menu: units change with it. Stays: a fixed unit |
 | E13 | Echo, and lowering of the radio | Play a constant tone as a prompt over the radio. Then speak while the assistant is silent, and while it talks | `rms_dbfs` of the microphone lines, and listen | The tone is hardly in the microphone: the car removes echo. Strong: we must do it |
 | E14 | Touch at the edges | Tap the four corners and the middle in both sizes | Raw X and Y, position after conversion | [How to read the error](SYNC4-GUIDE.md#43-touch-and-buttons) |
@@ -101,8 +125,13 @@ program ([how](SYNC4-GUIDE.md#73-collecting-your-own-data)). Compare at least fi
 | E20 | Does the position go on in a tunnel? Is the wheel speed negative in reverse? | Record a tunnel, and a slow drive in reverse | `GPGGA` quality, `PASCD` slots and gear. **Private** | Decides how much our own filter has to do |
 | E21 | Does iAP2 over HID work in the slow start? | Needs new code that answers the detect bytes in the HID report | Next message from the car | It answers: a way around the slow start. Silence: only waiting helps |
 | E22 | Does a route in Waze or Google Maps survive a new screen density? How fast is the wide area at 75 %? | Start a route, let "Automatic" change the scale | `map sharpness` lines, and look whether the route is still there | Survives: the scale may change more freely |
+| E24 | Do our turns take the speed limit sign off the cluster? The driver missed it for a while after a destination had been sent. It came back by itself, and turns were off by then: no proof | The same road twice, both with a route: once with `guidance = true` under `[iap2]`, once with `false` (also a switch in the settings under Vehicle). A passenger watches the sign | Sign there or not, at which moment, and the lines about turns in the log | Gone only with turns: the driver has to choose, or we send less. Gone in both, or in none: something else, for example a road without a known limit |
+| E25 | Why does SYNC sometimes refuse port 7000 after the role switch, and does it recover? Seen once: role switch only after 116 s, then refused for more than 25 s, until the power was cycled | Nobody can call it up. When there is no picture although the Pi is host: do **not** unplug. Wait 3 minutes, because the program rebuilds the USB link after 120 s | Time of the role switch, `iap2: ready`, invite or not, and whether each connection was refused or not answered | A picture after some time or after the rebuild: patience is enough. Never: only a new start helps, and the program could tell the driver so at once |
+| E26 | Why does the iPhone refuse its lists: because it is locked, or because another car kit uses them? | Four starts: phone locked or unlocked, and the truck's own Bluetooth connected to the phone or not. Then unlock the phone and wait a minute | `reason` in the log ([what they mean](../crates/carlink-phone/README.md)), and when the lists came | Only the lock counts: the screen can say "unlock the phone". Only the other kit counts: it should say that instead |
 
-**Order by value.** E2 and E3 first, because every drive gives the data for free. Then E6 and E7, which concern failed starts. Then E9, E10 and E12, which take one visit together.
+E23 is about the phone's music over Bluetooth and is described with that work.
+
+**Order by value.** E11 and E24 first: they need one drive with a route, and one of them may touch something the driver misses. Then E2 and E3, whose data comes almost for free. Then E6 and E7, which concern failed starts. Then E9, E10 and E12, which take one visit together.
 
 **Unknown, and no good experiment yet**
 

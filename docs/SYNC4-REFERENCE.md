@@ -52,7 +52,7 @@ Numbers such as `40 51` are hexadecimal. All samples are **made up or anonymized
 
 ### 1.2 The HID message of a slow start
 
-Output report 14, sent once a second (SEEN):
+Output report 14, sent once a second, exactly ten times after each presenting of the phone, then nothing more (SEEN):
 
 ```text
 0E                      report id
@@ -199,7 +199,7 @@ else, except `1Dxx` and `AAxx`.
 | `4154` | Wants call state | flags 0 to 4, 6 to 12 | `4155` |
 | `4157` | Wants phone state | flags 0, 1, 2, 4 to 17 | `4158` |
 | `4170` | Wants lists | 1 group, 3 u16, 4 u8, 6 group, 8 u16 | `4171`, "none" |
-| `5200` | Wants turns | 0 u16 display, twice. Flags 1, 2, 5 | nothing before the first route, then `5202` and `5201` ([section 3.5](#35-turns-on-the-cars-own-displays), CODE) |
+| `5200` | Wants turns | 0 u16 display, twice. Flags 1, 2, 5 | nothing before the first route, then `5202` and `5201` ([section 3.5](#35-turns-on-the-cars-own-displays)). SEEN: asked for the displays 2 and 1 |
 | `A101` | Vehicle status | [section 10.1](#101-vehicle-status) | none |
 | `FFFB` | Position | 0 text, one or more sentences | none |
 
@@ -262,9 +262,16 @@ After `AA05` we send, in this order: `4E0C`, `4E0A`, `4E09`, `4E0E`, `FFFA`, `A1
 
 ### 3.5 Turns on the car's own displays
 
-**CODE, on by default, never tried in the truck.** SYNC 4 asks for turns at every start (SEEN), so this is a promising
-[experiment](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments). Code: [guidance.rs](../crates/carlink-iap2/src/guidance.rs) for the messages,
-[directions.rs](../crates/carlinkd/src/directions.rs) for when they may go out.
+On by default. Code: [guidance.rs](../crates/carlink-iap2/src/guidance.rs) for the messages, [directions.rs](../crates/carlinkd/src/directions.rs) for when they may go out.
+
+| What is known | Mark |
+|---|---|
+| SYNC 4 asks for turns at every start, for the displays 2 and 1 | SEEN |
+| It accepted our first turns, and the session ran on | SEEN once |
+| The cluster draws them | **open.** Nobody has looked: [E11](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments) |
+| The cluster hides its own speed limit sign for them | **open.** The driver missed the sign for a while after a destination had been sent. It came back by itself, and turns were off by then. That is no proof: [E24](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments) |
+
+What each message holds is CODE, except where it says SEEN.
 
 - **Display**, a group in field 30 of `1D01`: 0 u16 id, longest texts in bytes for 2 road, 3 destination, 4 road of a turn, and 6 most turns.
 - **`5201` overview**: 0 display, 1 u8 state (0 none, 1 active, 2 arrived, 3 loading, 4 locating, 5 new route), 3 road, 4 destination, 5 u64 arrival, 6 u64 seconds
@@ -279,7 +286,7 @@ After `AA05` we send, in this order: `4E0C`, `4E0A`, `4E09`, `4E0E`, `FFFA`, `A1
 - **State 0** takes a route off the displays: at once when the app stops telling it, 5 s after the last telling, and 10 s after "arrived".
 - One message at a time, and only while nothing else waits or is unacknowledged. All other messages go first.
 
-**First drive, what the log says** (no roads, no places). In this order: `the car's own displays ask for turns`, `the first turns go to the car's own displays`,
+**What the log says** (no roads, no places). In this order: `the car's own displays ask for turns`, `the first turns go to the car's own displays`,
 `the car acknowledged the first turns`, and after 30 s `the car took the turns for its displays, and CarPlay still runs`. The last two mean that the messages did no
 harm, not that a display drew them: look at the cluster. `want no more turns` soon after the first ones means that the car gave up on them.
 
@@ -598,7 +605,7 @@ All CODE unless marked. Defaults are in [link.rs](../crates/carlink-core/src/con
 |---|---|---|
 | Wait for the controller | it appears | 10 s, then a failed attempt |
 | Presented | the car configures us | no limit |
-| Configured | `40 51` with value 1 | 3 s after the last of the ten HID questions, from the ninth time on at least 30 s. Without questions 45 s, later 60 s. Then 1 s unplugged, and present again |
+| Configured | `40 51` with value 1 | 3 s after the last of the ten HID questions, so about 12 s after the start of this state; from the ninth time on at least 30 s. Without questions 45 s, later 60 s. Then 1 s unplugged, and present again |
 | Role switch | host mode is reported | ACK, teardown (the role flips 10 ms after the ACK at the earliest), then up to 500 ms for the mode, looked at every 2 ms. Only on the way back to device: 150 ms more in which the pull-up is held off |
 | Host, no car | the car's interfaces appear | 20 s, looked at every 25 ms |
 | Host running | pipe error or car gone | presence looked at every 500 ms |
@@ -653,7 +660,7 @@ The link must be open within 8 s. All reasons for "down" are in `LinkDownReason`
 | `/feedback` | warning at 3 s, end at **10 s**. `liveness_timeout_ms` cannot make it shorter | session ends |
 | Writing to the screen connection | 2 s | session ends |
 | No picture for 120 s after iAP2 was ready | | the USB link starts from the beginning. Later 240 and 480 s |
-| Two failed sessions in a row with the wide layout | | the next one without it |
+| Failed sessions in a row with the wide layout: two in which the car answered, or six in which it stayed silent | | the next one without it |
 
 When a session ends, all fingers and buttons are lifted and the players are told.
 
@@ -728,8 +735,8 @@ Two presses within 300 ms count as one.
 ```text
 +0.29  ... req=53 ... (carplay_capabilities)
 +0.62  c2 bm=81 req=06 wValue=2200 ... (hid_report_descriptor)
-+0.63  c2 bm=21 req=09 wValue=020e ... (hid_set_report)            <- then once a second
-+46    configured for 45000 ms with no role-switch request; re-presenting (attempt 1)
++0.63  c2 bm=21 req=09 wValue=020e ... (hid_set_report)            <- then once a second, ten in all
++13    configured for 12600 ms with no role-switch request, and the car stopped asking; re-presenting (attempt 1)
 ```
 
 **No invite** ([P6](SYNC4-GUIDE.md#p6-no-invite-from-the-car))
@@ -752,6 +759,7 @@ For programs and AI agents. The marks are those of the sections above.
 ```yaml
 scope: one 2022 full-size Bronco, SYNC 4, AirPlay 450.14.3
 usb_device_phase: {configuration: 2, capability: "C0 53 -> 01 00 00 00", role_switch: "40 51 value 1"}
+usb_slow_start: {hid_questions: 10, within_s: 9, request_when_ready_s: "0.1 to 0.4", request_by_itself_s: "about 5, up to 55", longest_start_s: 93.7}
 usb_host_phase: {id: "042f:0601", iap2: "FF/F0/00", ncm_control: "02/0D/00", ncm_data: "0A/00/01 setting 1"}
 iap2_link: {window: 16, max_packet: 4096, retransmit_ms: 2000, ack_ms: 200, retries: 30, ack_every: 1}
 iap2_sessions: {control: 1, file_transfer: 2, external_accessory: 3}
@@ -769,4 +777,5 @@ position: {interval_s: 0.6, sentences: [GPGGA, GPRMC, PASCD]}
 pascd: {slots: 10, step_s: 0.1, filled_while_moving: "4 to 6", speed_unit: "m/s", sensor_type: C}
 vehicle_status: {fields: [3, 4, 6], sent: "on change", range_unit: "km (strong, indirect)", temperature_unit: "C (assumed)"}
 night_mode: {in_info: true, false_seen: false}
+turns: {asked_with: "5200", displays: [2, 1], accepted: true, drawn: unknown}
 ```
