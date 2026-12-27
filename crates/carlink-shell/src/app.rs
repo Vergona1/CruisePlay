@@ -255,6 +255,10 @@ pub struct ShellApp {
     pub(crate) intro_now: Option<crate::ui::intro::Moment>,
     /// An app that was started, until it is in front.
     pub(crate) opening: Option<Opening>,
+    /// How long the apps took to open since the shell started.
+    usual: crate::progress::Usual,
+    /// The soft light behind the icon of an app that opens.
+    pub(crate) light: std::cell::OnceCell<egui::TextureHandle>,
     /// The app that the daemon opens, once it had its picture here or was called off.
     pub(crate) announced: Option<AppId>,
     /// The same, once a note has said that Android starts for it.
@@ -388,6 +392,8 @@ impl ShellApp {
             intro: None,
             intro_now: None,
             opening: None,
+            usual: crate::progress::Usual::default(),
+            light: std::cell::OnceCell::new(),
             announced: None,
             noted: None,
             guard: crate::ui::guard::Guard::default(),
@@ -740,7 +746,7 @@ impl ShellApp {
             let screen = self.stack.current();
             let mut opening = Opening::new(app.clone(), now, screen, &self.state);
             if let Some(before) = before {
-                opening.from = before.from;
+                opening.instead_of(&before, now);
             }
             self.opening = Some(opening);
         }
@@ -763,7 +769,19 @@ impl ShellApp {
                 _ => (now_ms, now_ms + OPENING_WAIT_MS),
             };
             let mut opening = Opening::new(app, since, self.stack.current(), &self.state);
-            (opening.from, opening.there) = (from, Some(now_ms));
+            opening.from = from;
+            match self.opening.take() {
+                // The bar goes on from where it is.
+                Some(mut before) if before.app == opening.app => {
+                    before.screen = opening.screen;
+                    before.remote = false;
+                    opening = before;
+                }
+                Some(before) if before.share(now_ms) > 0.0 => opening.instead_of(&before, now_ms),
+                _ if gated => opening.uncovers_at_once(),
+                _ => {}
+            }
+            opening.there = Some(now_ms);
             self.opening = Some(opening);
         }
         // The app in front builds its picture anew: ours is over it until that is done.
@@ -778,19 +796,41 @@ impl ShellApp {
             opening.blank = true;
             self.opening = Some(opening);
         }
+        let failed = self.launch_failed(now_ms);
         let (state, screen) = (&self.state, self.stack.current());
+        let usual = &mut self.usual;
         let over = self.opening.as_mut().is_some_and(|o| {
-            let called_off = o.there.is_none()
-                && !o.remote
-                && (state.launch_failures != o.failures || screen != o.screen);
+            let called_off = o.there.is_none() && !o.remote && (failed || screen != o.screen);
             !state.connected
                 || state.video_gate_closed()
                 || called_off
-                || o.is_over(state, external, now_ms)
+                || o.is_over(state, external, now_ms, usual)
         });
         if over {
             self.opening = None;
         }
+    }
+
+    /// The daemon could not open the app that was tapped. When its picture is there it
+    /// says so by itself, in place of the message. `true`: there is no picture to say it.
+    fn launch_failed(&mut self, now_ms: u64) -> bool {
+        let failures = self.state.launch_failures;
+        let Some(opening) = &mut self.opening else {
+            return false;
+        };
+        if opening.failures == failures || opening.remote || opening.there.is_some() {
+            return false;
+        }
+        opening.failures = failures;
+        let failed = self.state.launch_failed.clone();
+        let Some((error, said)) = failed.filter(|(e, _)| !crate::words::is_overtaken(e)) else {
+            return true;
+        };
+        let shows = opening.refuse(crate::words::why_not_open(&error), now_ms);
+        if shows {
+            self.state.toasts.retain(|toast| toast.text != said);
+        }
+        !shows
     }
 
     /// The mark of an app that was asked for beside another one goes when the app is
@@ -1749,15 +1789,19 @@ impl ShellApp {
     /// Opens what no `--screen` names, for pictures of the demo. `false` when it does
     /// not know `name` either.
     pub fn show_page(&mut self, name: &str) -> bool {
-        let phase = match name {
-            "opening" => Some(AndroidPhase::Up),
-            "opening-start" => Some(AndroidPhase::Starting),
-            "opening-restart" => Some(AndroidPhase::Restarting),
-            "opening-stuck" => Some(AndroidPhase::Stuck),
+        let up = AndroidPhase::Up;
+        let opening = match name {
+            "opening" => Some((AppId::Waze, up)),
+            "opening-maps" => Some((AppId::GoogleMaps, up)),
+            "opening-youtube" => Some((AppId::YouTube, up)),
+            "opening-app" => Some((AppId::Android("org.example.podcasts".into()), up)),
+            "opening-start" => Some((AppId::Waze, AndroidPhase::Starting)),
+            "opening-restart" => Some((AppId::Waze, AndroidPhase::Restarting)),
+            "opening-stuck" => Some((AppId::Waze, AndroidPhase::Stuck)),
             _ => None,
         };
-        if let Some(phase) = phase {
-            self.show_opening(phase);
+        if let Some((app, phase)) = opening {
+            self.show_opening(app, phase);
             return true;
         }
         if self.show_places_page(name) {
@@ -1953,13 +1997,48 @@ impl ShellApp {
     }
 
     /// Shows the picture of an app that opens, without starting the app.
-    fn show_opening(&mut self, phase: AndroidPhase) {
+    fn show_opening(&mut self, app: AppId, phase: AndroidPhase) {
         let now = self.now_ms();
+        if matches!(app, AppId::Android(_)) && self.state.apps.iter().all(|a| a.id != app) {
+            self.state.apps.push(carlink_core::AppInfo {
+                id: app.clone(),
+                title: "Podcasts".to_owned(),
+                available: true,
+                running: false,
+            });
+        }
         self.state.android.phase = phase;
         self.state.android_since = now;
-        let mut opening = Opening::new(AppId::Waze, now, self.stack.current(), &self.state);
+        let mut opening = Opening::new(app, now, self.stack.current(), &self.state);
         opening.from = now;
         self.opening = Some(opening);
+    }
+
+    /// Holds the bar of an app that opens at a share, for pictures of the demo.
+    pub fn show_opening_at(&mut self, share: f32) {
+        if let Some(opening) = &mut self.opening {
+            opening.hold_at(share);
+        }
+    }
+
+    /// Lets the daemon refuse the app that opens, for pictures of the demo.
+    pub fn show_opening_failed(&mut self) {
+        self.show_event(carlink_core::ShellEvent::CommandFailed {
+            command: "launch".into(),
+            error: carlink_core::ServiceError::unavailable("no internet"),
+        });
+    }
+
+    /// The car shows our picture. On a bench there is none, but somebody looks.
+    fn is_seen(&self) -> bool {
+        matches!(self.transport, Transport::Demo { .. })
+            || self.state.link.phase == carlink_core::event::LinkPhase::Streaming
+    }
+
+    /// The picture of an app that opens goes over into the app, which shows through.
+    fn opening_leaves(&self) -> bool {
+        let now = self.motion.now();
+        !self.centre_is_ours() && self.opening.as_ref().is_some_and(|o| o.is_leaving(now))
     }
 
     /// How long until the screen needs the next redraw when nothing happens: what the
@@ -2012,7 +2091,7 @@ impl ShellApp {
             wait = wait.min(toast.left_ms(now_ms).max(1));
         }
         let opening = self.opening.as_ref();
-        if let Some(left) = opening.and_then(|o| o.next_ms(&self.state, now_ms)) {
+        if let Some(left) = opening.and_then(|o| o.next_ms(&self.state, now_ms, self.is_seen())) {
             wait = wait.min(left.max(1));
         }
         if let Some(left) = self.turn.wait(now_ms) {
@@ -2089,7 +2168,8 @@ pub fn unix_ms() -> u64 {
 
 impl eframe::App for ShellApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.state.ready() && !self.centre_is_ours() && self.opening.is_none() {
+        let through = self.opening.is_none() || self.opening_leaves();
+        if self.state.ready() && !self.centre_is_ours() && through {
             [0.0, 0.0, 0.0, 0.0]
         } else {
             let c = self.palette().background;
@@ -2212,7 +2292,7 @@ impl eframe::App for ShellApp {
         // Two separate questions: does the window need its full size (an overlay or
         // one of our screens is drawn), and is the centre ours to paint (opaque) or
         // an external app's (transparent, overlays only).
-        let ours = self.centre_is_ours() || self.opening.is_some();
+        let ours = self.centre_is_ours() || (self.opening.is_some() && !self.opening_leaves());
         let strip = !self.window_needs_full();
         self.sync_window_mode(&ctx, strip);
         let size_wait = self.hold_window_size(&ctx, now);
@@ -2262,7 +2342,7 @@ impl eframe::App for ShellApp {
                     }
                     self.draw_screen(ui, &layout, &palette, &mut actions, now);
                 }
-                self.draw_opening(ui, &layout, &mut actions, now);
+                self.draw_opening(ui, &layout, &mut actions);
             });
         self.enter_with_intro(&root, page);
         self.draw_intro(&root, &layout, &palette);
@@ -3022,6 +3102,19 @@ mod tests {
         assert!(app.opening.is_none() && app.sent.contains(&ShellCommand::GoHome));
     }
 
+    /// Goes on, 30 pictures a second, until the opening picture has gone over into the
+    /// app. When that was, ms.
+    fn uncovered(app: &mut ShellApp, from: u64) -> u64 {
+        for now in (from..from + 2_000).step_by(33) {
+            app.pump(now);
+            if app.opening.is_none() {
+                assert!(now - from >= OPENING_HOLD_MS, "too early for the windows");
+                return now;
+            }
+        }
+        panic!("the picture stays");
+    }
+
     #[test]
     fn an_app_opened_from_the_player_keeps_its_dark_colours_until_it_is_there() {
         for tapped in [true, false] {
@@ -3041,8 +3134,7 @@ mod tests {
             app.pump(1_000);
             assert!(app.opening.is_some());
             assert_eq!(app.palette(), Palette::DARK, "{tapped}");
-            app.pump(1_000 + OPENING_HOLD_MS);
-            assert!(app.opening.is_none());
+            uncovered(&mut app, 1_000);
             assert_eq!(app.palette(), Palette::LIGHT);
         }
     }
@@ -3065,10 +3157,10 @@ mod tests {
             assert!(app.window_needs_full(), "no strip yet");
             assert_eq!(app.clear_color(&egui::Visuals::dark())[3], 1.0);
             assert!(app.next_repaint(1_100) <= Duration::from_millis(150));
-            app.pump(1_000 + OPENING_HOLD_MS - 1);
-            assert!(app.opening.is_some());
-            app.pump(1_000 + OPENING_HOLD_MS);
-            assert!(app.opening.is_none() && !app.window_needs_full());
+            // Its bar runs to the end, and it fades. One that nobody saw is over sooner.
+            let end = uncovered(&mut app, 1_000) - 1_000;
+            assert!(end < if tapped { 750 } else { 300 }, "{end}");
+            assert!(!app.window_needs_full());
             assert_eq!(app.clear_color(&egui::Visuals::dark())[3], 0.0);
             // From one app to the next the window stays as it is.
             let next = AppId::GoogleMaps;
@@ -3110,8 +3202,8 @@ mod tests {
         app.pump(3_000);
         assert!(app.opening.is_some() && app.window_needs_full());
         android(&mut app, None, None);
-        app.pump(3_010);
-        assert!(app.opening.is_none() && !app.window_needs_full());
+        uncovered(&mut app, 3_010);
+        assert!(!app.window_needs_full());
     }
 
     #[test]
@@ -3144,9 +3236,8 @@ mod tests {
         app.pump(7_500);
         assert_eq!(app.opening_share_at(7_500), 1.0);
         fits(&mut app, None);
-        app.pump(8_000);
-        app.pump(8_010);
-        assert!(app.opening.is_none() && !app.window_needs_full());
+        uncovered(&mut app, 8_000);
+        assert!(!app.window_needs_full());
         // Word that it is over got lost: it does not stay, and does not come back.
         fits(&mut app, Some(AppId::Waze));
         app.pump(9_000);
@@ -3245,8 +3336,7 @@ mod tests {
             app.apply(UiAction::OpenApp(AppId::Waze));
             app.pump(now);
             assert!(app.opening.is_some(), "{round}");
-            app.pump(now + OPENING_HOLD_MS);
-            assert!(app.opening.is_none(), "{round}: Waze shows");
+            uncovered(&mut app, now);
             app.apply(UiAction::Home);
             app.pump(now + 5_000);
         }
@@ -3531,12 +3621,12 @@ mod tests {
             result: Ok(out), ..
         } = &mut answer
         {
-            out.reason = Some("Waze is still opening".into());
+            out.reason = Some("Waze is opening".into());
         }
         inject(&mut app, answer);
         app.pump(0);
         let toasts = &app.state.toasts;
-        assert!(toasts.iter().any(|t| t.text == "Waze is still opening"));
+        assert!(toasts.iter().any(|t| t.text == "Waze is opening"));
         // Nothing bare is uncovered meanwhile.
         assert!(app.centre_is_ours());
     }
@@ -4349,8 +4439,17 @@ mod tests {
             assert_eq!(next, Duration::ZERO, "it counts from the next picture on");
             told(&mut app);
             std::thread::sleep(Duration::from_millis(OPENING_HOLD_MS + 20));
-            let (through, _, clear) = told(&mut app);
-            assert_eq!((through, clear), (vec![], 0.0), "told once, before");
+            // The bar runs to its end, and the picture fades.
+            for left in (0..60).rev() {
+                let (through, _, clear) = told(&mut app);
+                assert!(through.is_empty(), "told once, before");
+                if app.opening.is_none() {
+                    assert_eq!(clear, 0.0);
+                    break;
+                }
+                assert!(left > 0, "the picture stays");
+                std::thread::sleep(Duration::from_millis(20));
+            }
             app.apply(UiAction::Home);
             assert_eq!(told(&mut app).0, [false]);
         }
@@ -4379,8 +4478,8 @@ mod tests {
         app.state.gates.video_allowed = true;
         app.pump(2_000);
         assert!(app.opening.is_some() && app.uncovers());
-        app.pump(2_000 + OPENING_HOLD_MS);
-        assert!(app.opening.is_none() && app.uncovers());
+        uncovered(&mut app, 2_000);
+        assert!(app.uncovers());
     }
 
     #[test]

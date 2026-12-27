@@ -78,6 +78,16 @@ pub fn is_out_of_date(error: &ServiceError) -> bool {
     error.message().contains("Something else was wanted")
 }
 
+/// Another app was wanted before this one was there: it did not fail.
+pub(crate) fn is_overtaken(error: &ServiceError) -> bool {
+    error.message().contains("chosen meanwhile")
+}
+
+/// What helps when an app did not open, unless that is just another try.
+pub(crate) fn why_not_open(error: &ServiceError) -> Option<String> {
+    Some(reason(error)).filter(|why| !why.starts_with("Try again"))
+}
+
 /// What the driver reads when a command failed. The daemon puts what was tried in
 /// front of the reason, with a colon between them.
 pub fn failure(error: &ServiceError) -> String {

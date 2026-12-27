@@ -114,6 +114,24 @@ pub fn app_colours(app: &AppId) -> (Color32, Color32) {
     (top.lerp_to_gamma(foot, 0.5), ink)
 }
 
+/// The light of an app that nobody knows a colour of.
+pub(crate) const PLAIN_LIGHT: Color32 = Color32::from_rgb(0x7F, 0xC4, 0xD8);
+
+/// The colour by which one knows an app, for the light and the bar while it opens. `None`
+/// for those that bring their own icon.
+pub(crate) fn app_light(app: &AppId) -> Option<Color32> {
+    let rgb = Color32::from_rgb;
+    match app {
+        AppId::Waze => Some(rgb(0x4A, 0xCD, 0xFB)),
+        AppId::GoogleMaps => Some(rgb(0x4D, 0x97, 0xFF)),
+        AppId::YouTube => Some(rgb(0xFF, 0x2D, 0x4E)),
+        AppId::Spotify => Some(rgb(0x1E, 0xD7, 0x60)),
+        // Its tile is black and white.
+        AppId::Starlink | AppId::StarlinkAccount => Some(rgb(0xD5, 0xDD, 0xF2)),
+        _ => None,
+    }
+}
+
 /// The least contrast of `ink` on any of `grounds`.
 fn clearest(ink: Color32, grounds: &[Color32]) -> f64 {
     let all = grounds.iter().map(|ground| contrast(ink, *ground));

@@ -952,7 +952,7 @@ mod tests {
                 assert!(l.beside_dock().contains(at), "{name} {w}x{h}");
                 let actions = tap(&l, at, |ui, a| {
                     app.draw_screen(ui, &l, &palette, a, 0);
-                    app.draw_opening(ui, &l, a, 0);
+                    app.draw_opening(ui, &l, a);
                     app.draw_overlays(ui, &l, &palette, a, 0);
                 });
                 let opened = actions.iter().any(|a| matches!(a, UiAction::OpenApp(_)));

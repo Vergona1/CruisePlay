@@ -1,30 +1,26 @@
 //! The picture between a tap on an app and the app itself. It also comes when the
-//! assistant, the phone page or the last drive opens an app, says when Android has to
-//! start first, and stays until the app has drawn something.
+//! assistant, the phone page or the last drive opens an app, and stays until the app has
+//! drawn something. While the app loads it shows its icon, its name and a bar
+//! ([`crate::progress`]), and never complains. Only an app that did not open says so.
 
 use carlink_core::{AndroidPhase, AppId, CallStatus, ToastLevel};
-use egui::{Align2, Color32, Painter, Rect, Ui, Vec2, pos2, vec2};
 
-use crate::app::{OPENING_HOLD_MS, OPENING_WAIT_MS, ShellApp, UiAction};
+use crate::app::{OPENING_HOLD_MS, OPENING_WAIT_MS, ShellApp};
 use crate::icons::IconKind;
-use crate::layout::Layout;
 use crate::motion;
+use crate::progress::{Progress, Step, Usual};
 use crate::screen::Screen;
-use crate::sizes::{self, home as size};
 use crate::state::ShellState;
-use crate::theme::{self, Palette};
 use crate::tiles;
-use crate::ui::home::paint_app;
-use crate::ui::widgets::{self, Look, hit};
 
-/// An app that is not there after this long gets its name on the screen, ms.
-const LABEL_MS: u64 = 2_000;
-/// After this long the user is offered a way out, ms. The start of Android does not
-/// count.
-const SLOW_MS: u64 = 8_000;
+mod picture;
+
+/// An app that is not there after this long did not open, ms. The start of Android does
+/// not count. The daemon mostly knows it earlier.
+const STUCK_MS: u64 = 45_000;
 /// A start of Android may take this long, ms. It needs about 30 s, twice that when it
 /// starts again for the size of the screen, and more while the car connects.
-const ANDROID_SLOW_MS: u64 = 100_000;
+const ANDROID_STUCK_MS: u64 = 100_000;
 /// An app in front that has not drawn yet is covered for so long at most, ms. The
 /// daemon looks and says at once when it has drawn, and gives up after 25 s: this only
 /// counts when word of that got lost.
@@ -34,9 +30,56 @@ const LEFT_MS: u64 = 2_000;
 /// The picture of an app that somebody else opens stays for so long at most, ms. The
 /// daemon gives up earlier: only word of that which got lost takes so long.
 const REMOTE_MS: u64 = 240_000;
-/// How much of the ground of an app that opens is the colour of the night; the rest
-/// is the colour of the app.
-const DARK: f32 = 0.85;
+/// The picture goes over into the app in this time, ms.
+pub(crate) const LEAVE_MS: u64 = 200;
+/// Between two pictures while the app loads, ms: 30 a second. The start of Android takes
+/// long and needs the processors, and nothing on the picture is fast then: 15 do.
+const STEP_MS: u64 = motion::STEP.as_millis() as u64;
+const CALM_STEP_MS: u64 = 2 * STEP_MS;
+
+/// How an app is shown while it opens. It is worked out once.
+#[derive(Debug, Clone, PartialEq)]
+struct Face {
+    /// The app whose tile it has.
+    tile: AppId,
+    icon: IconKind,
+    /// Empty when nobody knows its name.
+    title: String,
+}
+
+impl Face {
+    fn new(app: &AppId, state: &ShellState) -> Self {
+        // The account has no tile of its own.
+        let tile = match app {
+            AppId::StarlinkAccount => AppId::Starlink,
+            app => app.clone(),
+        };
+        let known = tiles::launcher_tiles(&state.apps);
+        let known = known.into_iter().find(|t| t.id == tile);
+        let title = match (&known, &tile) {
+            (Some(known), _) => known.title.clone(),
+            (None, AppId::Browser) => "Sign in".to_owned(),
+            (None, AppId::Android(package)) if package == "com.android.vending" => {
+                "Google Play".to_owned()
+            }
+            _ => String::new(),
+        };
+        Self {
+            icon: known.map_or(IconKind::App, |known| known.icon),
+            tile,
+            title,
+        }
+    }
+
+    /// What it says when the app did not open.
+    fn failed(&self) -> String {
+        match (&self.tile, self.title.as_str()) {
+            (AppId::Browser, _) => "The sign-in page did not open".to_owned(),
+            (_, "") => "The app did not open".to_owned(),
+            (_, title) => format!("{title} did not open"),
+        }
+    }
+}
 
 /// An external app that was started and is not in front yet.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,26 +102,20 @@ pub struct Opening {
     pub blank: bool,
     /// Since when nobody opens it any more, ms. Only for a remote one.
     pub left: Option<u64>,
-}
-
-/// What the picture says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Says {
-    /// Nothing yet.
-    Nothing,
-    /// The app opens.
-    Opens,
-    /// Android starts first.
-    AndroidStarts,
-    /// Something is wrong: a way out is offered.
-    AppIsSlow,
-    AndroidIsSlow,
-    AndroidIsStuck,
+    /// Since when it is clear that it does not open, ms.
+    failed: Option<u64>,
+    /// The daemon could not open it. Why, if that helps the driver.
+    refused: Option<Option<String>>,
+    progress: Progress,
+    face: Face,
+    /// The app whose picture was there before, and until when, ms.
+    before: Option<(Face, u64)>,
 }
 
 impl Opening {
     /// An app that was asked for now.
     pub(crate) fn new(app: AppId, now: u64, screen: Screen, state: &ShellState) -> Self {
+        let face = Face::new(&app, state);
         Self {
             app,
             since: now,
@@ -89,16 +126,77 @@ impl Opening {
             remote: false,
             blank: false,
             left: None,
+            failed: None,
+            refused: None,
+            progress: Progress::default(),
+            face,
+            before: None,
         }
+    }
+
+    /// Comes in place of the picture of another opening, which stays below it.
+    pub(crate) fn instead_of(&mut self, before: &Self, now_ms: u64) {
+        self.from = before.from;
+        if before.app != self.app {
+            self.before = Some((before.face.clone(), now_ms));
+        }
+    }
+
+    /// Its window is there already, and only has to be uncovered.
+    pub(crate) fn uncovers_at_once(&mut self) {
+        self.progress = Progress::whole();
+    }
+
+    /// The bar stands still at a share, for pictures of the demo.
+    pub(crate) fn hold_at(&mut self, share: f32) {
+        self.progress = Progress::held(share);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bar_at(&self, now_ms: u64) -> f32 {
+        self.progress.at(now_ms)
     }
 
     /// How much one sees of its picture. An app that was fast gets none.
     pub(crate) fn share(&self, now_ms: u64) -> f32 {
-        if !self.blank && self.there.is_some_and(|there| there <= self.from) {
+        if self.was_fast() {
             0.0
         } else {
             motion::opening(self.from, now_ms)
         }
+    }
+
+    fn was_fast(&self) -> bool {
+        !self.blank && self.there.is_some_and(|there| there <= self.from)
+    }
+
+    /// When the picture begins to go over into the app, ms: the bar is full then, and the
+    /// compositor has changed the windows.
+    fn goes(&self) -> Option<u64> {
+        let there = self.there? + OPENING_HOLD_MS;
+        if self.was_fast() {
+            return Some(there);
+        }
+        Some(there.max(self.progress.ends()?))
+    }
+
+    /// The app shows through the picture already.
+    pub(crate) fn is_leaving(&self, now_ms: u64) -> bool {
+        !self.was_fast() && self.goes().is_some_and(|at| now_ms >= at)
+    }
+
+    /// How much of the picture is left on its way out.
+    fn rest(&self, now_ms: u64) -> f32 {
+        let gone = |at| now_ms.saturating_sub(at) as f32 / LEAVE_MS as f32;
+        let gone = self.goes().map_or(0.0, gone).clamp(0.0, 1.0);
+        // Slow at both ends.
+        1.0 - gone * gone * (3.0 - 2.0 * gone)
+    }
+
+    /// When all of it is over, ms.
+    fn ends(&self) -> Option<u64> {
+        let leaves = if self.was_fast() { 0 } else { LEAVE_MS };
+        Some(self.goes()? + leaves)
     }
 
     /// The app has not drawn yet, or draws everything anew, and there is still time for it.
@@ -108,14 +206,44 @@ impl Opening {
             && self.there.is_some_and(|t| now_ms < t + DRAW_MS)
     }
 
-    /// Takes in what the daemon says. `true` when the picture is over. `external` says
-    /// that an app shows through.
-    pub(crate) fn is_over(&mut self, state: &ShellState, external: bool, now_ms: u64) -> bool {
+    /// Android starts, and the app waits for that. Since when, ms.
+    fn android_starts(&self, state: &ShellState) -> Option<u64> {
+        let starts = self.app.is_android() && state.android.phase.is_starting();
+        (starts && self.there.is_none()).then_some(state.android_since)
+    }
+
+    /// Takes in what the daemon says, for the bar and for what is said. `true` when the
+    /// picture is over. `external` says that an app shows through.
+    pub(crate) fn is_over(
+        &mut self,
+        state: &ShellState,
+        external: bool,
+        now_ms: u64,
+        usual: &mut Usual,
+    ) -> bool {
+        let app = &self.app;
         if let Some(there) = self.there {
             let blank = self.is_blank(state, now_ms);
             self.blank |= blank;
-            let shown = now_ms.saturating_sub(there) >= OPENING_HOLD_MS && !blank;
-            return !external || shown;
+            self.failed = None;
+            if blank {
+                let step = Step::Drawing;
+                self.progress.wait_for(step, app, there, now_ms, usual);
+            } else {
+                self.progress.finish(app, now_ms, usual);
+            }
+            return !external || (!blank && self.ends().is_some_and(|at| now_ms >= at));
+        }
+        let (step, began) = match self.android_starts(state) {
+            Some(since) => (Step::Android, since),
+            None if self.progress.has_begun() => (Step::App, now_ms),
+            None => (Step::App, self.since),
+        };
+        self.progress.wait_for(step, app, began, now_ms, usual);
+        if self.does_not_open(state, now_ms).0 {
+            self.failed.get_or_insert(now_ms);
+        } else {
+            self.failed = None;
         }
         if !self.remote {
             return false;
@@ -132,60 +260,64 @@ impl Opening {
         self.share(now_ms) <= 0.0 || now_ms.saturating_sub(left) >= LEFT_MS
     }
 
-    /// What it says, and when that changes if nothing happens, ms.
-    pub(crate) fn says(&self, state: &ShellState, now_ms: u64) -> (Says, Option<u64>) {
-        let label = self.since + LABEL_MS;
-        if self.there.is_some() {
-            return if now_ms < label {
-                (Says::Nothing, Some(label))
-            } else {
-                (Says::Opens, None)
-            };
+    /// The daemon could not open it. `false` when nobody has seen the picture yet: then
+    /// it need not come.
+    pub(crate) fn refuse(&mut self, why: Option<String>, now_ms: u64) -> bool {
+        self.refused = Some(why);
+        self.share(now_ms) > 0.0
+    }
+
+    /// Whether it failed or is truly stuck, and when that changes if nothing happens, ms.
+    fn does_not_open(&self, state: &ShellState, now_ms: u64) -> (bool, Option<u64>) {
+        if self.refused.is_some() {
+            return (true, None);
         }
-        let mut ready = self.since;
+        let mut stuck = self.since + STUCK_MS;
         if self.app.is_android() {
-            let (phase, since) = (state.android.phase, state.android_since);
-            match phase {
-                AndroidPhase::Stuck => return (Says::AndroidIsStuck, None),
+            let since = state.android_since;
+            match state.android.phase {
+                AndroidPhase::Stuck => return (true, None),
                 AndroidPhase::Starting | AndroidPhase::Restarting => {
-                    let slow = since + ANDROID_SLOW_MS;
-                    if now_ms >= slow {
-                        return (Says::AndroidIsSlow, None);
-                    }
-                    return (Says::AndroidStarts, Some(slow));
+                    stuck = since + ANDROID_STUCK_MS;
                 }
-                AndroidPhase::Up => ready = ready.max(since),
+                // The time of the app begins when Android is there.
+                AndroidPhase::Up => stuck = stuck.max(since + STUCK_MS),
                 AndroidPhase::Off => {}
             }
         }
-        let slow = ready + SLOW_MS;
-        if now_ms < label {
-            (Says::Nothing, Some(label))
-        } else if now_ms < slow {
-            (Says::Opens, Some(slow))
-        } else {
-            (Says::AppIsSlow, None)
-        }
+        let over = now_ms >= stuck;
+        (over, (!over).then_some(stuck))
     }
 
-    /// How long until something changes on it, ms.
-    pub(crate) fn next_ms(&self, state: &ShellState, now_ms: u64) -> Option<u64> {
+    /// How long until something changes on it, ms. `seen`: the car shows our screen;
+    /// without that nothing moves.
+    pub(crate) fn next_ms(&self, state: &ShellState, now_ms: u64, seen: bool) -> Option<u64> {
         let share = self.share(now_ms);
-        let fades = (share > 0.0 && share < 1.0).then_some(motion::STEP.as_millis() as u64);
+        let settled = |since: u64| now_ms.saturating_sub(since) >= picture::SETTLE_MS;
+        let moves = if !seen || share <= 0.0 || self.failed.is_some_and(settled) {
+            None
+        } else if self.android_starts(state).is_some() && settled(self.from) {
+            Some(CALM_STEP_MS)
+        } else {
+            Some(STEP_MS)
+        };
         let end = self.there.map(|there| {
             if self.is_blank(state, now_ms) {
-                there + DRAW_MS
-            } else {
-                // It is due when it is over.
-                (there + OPENING_HOLD_MS).max(now_ms)
+                return there + DRAW_MS;
             }
+            // It is due when it is over.
+            let ends = self.ends().into_iter().chain(self.goes());
+            ends.filter(|at| *at > now_ms).min().unwrap_or(now_ms)
         });
         let left = self.left.map(|left| (left + LEFT_MS).max(now_ms));
-        let words = self.says(state, now_ms).1;
+        let stuck = match self.there {
+            Some(_) => None,
+            None => self.does_not_open(state, now_ms).1,
+        };
         let last = (self.remote && self.there.is_none()).then_some(self.since + REMOTE_MS);
-        let later = [Some(self.from), words, last].into_iter().flatten();
+        let later = [Some(self.from), stuck, last].into_iter().flatten();
         let next = later.filter(|at| *at > now_ms).chain(end).chain(left).min();
-        fades.into_iter().chain(next.map(|at| at - now_ms)).min()
+        moves.into_iter().chain(next.map(|at| at - now_ms)).min()
     }
 }
 
@@ -227,7 +359,7 @@ impl ShellApp {
         let mut opening = Opening::new(app, now_ms, screen, &self.state);
         // In place of another one that shows already.
         if let Some(before) = self.opening.as_ref().filter(|o| o.share(now_ms) > 0.0) {
-            opening.from = before.from;
+            opening.instead_of(before, now_ms);
         }
         opening.remote = true;
         self.opening = Some(opening);
@@ -241,91 +373,6 @@ impl ShellApp {
         self.announced.clone_from(&self.state.android.opening);
         waited
     }
-
-    /// The picture between a tap on an app and the app itself, in the colour of the
-    /// app: always a dark one, like the strip beside it. It says what is opening when
-    /// that takes long. Until it is there our screen shows, and takes no taps.
-    pub(crate) fn draw_opening(&self, ui: &mut Ui, l: &Layout, a: &mut Vec<UiAction>, now_ms: u64) {
-        let Some(opening) = &self.opening else { return };
-        let area = l.beside_dock();
-        let _ = hit(ui, area, "opening");
-        let share = opening.share(self.motion.now());
-        if share <= 0.0 {
-            return;
-        }
-        let (p, painter) = (&Palette::DARK, ui.painter().clone());
-        let mark = motion::mark(ui);
-        painter.rect_filled(area, 0.0, ground(&painter, &opening.app));
-        let side = l.px(size::ICON);
-        let icon = Rect::from_center_size(area.center(), vec2(side, side));
-        let tiles = tiles::launcher_tiles(&self.state.apps);
-        // The account has no tile of its own.
-        let shown = match &opening.app {
-            AppId::StarlinkAccount => &AppId::Starlink,
-            app => app,
-        };
-        let tile = tiles.iter().find(|tile| tile.id == *shown);
-        let kind = tile.map_or(IconKind::App, |tile| tile.icon);
-        paint_app(&painter, shown, kind, icon, 1.0);
-        let title = tile.map_or("The app", |tile| tile.title.as_str());
-        let says = opening.says(&self.state, now_ms).0;
-        let text = match says {
-            Says::Nothing => {
-                motion::shift(ui, mark, Vec2::ZERO, share);
-                return;
-            }
-            Says::Opens if tile.is_none() => "Opening the app".to_owned(),
-            Says::Opens => format!("Opening {title}"),
-            // The driver waits for the app. What it needs is nothing to him.
-            Says::AndroidStarts => format!("{title} is getting ready"),
-            Says::AppIsSlow | Says::AndroidIsSlow => {
-                format!("{title} is taking longer than usual")
-            }
-            Says::AndroidIsStuck => format!("{title} can't open right now"),
-        };
-        let room = area.width() - l.px(80.0);
-        let line = |text: &str, below: f32, height: f32, colour: Color32| {
-            let height = l.text(height);
-            widgets::text(
-                &painter,
-                pos2(area.center().x, icon.bottom() + l.px(below)),
-                Align2::CENTER_CENTER,
-                &widgets::fit_text(&painter, text, height, room),
-                height,
-                colour,
-            );
-        };
-        line(&text, 70.0, sizes::HEADING, p.text);
-        if says == Says::AndroidStarts {
-            line("It opens by itself", 124.0, sizes::BODY, p.text_dim);
-        }
-        // The words come in with the picture.
-        motion::shift(ui, mark, Vec2::ZERO, share);
-        if matches!(
-            says,
-            Says::AppIsSlow | Says::AndroidIsSlow | Says::AndroidIsStuck
-        ) {
-            let each = vec2(l.px(260.0), l.touch(sizes::MAIN_TOUCH));
-            let aside = vec2((each.x + l.px(sizes::TOUCH_GAP)) / 2.0, 0.0);
-            let middle = pos2(area.center().x, icon.bottom() + l.px(180.0));
-            let size = l.text(sizes::CONTROL);
-            let again = Rect::from_center_size(middle - aside, each);
-            if widgets::pill(ui, again, "Try again", None, Look::Primary, p, size) {
-                a.push(UiAction::OpenApp(opening.app.clone()));
-            }
-            let home = Rect::from_center_size(middle + aside, each);
-            if widgets::pill(ui, home, "Home", None, Look::Normal, p, size) {
-                a.push(UiAction::Home);
-            }
-        }
-    }
-}
-
-/// The ground of the picture of an app that opens.
-fn ground(painter: &Painter, app: &AppId) -> Color32 {
-    let own = crate::app_icons::get(painter.ctx(), app);
-    let tile = own.map_or(theme::app_colours(app).0, |own| own.edge);
-    tile.lerp_to_gamma(Palette::DARK.background, DARK)
 }
 
 #[cfg(test)]
@@ -342,39 +389,70 @@ mod tests {
         Opening::new(app, 1_000, Screen::Home, state)
     }
 
-    #[test]
-    fn the_start_of_android_is_no_reason_to_try_again() {
-        let starts = Says::AndroidStarts;
-        let s = state(AndroidPhase::Starting, 500);
-        let waze = asked(AppId::Waze, &s);
-        // At once, and for long.
-        assert_eq!(waze.says(&s, 1_000), (starts, Some(100_500)));
-        assert_eq!(waze.says(&s, 100_499).0, starts);
-        assert_eq!(waze.says(&s, 100_500), (Says::AndroidIsSlow, None));
-        let s = state(AndroidPhase::Restarting, 500);
-        assert_eq!(waze.says(&s, 1_000).0, starts);
-        // The time of the app begins when Android is there.
-        let s = state(AndroidPhase::Up, 40_000);
-        assert_eq!(waze.says(&s, 40_000), (Says::Opens, Some(48_000)));
-        assert_eq!(waze.says(&s, 48_000), (Says::AppIsSlow, None));
-        let s = state(AndroidPhase::Stuck, 40_000);
-        assert_eq!(waze.says(&s, 40_000), (Says::AndroidIsStuck, None));
+    /// One look at it, as each picture has.
+    fn over(opening: &mut Opening, state: &ShellState, external: bool, now: u64) -> bool {
+        opening.is_over(state, external, now, &mut Usual::default())
     }
 
     #[test]
-    fn an_app_alone_says_its_name_and_then_offers_a_way_out() {
+    fn an_app_did_not_open_only_when_it_is_truly_stuck() {
+        let s = state(AndroidPhase::Starting, 500);
+        let waze = asked(AppId::Waze, &s);
+        let stuck = |opening: &Opening, s: &ShellState, now| opening.does_not_open(s, now);
+        assert_eq!(stuck(&waze, &s, 1_000), (false, Some(100_500)));
+        assert_eq!(stuck(&waze, &s, 100_499), (false, Some(100_500)));
+        assert_eq!(stuck(&waze, &s, 100_500), (true, None));
+        let s = state(AndroidPhase::Restarting, 500);
+        assert!(!stuck(&waze, &s, 100_499).0);
+        // The time of the app begins when Android is there.
+        let s = state(AndroidPhase::Up, 40_000);
+        assert_eq!(stuck(&waze, &s, 40_000), (false, Some(85_000)));
+        assert_eq!(stuck(&waze, &s, 85_000), (true, None));
+        // The daemon has given Android up.
+        let s = state(AndroidPhase::Stuck, 40_000);
+        assert_eq!(stuck(&waze, &s, 40_000), (true, None));
         // YouTube does not wait for Android.
         for (app, phase) in [
             (AppId::Waze, AndroidPhase::Up),
             (AppId::Waze, AndroidPhase::Off),
             (AppId::YouTube, AndroidPhase::Starting),
+            (AppId::YouTube, AndroidPhase::Stuck),
         ] {
             let s = state(phase, 0);
             let opening = asked(app, &s);
-            assert_eq!(opening.says(&s, 2_999), (Says::Nothing, Some(3_000)));
-            assert_eq!(opening.says(&s, 3_000), (Says::Opens, Some(9_000)));
-            assert_eq!(opening.says(&s, 9_000), (Says::AppIsSlow, None));
+            assert_eq!(stuck(&opening, &s, 45_999), (false, Some(46_000)));
+            assert_eq!(stuck(&opening, &s, 46_000), (true, None));
         }
+    }
+
+    #[test]
+    fn a_failure_is_told_in_plain_words() {
+        let s = ShellState::default();
+        let says = |app| asked(app, &s).face.failed();
+        assert_eq!(says(AppId::Waze), "Waze did not open");
+        assert_eq!(says(AppId::YouTube), "YouTube did not open");
+        assert_eq!(says(AppId::StarlinkAccount), "Starlink did not open");
+        assert_eq!(says(AppId::Browser), "The sign-in page did not open");
+        let unknown = AppId::Android("org.example.thing".into());
+        assert_eq!(says(unknown), "The app did not open");
+    }
+
+    #[test]
+    fn an_app_that_comes_after_all_takes_its_failure_back() {
+        let s = state(AndroidPhase::Up, 0);
+        let mut waze = asked(AppId::Waze, &s);
+        assert!(!over(&mut waze, &s, false, 46_000));
+        assert!(waze.failed.is_some());
+        waze.there = Some(47_000);
+        assert!(!over(&mut waze, &s, true, 47_000));
+        assert_eq!(waze.failed, None);
+        assert!(over(&mut waze, &s, true, 48_000));
+        // The daemon says no: the picture says it, if somebody sees it.
+        let mut waze = asked(AppId::Waze, &s);
+        assert!(!waze.clone().refuse(None, 1_050));
+        assert!(waze.refuse(None, 2_000));
+        assert!(!over(&mut waze, &s, false, 2_000));
+        assert_eq!(waze.failed, Some(2_000));
     }
 
     #[test]
@@ -384,21 +462,75 @@ mod tests {
         waze.there = Some(1_000);
         // It was fast: no picture, and an end after the usual time.
         assert_eq!(waze.clone().share(1_200), 0.0);
-        assert!(!waze.clone().is_over(&s, true, 1_249));
-        assert!(waze.clone().is_over(&s, true, 1_250));
+        assert!(!over(&mut waze.clone(), &s, true, 1_249));
+        let mut fast = waze.clone();
+        assert!(!over(&mut fast, &s, true, 1_000));
+        assert!(over(&mut fast, &s, true, 1_250));
         // It shows nothing yet: the picture comes after all.
         s.android.drawing = Some(AppId::Waze);
-        assert!(!waze.is_over(&s, true, 1_250));
+        assert!(!over(&mut waze, &s, true, 1_250));
         assert!(waze.share(1_300) > 0.0);
-        assert_eq!(waze.next_ms(&s, 2_900), Some(100), "its name");
-        assert_eq!(waze.next_ms(&s, 4_000), Some(DRAW_MS - 3_000));
-        assert!(!waze.is_over(&s, true, DRAW_MS + 999));
-        assert!(waze.clone().is_over(&s, true, DRAW_MS + 1_000), "enough");
-        assert!(waze.clone().is_over(&s, false, 2_000), "it has left");
+        assert!(!over(&mut waze, &s, true, DRAW_MS + 999));
+        assert!(waze.progress.at(DRAW_MS + 999) < 1.0);
+        assert!(!waze.is_leaving(DRAW_MS + 999));
+        assert!(over(&mut waze.clone(), &s, false, 2_000), "it has left");
+        // Enough: it goes over into the app, whatever that shows.
+        let mut late = waze.clone();
+        assert!(!over(&mut late, &s, true, DRAW_MS + 1_000));
+        let end = late.ends().unwrap();
+        assert!(end < DRAW_MS + 1_800, "{end}");
+        assert!(over(&mut late, &s, true, end));
         // Drawn. Another app does not count.
         s.android.drawing = Some(AppId::GoogleMaps);
-        assert_eq!(waze.next_ms(&s, 2_000), Some(0));
-        assert!(waze.is_over(&s, true, 2_000));
+        assert!(!over(&mut waze, &s, true, 3_000));
+        let end = waze.ends().unwrap();
+        assert!(over(&mut waze, &s, true, end));
+    }
+
+    #[test]
+    fn the_bar_is_full_before_the_picture_goes_and_then_it_only_fades() {
+        let s = state(AndroidPhase::Up, 0);
+        for there in [1_300, 3_000, 20_000] {
+            let mut tube = asked(AppId::YouTube, &s);
+            assert!(!over(&mut tube, &s, false, 1_000));
+            tube.there = Some(there);
+            let (mut rest, mut bar) = (1.0, 0.0);
+            let mut now = there;
+            while !over(&mut tube, &s, true, now) {
+                let next = (tube.rest(now), tube.progress.at(now));
+                assert!(next.0 <= rest && next.1 >= bar);
+                assert_eq!(tube.is_leaving(now), now >= tube.goes().unwrap());
+                if tube.is_leaving(now) {
+                    assert_eq!(next.1, 1.0, "the bar is not full at {now}");
+                } else {
+                    assert_eq!(next.0, 1.0);
+                }
+                (rest, bar) = next;
+                now += STEP_MS;
+            }
+            assert!(now - there < 700, "it holds up the app: {}", now - there);
+            assert!(rest < 0.2, "it breaks off: {rest}");
+        }
+    }
+
+    #[test]
+    fn nothing_moves_while_nobody_sees_it() {
+        let s = state(AndroidPhase::Up, 0);
+        let mut tube = asked(AppId::YouTube, &s);
+        over(&mut tube, &s, false, 1_000);
+        // Before it comes there is nothing to draw either.
+        assert_eq!(tube.next_ms(&s, 1_000, true), Some(OPENING_WAIT_MS));
+        assert_eq!(tube.next_ms(&s, 5_000, true), Some(STEP_MS));
+        assert_eq!(tube.next_ms(&s, 5_000, false), Some(41_000));
+        // A failure stands still.
+        over(&mut tube, &s, false, 46_000);
+        assert_eq!(tube.next_ms(&s, 46_100, true), Some(STEP_MS));
+        assert_eq!(tube.next_ms(&s, 46_000 + picture::SETTLE_MS, true), None);
+        // The start of Android gets half the pictures.
+        let s = state(AndroidPhase::Starting, 0);
+        let mut waze = asked(AppId::Waze, &s);
+        over(&mut waze, &s, false, 1_000);
+        assert_eq!(waze.next_ms(&s, 5_000, true), Some(CALM_STEP_MS));
     }
 
     #[test]
@@ -407,22 +539,22 @@ mod tests {
         s.android.opening = Some(AppId::Waze);
         let mut waze = asked(AppId::Waze, &s);
         waze.remote = true;
-        assert!(!waze.is_over(&s, false, 60_000));
+        assert!(!over(&mut waze, &s, false, 40_000));
         s.android.opening = None;
         // It comes to the front a moment later, or not at all.
-        assert!(!waze.is_over(&s, false, 60_000));
-        assert_eq!(waze.next_ms(&s, 60_000), Some(LEFT_MS));
-        assert!(!waze.is_over(&s, false, 61_999));
-        assert!(waze.clone().is_over(&s, false, 62_000));
+        assert!(!over(&mut waze, &s, false, 40_000));
+        assert_eq!(waze.next_ms(&s, 40_000, false), Some(LEFT_MS));
+        assert!(!over(&mut waze, &s, false, 41_999));
+        assert!(over(&mut waze.clone(), &s, false, 42_000));
         s.android.opening = Some(AppId::Waze);
-        assert!(!waze.is_over(&s, false, 62_000));
+        assert!(!over(&mut waze, &s, false, 42_000));
         assert_eq!(waze.left, None);
         // Word of its end may get lost.
-        assert!(!waze.is_over(&s, false, REMOTE_MS + 999));
-        assert_eq!(waze.next_ms(&s, REMOTE_MS + 900), Some(100));
-        assert!(waze.clone().is_over(&s, false, REMOTE_MS + 1_000));
+        assert!(!over(&mut waze, &s, false, REMOTE_MS + 999));
+        assert_eq!(waze.next_ms(&s, REMOTE_MS + 900, false), Some(100));
+        assert!(over(&mut waze.clone(), &s, false, REMOTE_MS + 1_000));
         // Before one sees it, it need not come.
         s.android.opening = None;
-        assert!(waze.is_over(&s, false, 1_100));
+        assert!(over(&mut waze, &s, false, 1_100));
     }
 }

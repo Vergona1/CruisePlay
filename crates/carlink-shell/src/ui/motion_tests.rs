@@ -518,33 +518,59 @@ fn slow() -> Reel {
 /// When the opening picture changes by itself.
 fn next_change(reel: &Reel) -> Option<u64> {
     let opening = reel.app.opening.as_ref().expect("the opening");
-    opening.next_ms(&reel.app.state, reel.now)
+    opening.next_ms(&reel.app.state, reel.now, true)
+}
+
+/// What nobody wants to read while an app loads.
+fn complains(reel: &Reel) -> Option<&'static str> {
+    let words = [
+        "Waze is taking longer than usual",
+        "Waze did not open",
+        "Waze is getting ready",
+        "Waze can't open right now",
+        "Try again",
+    ];
+    words.into_iter().find(|w| reel.find(w).is_some())
+}
+
+/// How full the bar of the opening picture is.
+fn bar(reel: &Reel) -> f32 {
+    let opening = reel.app.opening.as_ref().expect("the opening");
+    opening.bar_at(reel.now)
 }
 
 #[test]
-fn the_opening_picture_says_calmly_that_the_app_gets_ready() {
-    let words = "Waze is getting ready";
+fn the_start_of_android_is_calm_and_says_that_the_app_opens_by_itself() {
     for page in ["opening-start", "opening-restart"] {
         let mut reel = Reel::new();
         reel.app.show_page(page);
-        // The words come in with the picture, and stay.
+        // The bar begins with the first picture.
+        reel.step();
+        let mut before = bar(&reel);
+        // The line comes in with the picture, and stays.
         for ms in [300, 8_000, 80_000] {
             reel.draw(ms, vec![]);
-            assert_eq!(reel.find(words).map(|w| w.1), Some(1.0), "{words}");
+            assert_eq!(reel.find("Waze").map(|w| w.1), Some(1.0));
             assert!(reel.find("It opens by itself").is_some());
-            assert!(reel.find("Try again").is_none());
+            assert_eq!(complains(&reel), None);
+            assert!(bar(&reel) > before && bar(&reel) < 1.0);
+            before = bar(&reel);
         }
-        assert!(reel.wait > STEP * 2, "nothing moves");
+        assert!(reel.wait >= STEP, "too many pictures: {:?}", reel.wait);
     }
     let mut reel = Reel::new();
     reel.app.show_page("opening-stuck");
-    reel.draw(300, vec![]);
-    assert!(reel.find("Waze can't open right now").is_some());
+    // The failure is worked out with the first picture, and settles in.
+    for _ in 0..30 {
+        reel.step();
+    }
+    assert!(reel.find("Waze did not open").is_some());
     assert!(reel.find("Try again").is_some());
+    reel.rest();
 }
 
 #[test]
-fn a_slow_app_says_so_and_then_offers_a_way_out() {
+fn a_slow_app_only_loads_and_never_complains() {
     let mut reel = slow();
     reel.draw(100, vec![]);
     assert_eq!(picture(&reel), 0.0);
@@ -555,18 +581,25 @@ fn a_slow_app_says_so_and_then_offers_a_way_out() {
     reel.draw(150, vec![]);
     assert_eq!(picture(&reel), 1.0);
     assert!(reel.find("Google Maps").is_none(), "home is still drawn");
-    assert!(reel.find("Opening Waze").is_none());
-    // Nothing until the words come.
-    let next = next_change(&reel);
-    assert_eq!(next, Some(1_700));
-    reel.draw(1_700, vec![]);
-    assert!(reel.find("Opening Waze").is_some());
-    let next = next_change(&reel);
-    assert_eq!(next, Some(6_000));
-    reel.draw(6_000, vec![]);
-    assert!(reel.find("Waze is taking longer than usual").is_some());
-    let next = next_change(&reel);
-    assert_eq!(next, None);
+    assert!(reel.find("Waze").is_some());
+    let mut before = bar(&reel);
+    for _ in 0..43 {
+        reel.draw(1_000, vec![]);
+        assert_eq!(complains(&reel), None, "after {} ms", reel.now);
+        assert!(reel.find("Home").is_none());
+        assert!(bar(&reel) > before && bar(&reel) < 1.0);
+        assert_eq!(next_change(&reel), Some(STEP.as_millis() as u64));
+        before = bar(&reel);
+    }
+}
+
+#[test]
+fn an_app_that_is_truly_stuck_did_not_open_and_can_be_tried_again() {
+    let mut reel = slow();
+    reel.draw(45_000, vec![]);
+    reel.draw(1_000, vec![]);
+    assert!(reel.find("Waze did not open").is_some());
+    assert_eq!(next_change(&reel), None);
     // Another try starts from the beginning, below the same picture.
     let launches = |reel: &Reel| {
         let launch = |c: &&ShellCommand| matches!(c, ShellCommand::Launch { app: AppId::Waze });
@@ -579,14 +612,65 @@ fn a_slow_app_says_so_and_then_offers_a_way_out() {
     assert_eq!(launches(&reel), before + 1);
     assert_eq!(picture(&reel), 1.0);
     reel.step();
-    assert!(reel.find("Try again").is_none());
+    assert_eq!(complains(&reel), None);
+}
+
+#[test]
+fn an_app_that_the_daemon_refuses_says_it_in_its_picture() {
+    let mut reel = slow();
+    reel.draw(1_000, vec![]);
+    let toasts = reel.app.state.toasts.len();
+    reel.app.show_opening_failed();
+    reel.step();
+    reel.draw(1_000, vec![]);
+    assert!(reel.find("Waze did not open").is_some());
+    assert!(reel.find("There is no internet").is_some());
+    assert_eq!(reel.app.state.toasts.len(), toasts, "it is said twice");
+    assert_eq!(next_change(&reel), None);
+}
+
+#[test]
+fn a_second_app_takes_over_the_picture_of_the_first() {
+    let mut reel = slow();
+    reel.step();
+    reel.draw(2_000, vec![]);
+    assert!(bar(&reel) > 0.2);
+    let now = reel.now;
+    let state = &reel.app.state;
+    let screen = reel.app.stack.current();
+    let mut next = super::opening::Opening::new(AppId::GoogleMaps, now, screen, state);
+    let before = reel.app.opening.take().expect("the first");
+    next.instead_of(&before, now);
+    reel.app.opening = Some(next);
+    // No gap: the ground stays, and the bar begins anew.
+    for _ in 0..10 {
+        reel.step();
+        assert_eq!(picture(&reel), 1.0);
+        assert!(reel.find("Waze").is_none());
+    }
+    assert!(bar(&reel) < 0.2);
+    assert_eq!(reel.find("Google Maps").map(|w| w.1), Some(1.0));
+}
+
+#[test]
+fn without_motion_the_picture_only_has_its_bar() {
+    let mut reel = slow();
+    let value = serde_json::to_value(true).expect("a value");
+    let key = "shell.reduce_motion".into();
+    reel.app.send(ShellCommand::SetSetting { key, value });
+    reel.draw(1_000, vec![]);
+    let before = bar(&reel);
+    let place = reel.at("Waze");
+    reel.draw(1_000, vec![]);
+    assert!(bar(&reel) > before);
+    assert_eq!(reel.at("Waze"), place);
 }
 
 #[test]
 fn home_leaves_an_app_that_does_not_come() {
     let mut reel = slow();
-    reel.draw(8_010, vec![]);
-    reel.draw(200, vec![]);
+    reel.draw(45_010, vec![]);
+    reel.draw(1_000, vec![]);
     let home = reel.at("Home") + vec2(4.0, 4.0);
     reel.finger(home, Some(true));
     reel.finger(home, Some(false));

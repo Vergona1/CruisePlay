@@ -29,6 +29,8 @@ pub struct AppIcon {
     pub picture: TextureHandle,
     /// The colour at its edge, which fills the corners around the disc.
     pub edge: Color32,
+    /// The colour by which one knows it.
+    pub tone: Color32,
 }
 
 impl std::fmt::Debug for AppIcon {
@@ -86,6 +88,7 @@ pub fn get(ctx: &Context, app: &AppId) -> Option<AppIcon> {
     let loaded = home().and_then(|home| load(&home.join(folder), name));
     // Not inside `data_mut`: loading a texture locks the context too.
     let icon = loaded.map(|(image, edge)| AppIcon {
+        tone: tone(&image, edge),
         picture: ctx.load_texture(name, image, TextureOptions::LINEAR),
         edge,
     });
@@ -98,6 +101,30 @@ pub fn get(ctx: &Context, app: &AppId) -> Option<AppIcon> {
         icons.insert(name.to_owned(), now);
     });
     icon
+}
+
+/// The mean of the colours of a picture, where a strong one counts the most. A picture
+/// without any has the colour of its edge.
+fn tone(image: &ColorImage, edge: Color32) -> Color32 {
+    let mut sum = [0_u64; 4];
+    // Every third pixel tells the same.
+    for pixel in image.pixels().iter().step_by(3).filter(|p| p.a() > 250) {
+        let rgb = [pixel.r(), pixel.g(), pixel.b()];
+        let (least, most) = (rgb.iter().min(), rgb.iter().max());
+        let strong = u64::from(most.zip(least).map_or(0, |(most, least)| most - least));
+        // Gray and nearly gray say nothing.
+        let weight = if strong < 40 { 0 } else { strong * strong };
+        for (sum, part) in sum.iter_mut().zip(rgb) {
+            *sum += u64::from(part) * weight;
+        }
+        sum[3] += weight;
+    }
+    let part = |i: usize| (sum[i] / sum[3].max(1)) as u8;
+    if sum[3] == 0 {
+        edge
+    } else {
+        Color32::from_rgb(part(0), part(1), part(2))
+    }
 }
 
 fn home() -> Option<PathBuf> {

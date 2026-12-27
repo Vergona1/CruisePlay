@@ -243,6 +243,8 @@ pub struct ShellState {
     pub android_since: u64,
     /// `launch` commands that failed.
     pub launch_failures: u64,
+    /// Why the last of them did, and the message that said it.
+    pub(crate) launch_failed: Option<(ServiceError, String)>,
     /// The same for calls that were not placed.
     pub dial_failures: u64,
     /// The same for the other call commands, such as an answer.
@@ -379,6 +381,7 @@ impl Default for ShellState {
             android: AndroidStatus::default(),
             android_since: 0,
             launch_failures: 0,
+            launch_failed: None,
             dial_failures: 0,
             call_failures: 0,
             contacts_changed: 0,
@@ -666,7 +669,10 @@ impl ShellState {
                     // It was not even tried.
                     self.wifi.joining = None;
                 }
-                self.launch_failures += u64::from(command == "launch" || command == "restart_app");
+                if command == "launch" || command == "restart_app" {
+                    self.launch_failures += 1;
+                    self.launch_failed = Some((error.clone(), crate::words::failure(&error)));
+                }
                 self.dial_failures += u64::from(command == "call.dial" || command == "call");
                 self.call_failures +=
                     u64::from(command.starts_with("call") && command != "call.read_lists");

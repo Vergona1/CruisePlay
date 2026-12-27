@@ -26,6 +26,7 @@ pub mod motion;
 mod music_pages;
 pub mod photos;
 pub mod pins;
+mod progress;
 pub mod screen;
 pub mod search;
 pub mod sizes;
