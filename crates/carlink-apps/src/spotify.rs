@@ -1621,6 +1621,11 @@ impl MusicPlayer for SpotifyPlayer {
         if let Some(player) = self.local().await {
             return player.send(LocalCommand::Pause);
         }
+        if let Some(player) = self.local.get().filter(|player| player.online()) {
+            // A list that is still on its way here must not start after this. A player
+            // without one ignores it.
+            let _ = player.send(LocalCommand::Pause);
+        }
         let device = self.device_id().await?;
         self.api(
             reqwest::Method::PUT,

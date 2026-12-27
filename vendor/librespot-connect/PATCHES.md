@@ -48,6 +48,8 @@ What plays, and what comes next:
   as it was: list, options, next songs and queue. The old list was thrown away first.
   `SpircView::loads_failed` counts it. A device that is not the active one becomes it with
   the load, and only when the list is there: the music of the phone does not stop for nothing.
+- `spirc.rs`, `load_unless_replaced`: a pause, another list or the end of the session does not
+  wait for a slow list, and nothing of that one is left. Other commands wait for it in their order.
 - `spirc.rs`, `show_state`: tells the player shuffle and repeat after the work and only
   when they changed. They were told before it, or not at all for a new list, a transfer
   and a skip while one song repeats.

@@ -35,6 +35,7 @@ use futures_util::StreamExt;
 use librespot_protocol::context_page::ContextPage;
 use protobuf::MessageField;
 use std::{
+    collections::VecDeque,
     future::Future,
     sync::atomic::{AtomicUsize, Ordering},
     sync::Arc,
@@ -153,6 +154,8 @@ struct SpircTask {
     user_attributes_mutation: BoxedStreamResult<UserAttributesMutation>,
 
     commands: Option<mpsc::UnboundedReceiver<SpircCommand>>,
+    /// commands that came while a list was loaded, in their order
+    waiting: VecDeque<SpircCommand>,
     player_events: Option<PlayerEventChannel>,
 
     context_resolver: ContextResolver,
@@ -338,6 +341,7 @@ impl Spirc {
             user_attributes_update,
             user_attributes_mutation,
             commands: Some(cmd_rx),
+            waiting: VecDeque::new(),
             player_events: Some(player_events),
 
             context_resolver: ContextResolver::new(session.clone()),
@@ -597,6 +601,7 @@ impl SpircTask {
 
         while !self.session.is_invalid() && !self.shutdown {
             let commands = self.commands.as_mut();
+            let waiting = &mut self.waiting;
             let player_events = self.player_events.as_mut();
 
             // when state and volume update have a higher priority than context resolving
@@ -659,7 +664,12 @@ impl SpircTask {
                     session_update,
                     match |session_update| self.handle_session_update(session_update)
                 },
-                cmd = async { commands?.recv().await }, if commands.is_some() && self.connect_established => if let Some(cmd) = cmd {
+                cmd = async {
+                    match waiting.pop_front() {
+                        Some(cmd) => Some(cmd),
+                        None => commands?.recv().await,
+                    }
+                }, if commands.is_some() && self.connect_established => if let Some(cmd) = cmd {
                     if let Err(e) = self.handle_command(cmd).await {
                         debug!("could not dispatch command: {e}");
                     }
@@ -884,7 +894,10 @@ impl SpircTask {
             SpircCommand::SetPosition(position) => self.handle_seek(position),
             SpircCommand::SetVolume(volume) => self.set_volume(volume),
             SpircCommand::Load(command) => {
-                let loaded = self.handle_load(command, None, None).await;
+                let Some(loaded) = self.load_unless_replaced(command).await else {
+                    debug!("something else was wanted before the list was there");
+                    return Ok(());
+                };
                 if loaded.is_err() {
                     self.view.send_modify(|view| view.loads_failed += 1);
                 }
@@ -1602,6 +1615,55 @@ impl SpircTask {
                 self.transfer_state,
             ) = before;
         }
+        loaded
+    }
+
+    /// Loads a list. A pause, another list or the end of the session does not wait for it:
+    /// then everything stays as it was, and this gives `None`.
+    async fn load_unless_replaced(&mut self, cmd: LoadRequest) -> Option<Result<(), Error>> {
+        let Some(mut commands) = self.commands.take() else {
+            return Some(self.handle_load(cmd, None, None).await);
+        };
+        let before = (
+            self.connect_state.clone(),
+            self.context_resolver.clone(),
+            self.transfer_state.clone(),
+        );
+        let mut waiting = std::mem::take(&mut self.waiting);
+        let ends = |cmd: &SpircCommand| {
+            matches!(
+                cmd,
+                SpircCommand::Pause
+                    | SpircCommand::Load(_)
+                    | SpircCommand::Disconnect { .. }
+                    | SpircCommand::Shutdown
+            )
+        };
+        let loaded = {
+            let load = self.handle_load(cmd, None, None);
+            tokio::pin!(load);
+            loop {
+                if waiting.iter().any(ends) {
+                    break None;
+                }
+                tokio::select! {
+                    // a list that is known already is there at once
+                    biased;
+                    loaded = &mut load => break Some(loaded),
+                    Some(cmd) = commands.recv() => waiting.push_back(cmd),
+                }
+            }
+        };
+        if loaded.is_none() {
+            // all that waits for an answer comes before the player hears of the new list
+            (
+                self.connect_state,
+                self.context_resolver,
+                self.transfer_state,
+            ) = before;
+        }
+        self.commands = Some(commands);
+        self.waiting = waiting;
         loaded
     }
 

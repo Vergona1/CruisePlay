@@ -125,6 +125,7 @@ fn task() -> (SpircTask, Spirc, PlayerEventChannel) {
         user_attributes_update: Box::pin(pending()),
         user_attributes_mutation: Box::pin(pending()),
         commands: Some(rx),
+        waiting: VecDeque::new(),
         player_events: None,
         context_resolver,
         shutdown: false,
@@ -399,6 +400,44 @@ async fn only_a_list_that_comes_makes_this_the_active_device() {
     bench.plays(LIST, plain()).await;
     assert!(bench.view().active);
     assert_eq!(bench.now(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_or_another_list_does_not_wait_for_a_slow_one() {
+    let slow = || LoadRequest::from_context_uri(LOST.into(), shuffled());
+    let moment = || sleep(Duration::from_millis(500));
+    let mut bench = Bench::new().await;
+    bench.plays(LIST, at(4)).await;
+    bench.spirc.load(slow()).unwrap();
+    moment().await;
+    // This waits, as it is meant for the new list
+    bench.spirc.repeat(true).unwrap();
+    moment().await;
+    assert!(!bench.view().repeat_context);
+    let other = LoadRequest::from_context_uri(LONG.into(), plain());
+    bench.spirc.load(other).unwrap();
+    bench.settle().await;
+    assert_eq!(bench.view().context_uri.as_deref(), Some(LONG));
+    assert_eq!((bench.now(), bench.view().loads_failed), (0, 0));
+
+    let (mut task, spirc, _told) = task();
+    let list = LoadRequest::from_context_uri(LIST.into(), at(4));
+    task.handle_load(list, None, None).await.unwrap();
+    spirc.pause().unwrap();
+    let began = Instant::now();
+    task.handle_command(SpircCommand::Load(slow()))
+        .await
+        .unwrap();
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(task.connect_state.context_uri(), LIST);
+    let waits = task.waiting.pop_front().unwrap();
+    assert!(matches!(waits, SpircCommand::Pause));
+    // nobody answers its state update here
+    let _ = task.handle_command(waits).await;
+    assert!(matches!(
+        task.play_status,
+        SpircPlayStatus::LoadingPause { .. }
+    ));
 }
 
 #[tokio::test(start_paused = true)]
