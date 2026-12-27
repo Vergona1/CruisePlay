@@ -44,7 +44,7 @@ impl Rig {
         tokio::task::yield_now().await;
         let _one = directions.writing.lock().await;
         let bytes = fsutil::read_optional(&directions.file).unwrap()?;
-        Some(serde_json::from_slice::<Note>(&bytes).unwrap().mark)
+        serde_json::from_slice::<Note>(&bytes).unwrap().mark
     }
 }
 
@@ -62,6 +62,7 @@ const GONE: LinkDownReason = LinkDownReason::TransportClosed;
 #[tokio::test(start_paused = true)]
 async fn a_car_that_refuses_gets_no_turns_until_a_tap_or_another_build() {
     let rig = Rig::new();
+    rig.told(VehicleSample::Gear(Gear::Drive));
     let first = rig.start("a");
     let connection = trial(&first).await;
     assert_eq!(rig.noted(&first).await, Some(Mark::Trying), "noted before");
@@ -170,13 +171,117 @@ async fn a_trial_is_passed_when_the_car_took_the_turns_and_carplay_goes_on() {
     assert_eq!(rig.noted(&directions).await, None);
     assert!(directions.may_tell(connection).await);
     // On the road a car that ends the link long after a turn has other reasons.
-    rig.told(VehicleSample::SpeedMps(20.0));
+    rig.told(VehicleSample::Gear(Gear::Drive));
     tokio::time::sleep(RIGHT_AFTER).await;
     directions.link_down(connection, &RESET);
-    assert!(!directions.held());
+    assert_eq!(rig.noted(&directions).await, None);
+    assert!(directions.may_tell(connection).await);
+}
+
+/// The trial of `connection` is passed.
+async fn pass(directions: &Arc<Directions>, connection: u64) {
+    directions.taken(connection);
+    tokio::time::sleep(TRIAL).await;
+    directions.look(connection, None);
     directions.told(connection);
-    directions.link_down(connection, &RESET);
-    assert!(directions.held());
+}
+
+/// A connection without turns that runs well.
+async fn without_turns(directions: &Arc<Directions>) {
+    let without = directions.connect();
+    assert!(!directions.may_tell(without).await);
+    let streams = Some(Instant::now());
+    tokio::time::sleep(TRIAL).await;
+    directions.look(without, streams);
+    directions.let_go(without).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_single_break_on_the_road_after_the_trial_does_not_stop_turns_for_good() {
+    let rig = Rig::new();
+    rig.told(VehicleSample::Gear(Gear::Drive));
+    for proven in [true, false] {
+        let mut directions = rig.start(if proven { "a" } else { "b" });
+        let connection = trial(&directions).await;
+        pass(&directions, connection).await;
+        directions.link_down(connection, &RESET);
+        // The rest of the same break.
+        directions.broke(connection, Break::Unclear);
+        directions.link_down(connection, &RESET);
+        directions.let_go(connection).await;
+        assert!(!directions.held());
+        assert_eq!(rig.noted(&directions).await, Some(Mark::Paused));
+
+        without_turns(&directions).await;
+        assert_eq!(rig.noted(&directions).await, Some(Mark::OnceMore));
+        // The first break is remembered over a start, until turns went on for long.
+        directions = rig.start(if proven { "a" } else { "b" });
+        let connection = trial(&directions).await;
+        pass(&directions, connection).await;
+        if proven {
+            tokio::time::sleep(PROVEN).await;
+            directions.look(connection, None);
+            directions.told(connection);
+        }
+        directions.link_down(connection, &RESET);
+        assert_eq!(directions.held(), !proven);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_car_that_leaves_right_after_a_turn_on_the_road_counts_too() {
+    let rig = Rig::new();
+    let directions = rig.start("a");
+    let connection = trial(&directions).await;
+    pass(&directions, connection).await;
+    rig.told(VehicleSample::SpeedMps(20.0));
+    directions.link_down(connection, &GONE);
+    assert_eq!(rig.noted(&directions).await, Some(Mark::Paused));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_after_a_break_tries_again_and_can_pass() {
+    let rig = Rig::new();
+    let directions = rig.start("a");
+    let connection = trial(&directions).await;
+    // Said once for each link, before CarPlay lost its picture.
+    directions.taken(connection);
+    directions.broke(connection, Break::Unclear);
+    directions.try_again();
+    assert!(directions.may_tell(connection).await);
+    directions.told(connection);
+    tokio::time::sleep(TRIAL).await;
+    directions.look(connection, None);
+    assert_eq!(rig.noted(&directions).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_that_the_car_starts_over_has_a_new_trial() {
+    let rig = Rig::new();
+    let directions = rig.start("a");
+    let connection = trial(&directions).await;
+    pass(&directions, connection).await;
+    directions.restarted(connection);
+    assert!(directions.may_tell(connection).await);
+    assert_eq!(rig.noted(&directions).await, Some(Mark::Trying));
+    directions.told(connection);
+    directions.restarted(connection);
+    assert!(!directions.may_tell(connection).await);
+    assert_eq!(rig.noted(&directions).await, Some(Mark::Paused));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_route_that_ends_while_its_trial_is_noted_was_none() {
+    let rig = Rig::new();
+    let directions = rig.start("a");
+    let connection = directions.connect();
+    assert!(directions.may_tell(connection).await);
+    directions.untold(connection);
+    assert_eq!(rig.noted(&directions).await, None);
+    assert!(directions.may_tell(connection).await);
+    directions.told(connection);
+    directions.untold(connection);
+    assert_eq!(rig.noted(&directions).await, Some(Mark::Trying));
 }
 
 #[tokio::test(start_paused = true)]

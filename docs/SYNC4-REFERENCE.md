@@ -274,7 +274,7 @@ After `AA05` we send, in this order: `4E0C`, `4E0A`, `4E09`, `4E0E`, `FFFA`, `A1
   right, 49 and 50 slight left and right. **Units**: 0 km, 1 miles, 2 m, 4 feet.
 - We send new turns first, then the overview, once a second at most and ten turns at most. 13 holds only the turn to show now. 14 is one more than the
   highest number so far, because an open source receiver, [LIVI](https://github.com/f-io/LIVI), drops every turn from the count on and every turn
-  before the first in the list. Whether SYNC 4 does the same is ASSUMED.
+  before the first in the list. It does so at each message, so a count that grows goes out alone before the new `5202`. Whether SYNC 4 does the same is ASSUMED.
 - **19 and 20** go out only when the car set flag 1 or 2 in `5200` (SEEN: it sets 1, 2 and 5). We have nothing for 5, the charge of an electric car.
 - **State 0** takes a route off the displays: at once when the app stops telling it, 5 s after the last telling, and 10 s after "arrived".
 - One message at a time, and only while nothing else waits or is unacknowledged. All other messages go first.

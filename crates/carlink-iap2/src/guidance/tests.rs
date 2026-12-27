@@ -286,19 +286,20 @@ fn a_passed_turn_leaves_the_list_and_only_new_turns_are_told() {
     route.turns.push(turn(TurnKind::Arrive, "TEST End"));
     rig.route(Some(route.clone()));
     let told = rig.told();
-    assert_eq!(shape(&told), [(TURN, 1), (UPDATE, 1)]);
-    assert_eq!(told[0].u16_value(1), Some(2));
-    assert_eq!(told[0].u8_value(3), Some(12));
-    assert_eq!(list(&told[1]), [1]);
-    assert_eq!(told[1].u16_value(update::TURN_COUNT), Some(3));
+    assert_eq!(shape(&told), [(UPDATE, 1), (TURN, 1), (UPDATE, 1)]);
+    assert_eq!(told[0].u16_value(update::TURN_COUNT), Some(3));
+    assert_eq!(told[0].params.len(), 2, "the count goes ahead alone");
+    assert_eq!(told[1].u16_value(1), Some(2));
+    assert_eq!(told[1].u8_value(3), Some(12));
+    assert_eq!(list(&told[2]), [1]);
     // A turn whose direction is lost is told again, without an arrow and with a
     // number of its own.
     rig.wait(1_000);
     route.turns[0].kind = TurnKind::Unknown;
     rig.route(Some(route));
     let told = rig.told();
-    assert_eq!(told[0].u8_value(3), Some(0));
-    assert_eq!(told[0].text_value(4).as_deref(), Some("TEST B"));
+    assert_eq!(told[1].u8_value(3), Some(0));
+    assert_eq!(told[1].text_value(4).as_deref(), Some("TEST B"));
     assert_eq!(list(told.last().unwrap()), [3]);
 }
 
@@ -320,10 +321,40 @@ fn a_later_turn_that_changes_takes_the_place_of_the_old_one() {
     route.turns = vec![turn(TurnKind::UTurn, "TEST D")];
     rig.route(Some(route));
     let told = rig.told();
-    assert_eq!(shape(&told), [(TURN, 1), (UPDATE, 1)]);
-    assert_eq!(told[0].u16_value(1), Some(2));
-    assert_eq!(list(&told[1]), [2]);
-    assert_eq!(told[1].u16_value(update::TURN_COUNT), Some(3));
+    assert_eq!(shape(&told), [(UPDATE, 1), (TURN, 1), (UPDATE, 1)]);
+    assert_eq!(told[0].u16_value(update::TURN_COUNT), Some(3));
+    assert_eq!(told[1].u16_value(1), Some(2));
+    assert_eq!(list(&told[2]), [2]);
+}
+
+/// A receiver that keeps only the turns from the one to show up to the count, at
+/// each message, has the right turn after every step of a drive. The map apps mostly
+/// give one turn at a time.
+#[test]
+fn a_receiver_that_drops_turns_by_the_count_has_each_next_turn() {
+    let mut rig = Rig::new();
+    rig.ask(&[1]);
+    let (mut turns, mut count, mut current) = (BTreeMap::new(), None, None);
+    let roads: [&[&str]; 6] = [&["A"], &["B"], &["B", "C"], &["C"], &["D", "E"], &["E"]];
+    for roads in roads {
+        let mut route = many(0);
+        route.turns = roads.iter().map(|r| turn(TurnKind::Left, r)).collect();
+        rig.route(Some(route));
+        rig.wait(1_000);
+        for message in rig.told() {
+            if message.id == TURN {
+                turns.insert(message.u16_value(1).unwrap(), message.text_value(4));
+            } else {
+                count = message.u16_value(update::TURN_COUNT).or(count);
+                if message.has(update::TURN_LIST) {
+                    current = list(&message).first().copied();
+                }
+            }
+            turns.retain(|i, _| current.is_none_or(|c| *i >= c) && count.is_none_or(|n| *i < n));
+        }
+        let shown = turns.get(&current.unwrap()).cloned().flatten();
+        assert_eq!(shown.as_deref(), Some(roads[0]));
+    }
 }
 
 #[test]
@@ -414,6 +445,21 @@ fn a_lost_route_is_cleared_at_once() {
 }
 
 #[test]
+fn other_units_do_not_keep_a_route_that_is_over() {
+    let mut rig = Rig::new();
+    rig.ask(&[1, 2]);
+    rig.route(Some(two_turns()));
+    rig.told();
+    // The car has not acknowledged the end on the first display yet.
+    rig.session.send(Iap2Command::RouteGuidance(None)).unwrap();
+    rig.session.send(Iap2Command::MetricUnits(true)).unwrap();
+    rig.exchange();
+    let told = rig.told();
+    assert_eq!(shape(&told), [(UPDATE, 1), (UPDATE, 2)]);
+    assert_eq!(states(&told), [Some(0), Some(0)]);
+}
+
+#[test]
 fn a_value_that_is_no_longer_known_does_not_stay() {
     let mut rig = Rig::new();
     rig.ask(&[1]);
@@ -458,10 +504,11 @@ fn twelve_turns_become_ten() {
     route.turns.remove(0);
     rig.route(Some(route));
     let told = rig.told();
-    assert_eq!(shape(&told), [(TURN, 1), (UPDATE, 1)]);
-    assert_eq!(told[0].text_value(4).as_deref(), Some("TEST 10"));
-    assert_eq!(told[0].u16_value(1), Some(10));
-    assert_eq!(list(&told[1]), [1]);
+    assert_eq!(shape(&told), [(UPDATE, 1), (TURN, 1), (UPDATE, 1)]);
+    assert_eq!(told[0].u16_value(update::TURN_COUNT), Some(11));
+    assert_eq!(told[1].text_value(4).as_deref(), Some("TEST 10"));
+    assert_eq!(told[1].u16_value(1), Some(10));
+    assert_eq!(list(&told[2]), [1]);
 }
 
 #[test]

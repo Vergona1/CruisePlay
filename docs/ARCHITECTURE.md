@@ -1592,15 +1592,16 @@ telephony format) nothing preempts media, so the daemon pauses the active player
 `directions.rs` decides whether turns may go to the car. Nobody has seen a car take them from us, so the first ones of
 each connection are a **trial**. They wait until the switch (`iap2.guidance`) is on, the car has asked, a route runs, CarPlay has a picture,
 and the trial is noted in `<data_dir>/car-directions.json`. When the card does not take the note, no turns go out.
-The trial is passed when the car acknowledged the first turns and CarPlay went on for 30 s; the note goes away.
+The trial is passed when the car acknowledged the first turns and CarPlay went on for 30 s; then the note says so. A link that the car starts over has a new trial.
 
 | What happens in the trial | Next connections |
 |---|---|
-| The car resets the link, starts it over or breaks its rules, not in Park | no turns |
-| The pipe closes, the car falls silent or asleep, CarPlay loses its picture, the power goes, or the car ends the link in Park. Ignition off, an engine start and a pulled cable look the same | the next one without turns. When that one has run for 30 s, the one after it has one more trial; a second break means no turns |
+| The car resets the link, starts it over or breaks its rules, while the car moves or is in R, N or D | no turns |
+| The pipe closes, the car falls silent or asleep, CarPlay loses its picture, the power goes, or the car ends the link in Park or without a known gear. Ignition off, an engine start and a pulled cable look the same | the next one without turns. When that one has run for 30 s, the one after it has one more trial; a second break means no turns |
 | We stop, or switch turns off | as before |
 
-After the trial a break counts only when the car itself ends the link within 10 s of a turn and the car is known to drive.
+After the trial only a break within 10 s of a turn counts: any break while the car moves, and one by the car itself also in R, N or D. Such a break has mostly
+other reasons, so the first one costs only the next connection its turns. A second one means no turns, unless turns went on for 10 minutes in between.
 "No turns" lasts until another build of the program runs or somebody taps the switch, which then shows as off with the reason. A tap also counts on the
 running connection.
 

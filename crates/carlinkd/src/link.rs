@@ -439,7 +439,7 @@ async fn listen(
                 }
                 Some(Iap2Event::GuidanceTaken) => link.directions.taken(connection),
                 Some(Iap2Event::LinkRestarted) => {
-                    link.directions.broke(connection, Break::Refused);
+                    link.directions.restarted(connection);
                     turns_wanted.send_replace(false);
                     // The old address may be wrong now; the car tells it again.
                     signals.hint.send_replace(None);

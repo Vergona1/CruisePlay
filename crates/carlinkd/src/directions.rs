@@ -5,11 +5,16 @@
 //! goes away once the car has taken them and CarPlay has gone on for [`TRIAL`]. What
 //! happens before that decides about the next connections:
 //!
-//! - The car itself ends or restarts the link: no turns any more ([`Mark::Held`]).
+//! - The car itself ends or restarts the link on the road: no turns any more
+//!   ([`Mark::Held`]).
 //! - Something that ignition off, an engine start or a pulled cable does as well: the
 //!   next connection goes without turns, and once that one ran well there is one more
 //!   trial. A second break holds them for good.
 //! - We stop by ourselves: that says nothing.
+//!
+//! A car that took the turns for a while has mostly other reasons for a break. So a
+//! later one on the road costs the next connection its turns, and only a second one
+//! before [`PROVEN`] holds them.
 //!
 //! Another build of the program and a tap on the switch try again. Nothing here waits
 //! for the car or holds anything else up: only the turns wait for the card.
@@ -32,9 +37,10 @@ use crate::hub::Hub;
 /// CarPlay has to go on for this long after the first turns. Also how long a
 /// connection without turns must run well before there is another trial.
 const TRIAL: Duration = Duration::from_secs(30);
-/// After the trial only a link that the car ends this soon after a turn counts, and
-/// only on the road.
+/// After the trial only a break this soon after a turn counts, and only on the road.
 const RIGHT_AFTER: Duration = Duration::from_secs(10);
+/// Turns that went on for this long make an earlier late break forgotten.
+const PROVEN: Duration = Duration::from_secs(600);
 /// Faster than this nobody switches the ignition off, m/s.
 const ON_THE_ROAD_MPS: f32 = 2.0;
 const SPEED_MAX_AGE_MS: u64 = 5_000;
@@ -63,7 +69,10 @@ enum Mark {
 struct Note {
     /// The build that wrote it.
     program: String,
-    mark: Mark,
+    mark: Option<Mark>,
+    /// See [`Inner::late`].
+    #[serde(default)]
+    late: bool,
 }
 
 /// How a connection ended, or nearly did.
@@ -80,8 +89,6 @@ pub enum Break {
 struct Trial {
     first: Option<Instant>,
     last: Option<Instant>,
-    /// The car acknowledged them.
-    taken: bool,
     passed: bool,
     broken: bool,
 }
@@ -89,10 +96,15 @@ struct Trial {
 #[derive(Debug, Default)]
 struct Inner {
     mark: Option<Mark>,
+    /// The link broke on the road after a passed trial, and turns did not go on for
+    /// [`PROVEN`] since.
+    late: bool,
     /// The connection of now. What an older one still says does not count.
     connection: u64,
     /// No turns on this connection.
     barred: bool,
+    /// The car acknowledged turns on this link.
+    taken: bool,
     trial: Option<Trial>,
 }
 
@@ -106,7 +118,7 @@ pub struct Directions {
     stop: Shutdown,
     inner: Mutex<Inner>,
     /// One writer at a time, so an older state never replaces a newer one.
-    writing: tokio::sync::Mutex<()>,
+    writing: Arc<tokio::sync::Mutex<()>>,
     /// The driver wants another trial.
     tapped: watch::Sender<()>,
 }
@@ -123,38 +135,50 @@ fn this_program() -> String {
     format!("{} {bytes} {written}", env!("CARGO_PKG_VERSION"))
 }
 
-fn read(file: &Path, program: &str) -> Option<Mark> {
+/// A trial that ends without an answer: as before it.
+fn without_trial(mark: Option<Mark>) -> Option<Mark> {
+    match mark {
+        Some(Mark::Trying) => None,
+        Some(Mark::TryingAgain) => Some(Mark::OnceMore),
+        other => other,
+    }
+}
+
+/// The mark of an earlier run, and [`Inner::late`].
+fn read(file: &Path, program: &str) -> (Option<Mark>, bool) {
     let bytes = match fsutil::read_optional(file) {
-        Ok(bytes) => bytes?,
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return (None, false),
         Err(e) => {
             tracing::warn!(error = %e, "the note about the car's displays is not readable");
-            return Some(Mark::Paused);
+            return (Some(Mark::Paused), false);
         }
     };
-    match serde_json::from_slice::<Note>(&bytes) {
-        Ok(note) if note.program == program => match note.mark {
-            Mark::Trying => {
-                tracing::info!(
-                    "the power went away right after the first turns for the car's displays; \
-                     this connection goes without them"
-                );
-                Some(Mark::Paused)
-            }
-            Mark::TryingAgain => {
-                tracing::warn!(
-                    "the power went away twice right after the first turns for the car's \
-                     displays; none are sent any more"
-                );
-                Some(Mark::Held)
-            }
-            other => Some(other),
-        },
-        Ok(_) => {
-            tracing::info!("another build of the program: turns for the car's displays may go out");
-            None
-        }
-        Err(_) => Some(Mark::Paused),
+    let Ok(note) = serde_json::from_slice::<Note>(&bytes) else {
+        return (Some(Mark::Paused), false);
+    };
+    if note.program != program {
+        tracing::info!("another build of the program: turns for the car's displays may go out");
+        return (None, false);
     }
+    let mark = match note.mark {
+        Some(Mark::Trying) => {
+            tracing::info!(
+                "the power went away right after the first turns for the car's displays; \
+                 this connection goes without them"
+            );
+            Some(Mark::Paused)
+        }
+        Some(Mark::TryingAgain) => {
+            tracing::warn!(
+                "the power went away twice right after the first turns for the car's \
+                 displays; none are sent any more"
+            );
+            Some(Mark::Held)
+        }
+        other => other,
+    };
+    (mark, note.late)
 }
 
 impl Directions {
@@ -176,8 +200,10 @@ impl Directions {
         stop: Shutdown,
     ) -> Arc<Self> {
         let file = data_dir.join("car-directions.json");
+        let (mark, late) = read(&file, &program);
         let inner = Inner {
-            mark: read(&file, &program),
+            mark,
+            late,
             ..Inner::default()
         };
         Arc::new(Self {
@@ -187,7 +213,7 @@ impl Directions {
             refresh,
             stop,
             inner: Mutex::new(inner),
-            writing: tokio::sync::Mutex::new(()),
+            writing: Arc::default(),
             tapped: watch::Sender::new(()),
         })
     }
@@ -207,10 +233,11 @@ impl Directions {
             let mut inner = self.lock();
             inner.barred = false;
             inner.trial.take_if(|t| t.broken);
-            inner
+            let late = std::mem::take(&mut inner.late);
+            let mark = inner
                 .mark
-                .take_if(|m| !matches!(m, Mark::Trying | Mark::TryingAgain))
-                .is_some()
+                .take_if(|m| !matches!(m, Mark::Trying | Mark::TryingAgain));
+            late || mark.is_some()
         };
         if cleared {
             tracing::info!("turns for the car's displays may go out again: the switch was tapped");
@@ -224,6 +251,7 @@ impl Directions {
         let mut inner = self.lock();
         inner.connection += 1;
         inner.trial = None;
+        inner.taken = false;
         inner.barred = matches!(inner.mark, Some(Mark::Paused | Mark::Held));
         if inner.barred {
             let why = inner.mark;
@@ -247,24 +275,41 @@ impl Directions {
     async fn may_tell(self: &Arc<Self>, connection: u64) -> bool {
         let begins = self.on(connection, |inner| {
             if inner.barred || inner.trial.is_some() {
-                return false;
+                return None;
             }
+            let before = inner.mark;
             inner.trial = Some(Trial::default());
             inner.mark = Some(match inner.mark {
                 Some(Mark::OnceMore | Mark::TryingAgain) => Mark::TryingAgain,
                 _ => Mark::Trying,
             });
-            true
+            Some(before)
         });
-        if begins == Some(true) && !self.save().await {
+        if let Some(Some(before)) = begins
+            && !self.save().await
+        {
             self.on(connection, |inner| {
                 inner.barred = true;
                 inner.trial = None;
-                inner.mark = None;
+                inner.mark = before;
             });
             tracing::warn!("no turns for the car's displays: a break could not be noted");
         }
         self.on(connection, |inner| !inner.barred) == Some(true)
+    }
+
+    /// The route ended before anything of it went out: there was no trial.
+    fn untold(self: &Arc<Self>, connection: u64) {
+        let gone = self.on(connection, |inner| {
+            let gone = inner.trial.take_if(|t| t.first.is_none()).is_some();
+            if gone {
+                inner.mark = without_trial(inner.mark);
+            }
+            gone
+        });
+        if gone == Some(true) {
+            self.save_soon();
+        }
     }
 
     /// Turns went to the link.
@@ -280,24 +325,29 @@ impl Directions {
 
     /// The car acknowledged the first turns.
     pub fn taken(&self, connection: u64) {
-        self.on(connection, |inner| {
-            if let Some(trial) = &mut inner.trial {
-                trial.taken = true;
-            }
-        });
+        self.on(connection, |inner| inner.taken = true);
     }
 
     /// Looks at the time. `streams` is since when CarPlay has a picture.
     fn look(self: &Arc<Self>, connection: u64, streams: Option<Instant>) {
         let long = |since: Option<Instant>| since.is_some_and(|at| at.elapsed() >= TRIAL);
         let changed = self.on(connection, |inner| match &mut inner.trial {
-            Some(trial) if trial.taken && !trial.passed && !trial.broken && long(trial.first) => {
+            Some(trial) if inner.taken && !trial.passed && !trial.broken && long(trial.first) => {
                 trial.passed = true;
                 inner.mark = None;
                 tracing::info!(
                     seconds = TRIAL.as_secs(),
                     "the car took the turns for its displays, and CarPlay still runs"
                 );
+                true
+            }
+            Some(trial)
+                if inner.late
+                    && trial.passed
+                    && !trial.broken
+                    && trial.first.is_some_and(|at| at.elapsed() >= PROVEN) =>
+            {
+                inner.late = false;
                 true
             }
             None if inner.mark == Some(Mark::Paused) && inner.barred && long(streams) => {
@@ -325,45 +375,61 @@ impl Directions {
         }
     }
 
+    /// The car started the link over. What comes now are first turns again.
+    pub fn restarted(self: &Arc<Self>, connection: u64) {
+        self.broke(connection, Break::Refused);
+        self.on(connection, |inner| {
+            inner.taken = false;
+            inner.trial.take_if(|t| t.passed && !t.broken);
+        });
+    }
+
     /// The connection broke. Only the first turns, and on the road also later ones,
     /// can be the reason.
     pub fn broke(self: &Arc<Self>, connection: u64, how: Break) {
         if self.stop.is_triggered() {
             return;
         }
-        let (moving, in_park) = self.vehicle.read(|v| {
+        let (moving, on_the_road) = self.vehicle.read(|v| {
             let now = Stamp::now();
             let moving = v.speed_mps.as_ref().is_some_and(|speed| {
                 speed.is_fresh(now, SPEED_MAX_AGE_MS) && speed.value > ON_THE_ROAD_MPS
             });
-            let in_park = v.gear.as_ref().is_some_and(|g| g.value == Gear::Park);
-            (moving, in_park && !moving)
+            let gear = v.gear.as_ref().map(|g| g.value);
+            let drives = matches!(gear, Some(Gear::Drive | Gear::Reverse | Gear::Neutral));
+            (moving, moving || drives)
         });
-        // In Park the driver may just have switched off.
-        let refused = how == Break::Refused && !in_park;
+        // In Park, or without a gear, the driver may just have switched off.
+        let refused = how == Break::Refused && on_the_road;
         let mark = self.on(connection, |inner| {
-            let again = inner.mark == Some(Mark::TryingAgain);
             let trial = inner.trial.as_mut()?;
             let last = trial.last?;
-            let mark = if trial.passed || trial.broken {
-                let counts = trial.broken || (moving && last.elapsed() < RIGHT_AFTER);
-                (refused && counts).then_some(Mark::Held)
-            } else if refused || again {
-                Some(Mark::Held)
+            let mark = if trial.passed {
+                let counts = !trial.broken && last.elapsed() < RIGHT_AFTER;
+                if !counts || !(refused || moving) {
+                    return None;
+                }
+                if std::mem::replace(&mut inner.late, true) {
+                    Mark::Held
+                } else {
+                    Mark::Paused
+                }
+            } else if refused || inner.mark == Some(Mark::TryingAgain) {
+                Mark::Held
+            } else if trial.broken {
+                return None;
             } else {
-                Some(Mark::Paused)
+                Mark::Paused
             };
-            let mark = mark.filter(|m| inner.mark != Some(*m))?;
             trial.broken = true;
             inner.barred = true;
-            inner.mark = Some(mark);
-            Some(mark)
+            (inner.mark.replace(mark) != Some(mark)).then_some(mark)
         });
         if let Some(mark) = mark.flatten() {
             tracing::warn!(
                 ?how,
                 moving,
-                in_park,
+                on_the_road,
                 ?mark,
                 "the connection broke right after turns for the car's displays; \
                  the next one goes without them"
@@ -378,11 +444,7 @@ impl Directions {
         let running = self.on(connection, |inner| {
             inner.connection += 1;
             inner.trial = None;
-            let mark = match inner.mark {
-                Some(Mark::Trying) => None,
-                Some(Mark::TryingAgain) => Some(Mark::OnceMore),
-                other => other,
-            };
+            let mark = without_trial(inner.mark);
             std::mem::replace(&mut inner.mark, mark) != mark
         });
         if running == Some(true) {
@@ -397,15 +459,23 @@ impl Directions {
 
     /// `false` when the card did not take it.
     async fn save(self: &Arc<Self>) -> bool {
-        let _one = self.writing.lock().await;
+        // The writer keeps it, also when nobody waits for the card any more.
+        let one = self.writing.clone().lock_owned().await;
         let this = self.clone();
         let written = tokio::task::spawn_blocking(move || {
-            let mark = this.lock().mark;
-            let Some(mark) = mark else {
-                return fsutil::remove(&this.file).map_err(|e| e.to_string());
+            let _one = one;
+            let (mark, late) = {
+                let inner = this.lock();
+                (inner.mark, inner.late)
             };
             let program = this.program.clone();
-            let text = serde_json::to_vec(&Note { program, mark }).map_err(|e| e.to_string())?;
+            let note = Note {
+                program,
+                mark,
+                late,
+            };
+            // Never removed: a power cut could bring a removed file back.
+            let text = serde_json::to_vec(&note).map_err(|e| e.to_string())?;
             fsutil::write_atomic(&this.file, &text).map_err(|e| e.to_string())
         })
         .await
@@ -459,6 +529,9 @@ impl Teller {
                 && self.directions.may_tell(self.connection).await;
             // Read after the card was written: it may have taken a while.
             let route = source.borrow_and_update().clone().filter(|_| may);
+            if route.is_none() {
+                self.directions.untold(self.connection);
+            }
             if (news && route.is_some()) || (shows && route.is_none()) {
                 let now = route.is_some();
                 if self.pass_on(Iap2Command::RouteGuidance(route)) {

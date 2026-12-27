@@ -2,7 +2,8 @@
 //!
 //! The car declares its displays in the identification and asks for turns with
 //! 0x5200. Each display gets every new turn (0x5202) and then what changed
-//! (0x5201) with the number of the next turn, at most once a second. Nothing is
+//! (0x5201) with the number of the next turn, at most once a second. A count that
+//! grows is told before the turns that it lets in. Nothing is
 //! sent before there is a route. The order, the pace and the format of the
 //! distances are not proven on a car.
 //!
@@ -134,7 +135,17 @@ impl Display {
 
         let turns = &route.turns[..route.turns.len().min(self.turns_max)];
         let had_list = self.told.contains_key(&update::TURN_LIST);
-        for (index, turn) in self.list(turns) {
+        let news = self.list(turns);
+        let count = self.first.saturating_add(self.listed.len() as u16);
+        let count = Bytes::copy_from_slice(&count.to_be_bytes());
+        // An accessory may drop a turn whose number is not below the count it has.
+        let grows = |old: &Bytes| old < &count;
+        if !news.is_empty() && self.told.get(&update::TURN_COUNT).is_some_and(grows) {
+            let first = Message::new(id::ROUTE_GUIDANCE_UPDATE).u16(update::DISPLAY, self.id);
+            out.push(first.with(update::TURN_COUNT, &count));
+            self.told.insert(update::TURN_COUNT, count.clone());
+        }
+        for (index, turn) in news {
             out.push(self.turn_message(index, &turn, metric));
         }
         if !self.listed.is_empty() || had_list {
@@ -144,8 +155,6 @@ impl Display {
             let next = self.listed.first().map(|_| self.first);
             let list = next.iter().flat_map(|i| i.to_be_bytes()).collect();
             fields.insert(update::TURN_LIST, list);
-            let count = self.first.saturating_add(self.listed.len() as u16);
-            let count = Bytes::copy_from_slice(&count.to_be_bytes());
             fields.insert(update::TURN_COUNT, count);
         }
 
@@ -333,8 +342,8 @@ impl RouteGuidance {
         if std::mem::replace(&mut self.metric, metric) == metric {
             return;
         }
-        self.out.clear();
         for display in self.displays.iter_mut().filter(|d| d.asked && d.on) {
+            self.out.retain(|(id, _)| *id != display.id);
             let end = display.no_route();
             self.out.push_back((display.id, end));
         }
