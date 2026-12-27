@@ -106,7 +106,7 @@ car: `security_order`, `setup_path`, `record_before_streams`,
 What SYNC 4 does is in [the guide](../../docs/SYNC4-GUIDE.md#39-finding-each-other-and-the-carplay-session) and
 [the reference](../../docs/SYNC4-REFERENCE.md#5-carplay-session-requests). In short, seen in one truck: an unpaired session
 (profile A), 1334x882, or a 1920x886 stream with two view areas when `view_areas` is on, one finger, and an answer to
-`requestViewArea` within 38 ms. After two failed sessions in a row the feature is left out. Never seen there: a paired session,
+`requestViewArea` within 38 ms. After several failed sessions in a row the feature is left out ([when](../../docs/SYNC4-GUIDE.md#p13-the-picture-fills-only-part-of-the-screen)). Never seen there: a paired session,
 `forceKeyFrame`, `setNightMode`, and the reaction to our TEARDOWN at the end.
 
 `requestViewArea` goes out one at a time, with a limit of 2 s. The layout changes only with the car's `updateViewArea`, also when

@@ -155,7 +155,7 @@ rules.
 
 ## Testing
 
-`cargo test -p carlink-vehicle` runs 143 unit tests on Windows, platform neutral
+`cargo test -p carlink-vehicle` runs the unit tests on Windows, platform neutral
 except one that is left out on Linux because it would step the clock there. On Linux three more run, for the FIFO (`fifo.rs`); so far they have only
 been compiled for `aarch64-unknown-linux-gnu`, not executed. The OBD tests use a
 fake ELM327 over an in-memory duplex stream, including the whole poll loop under

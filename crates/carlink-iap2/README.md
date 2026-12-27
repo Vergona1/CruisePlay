@@ -242,9 +242,10 @@ first-contact log if a car disagrees:
 - Call UUID in 0x4155 is a random version-4 UUID per call, upper case.
 - Power: after an answered 0xAE00, a 0xAE03 sends nothing more; 0xAE02 lets a
   later 0xAE00 be answered again.
-- Turns (`guidance_demo`, parked): what each display draws for each kind of
-  turn, whether it takes the order, the pace and the texts, and whether lengths
-  count bytes. A wrong arrow: switch it off.
+- Turns (`guidance_demo`, parked): the car accepted our first turns (SEEN), but
+  what each display draws is not known: each kind of turn, the order, the pace
+  and the texts, and whether lengths count bytes. A wrong arrow: switch it off.
+  [What is known](../../docs/SYNC4-REFERENCE.md#35-turns-on-the-cars-own-displays).
 - Vehicle status units are unconfirmed; the integers are passed through.
 
 ## Not implemented

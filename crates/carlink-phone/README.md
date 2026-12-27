@@ -219,10 +219,9 @@ with its own umask.
   BlueZ exposing `Battery1` for the phone (not confirmed for an iPhone).
 - While BlueZ does not answer, each PipeWire telephony read waits up to 2 s for
   it before it goes on with the last known phone details.
-- Nothing under `src/linux/` has run against a real BlueZ, PipeWire, oFono or
-  obexd. Node names, media classes, the telephony profile name and the oFono
-  modem properties are spec-UNCONFIRMED; the lookups are tolerant and the
-  first contact of each session is logged so they can be tuned in the truck.
+- `src/linux/` runs in the truck with BlueZ, PipeWire and obexd: the iPhone connects, one call was bridged and
+  the phone refused its lists there (SEEN). oFono was never tried. No test here covers that part; the lookups of
+  node names are tolerant and the first contact of each session is logged.
 
 ## Privacy
 
@@ -281,8 +280,7 @@ Covered by `cargo test -p carlink-phone` on any platform:
 Checked by cross-compilation only (`cargo check -p carlink-phone --target
 aarch64-unknown-linux-gnu`): the D-Bus adapters in `src/linux/`, including the
 bluetoothd restart check, the request time limits, the obexd session clean-up
-and the few unit tests in that directory, which need a Linux host. They have
-never run against a real BlueZ, PipeWire, oFono or obexd.
+and the few unit tests in that directory, which need a Linux host.
 
 ## Truck test checklist
 

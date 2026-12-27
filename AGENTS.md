@@ -61,11 +61,16 @@ Every library crate depends on `carlink-core` only, and `carlinkd` joins them. T
 | How is a USB request answered? | `carlink-usb/src/ep0.rs`, `classify` |
 | How does the Pi really become host? | `carlink-usb/src/dwc2.rs`, `role.rs` |
 | When is the power guard set and cleared? | `carlink-usb/src/boot.rs` |
+| When is the phone presented again? | `carlink-usb/src/ffs.rs`, `represent_grace_ms` and `represent_quiet_ms` |
 | What happens when the car drops off for a moment? | `carlink-usb/src/reclaim.rs`, `supervise` |
 | Which iAP2 message is which? | `carlink-iap2/src/csm.rs`, module `id` |
 | Which start signal won? | `carlink-airplay/src/discovery.rs` |
 | What did the car send? | `carlink-airplay/src/channel.rs`, `handle` |
 | Who owns the screen or the sound? | `carlink-airplay/src/modes.rs` |
+| When may turns go to the car's own displays? | `carlinkd/src/directions.rs` |
+| What comes back after a start? | `carlinkd/src/resume.rs`, the intro in `intro.rs` |
+| Which lists does the iPhone give, and when is it asked again? | `carlink-phone/src/pbap.rs` |
+| What happens when the Pi gets another network? | `carlink-apps/src/way_out.rs` |
 | When is everything written to the card? | `carlinkd/src/flush.rs` |
 | What does each setting do? | [carlink.example.toml](deploy/carlink.example.toml), `carlink-core/src/config/` |
 
