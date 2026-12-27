@@ -1543,6 +1543,8 @@ impl SpircTask {
 
     async fn handle_disconnect(&mut self) -> Result<(), Error> {
         self.context_resolver.clear();
+        // it was for the track that played here, whatever fails below
+        self.stop_after_track = false;
 
         self.play_status = SpircPlayStatus::Stopped {};
         self.connect_state
@@ -1560,6 +1562,7 @@ impl SpircTask {
 
     fn handle_stop(&mut self) {
         self.player.stop();
+        self.stop_after_track = false;
         self.play_status = SpircPlayStatus::Stopped;
         self.update_state = true;
         self.connect_state.update_position(0, self.now_ms());

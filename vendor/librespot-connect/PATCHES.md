@@ -69,6 +69,8 @@ What plays, and what comes next:
 - `Spirc::skip_to`, `add_to_queue`, `remove_queued`, `move_queued`, `clear_queue`,
   `stop_after_track`, `set_autoplay` (instead of what the account says) and
   `set_episode_speed` (the position of a faster episode).
+- `spirc.rs`, `handle_disconnect` and `handle_stop`: end `stop_after_track`. It stayed set when
+  another device took the music, and stopped what played here next after one song.
 - `SpircView`: 50 next songs with their uid and origin, the options, the devices of the account.
   `Spirc::changes` tells every change of it.
 
