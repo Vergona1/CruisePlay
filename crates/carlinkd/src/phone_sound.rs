@@ -67,6 +67,9 @@ const ONLINE_SOON: Duration = Duration::from_secs(40);
 const GO_ON_LIMIT: Duration = Duration::from_secs(600);
 /// After Pause was pressed here the phone is silent at once, however long it takes to follow.
 const HUSH: Duration = Duration::from_secs(1);
+/// So long without sound after the phone said that it paused, and it did. Longer than most
+/// holes of the radio.
+const ENDED: Duration = Duration::from_millis(60);
 /// How often an app is asked to be silent, and how long it gets.
 const SILENCE_TRIES: u32 = 3;
 const SILENCE_WAIT: Duration = Duration::from_secs(3);
@@ -180,6 +183,39 @@ impl Arbiter {
             return Step::Take;
         }
         Step::Stay
+    }
+}
+
+/// The phone says that it does not play any more. That alone does not count: an app that never
+/// tells what it does may play on. When the sound ends as well, it is a pause: what still
+/// waits is dropped, and what comes late is not played.
+#[derive(Debug, Clone, Copy)]
+struct Pause {
+    since: Instant,
+    /// The last sound that could be heard.
+    loud: Option<Instant>,
+    ended: bool,
+}
+
+impl Pause {
+    fn look(&mut self, now: Instant) {
+        self.ended |= self.loud.is_none_or(|at| now >= at + ENDED);
+    }
+
+    fn is_over(&self, now: Instant) -> bool {
+        now >= self.since + HUSH
+    }
+}
+
+/// Waits until the sound before a pause may have ended; for ever without a pause.
+async fn end_of_sound(pause: Option<Pause>) {
+    match pause {
+        Some(Pause {
+            loud: Some(at),
+            ended: false,
+            ..
+        }) => tokio::time::sleep_until(at + ENDED).await,
+        _ => std::future::pending().await,
     }
 }
 
@@ -572,6 +608,7 @@ impl PhoneSound {
         let mut stopped: Option<u64> = None;
         let mut resume_at: Option<Instant> = None;
         let mut was_playing = false;
+        let mut pause: Option<Pause> = None;
         loop {
             let mut block = None;
             tokio::select! {
@@ -591,12 +628,30 @@ impl PhoneSound {
                         again.0 = Instant::now() + again.1;
                     }
                 },
+                () = end_of_sound(pause) => {}
                 _ = tick.tick() => {}
             }
             let phone = state.borrow().clone();
             let held = interrupted || in_call || car_sounds;
             self.held.store(held, Ordering::SeqCst);
             let now = Instant::now();
+            if phone.playing {
+                pause = None;
+            } else if was_playing && self.plays() {
+                // Pause was pressed here: it is silent already, and stays so.
+                let ended = self.hushed().take().is_some_and(|until| now < until);
+                let loud = *self.sounded();
+                pause = Some(Pause {
+                    since: now,
+                    loud,
+                    ended,
+                });
+            }
+            was_playing = phone.playing;
+            pause = pause.filter(|p| !p.is_over(now));
+            if let Some(pause) = &mut pause {
+                pause.look(now);
+            }
 
             if let Some(chunk) = block {
                 again.1 = RETRY.0;
@@ -606,9 +661,12 @@ impl PhoneSound {
                     .any(|s| s.unsigned_abs() > QUIET as u16);
                 if audible {
                     *self.sounded() = Some(now);
+                    if let Some(pause) = &mut pause {
+                        pause.loud = Some(now);
+                    }
                 }
                 let hushed = self.hushed().is_some_and(|until| now < until);
-                if self.is_muted() || (hushed && phone.playing) {
+                if self.is_muted() || hushed || pause.is_some_and(|p| p.ended) {
                     car = None;
                     continue;
                 }
@@ -635,8 +693,7 @@ impl PhoneSound {
             }
 
             let plays = self.turn(&phone, held);
-            // It was paused on the phone: what still waits is not played any more.
-            let paused = std::mem::replace(&mut was_playing, phone.playing) && !phone.playing;
+            let paused = pause.is_some_and(|p| p.ended);
             if !plays || held || !phone.streaming || paused {
                 car = None;
             }
@@ -1642,69 +1699,174 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_pause_silences_what_still_waits() {
-        for on_the_phone in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            let (to, _stop_apps) = crate::ipc::tests::services(dir.path()).await;
-            let (phone_music, state, _keys) = PhoneMusic::channel();
-            let sound = PhoneSound::new(Deps {
-                hub: Hub::new(20),
-                phone: phone_music,
-                music: to.music.clone(),
-                video: to.video.clone(),
-                android: Arc::new(FakeAndroid::default()),
-                wishes: Wishes::default(),
-                events: EventBus::default(),
-                player: None,
-                settings: Arc::<carlink_core::Config>::default().into(),
-            });
-            let (phone_tx, phone_rx) = mpsc::channel(16);
-            let (car, mut heard) = mpsc::channel(2_000);
-            let graph = Arc::new(Graph {
-                phone: Mutex::new(Some(phone_rx)),
-                car,
-            });
-            let events = EventBus::default();
-            let (stop, shutdown) = ShutdownHandle::new();
-            state.send_replace(phone("Song"));
-            tokio::time::pause();
-            let (to_car, bus) = ("carlink_media".into(), events.subscribe());
-            let run = sound
-                .clone()
-                .run(Handle::current(), graph, to_car, bus, shutdown);
-            let task = tokio::spawn(run);
-            for _ in 0..100 {
-                let chunk = PcmChunk::new(AudioFormat::MEDIA, vec![900; 960]);
-                phone_tx.send(chunk).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            let loud = |heard: &mut mpsc::Receiver<PcmChunk>| {
-                let all = std::iter::from_fn(|| heard.try_recv().ok());
-                all.filter(|c| c.samples.contains(&900)).count()
-            };
-            assert!((60..85).contains(&loud(&mut heard)));
+    /// What the phone does in a test: sound (10 ms each), nothing audible, or what it says.
+    #[derive(Debug, Clone, Copy)]
+    enum Does {
+        Sounds(usize),
+        IsSilent(usize),
+        /// It sends nothing at all.
+        SendsNothing(usize),
+        Says(bool),
+        PauseHere,
+    }
 
-            // The cushion still holds 200 ms.
-            if on_the_phone {
-                let mut paused = phone("Song");
-                paused.playing = false;
-                state.send_replace(paused);
-            } else {
-                let music = EitherMusic(sound.clone());
-                tokio::spawn(async move { music.pause().await });
-                tokio::task::yield_now().await;
-                // The phone sends a little more before it follows.
-                for _ in 0..10 {
-                    let chunk = PcmChunk::new(AudioFormat::MEDIA, vec![900; 960]);
-                    phone_tx.send(chunk).await.unwrap();
+    /// What the car got, as runs of sound (`true`) or silence, in ms.
+    async fn played(story: &[Does]) -> Vec<(bool, usize)> {
+        let dir = tempfile::tempdir().unwrap();
+        let (to, _stop_apps) = crate::ipc::tests::services(dir.path()).await;
+        let (phone_music, state, _keys) = PhoneMusic::channel();
+        let sound = PhoneSound::new(Deps {
+            hub: Hub::new(20),
+            phone: phone_music,
+            music: to.music.clone(),
+            video: to.video.clone(),
+            android: Arc::new(FakeAndroid::default()),
+            wishes: Wishes::default(),
+            events: EventBus::default(),
+            player: None,
+            settings: Arc::<carlink_core::Config>::default().into(),
+        });
+        let (phone_tx, phone_rx) = mpsc::channel(16);
+        let (car, mut heard) = mpsc::channel(2_000);
+        let graph = Arc::new(Graph {
+            phone: Mutex::new(Some(phone_rx)),
+            car,
+        });
+        let events = EventBus::default();
+        let (stop, shutdown) = ShutdownHandle::new();
+        state.send_replace(phone("Song"));
+        tokio::time::pause();
+        let (to_car, bus) = ("carlink_media".into(), events.subscribe());
+        let run = sound
+            .clone()
+            .run(Handle::current(), graph, to_car, bus, shutdown);
+        let task = tokio::spawn(run);
+        let ten = Duration::from_millis(10);
+        for does in story {
+            match *does {
+                Does::Sounds(blocks) | Does::IsSilent(blocks) => {
+                    let level = if matches!(does, Does::Sounds(_)) {
+                        900
+                    } else {
+                        0
+                    };
+                    for _ in 0..blocks {
+                        let chunk = PcmChunk::new(AudioFormat::MEDIA, vec![level; 960]);
+                        phone_tx.send(chunk).await.unwrap();
+                        tokio::time::sleep(ten).await;
+                    }
+                }
+                Does::SendsNothing(blocks) => tokio::time::sleep(ten * blocks as u32).await,
+                Does::Says(playing) => {
+                    let mut now = phone("Song");
+                    now.playing = playing;
+                    state.send_replace(now);
+                }
+                Does::PauseHere => {
+                    let music = EitherMusic(sound.clone());
+                    tokio::spawn(async move { music.pause().await });
+                    tokio::task::yield_now().await;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            assert!(loud(&mut heard) <= 1, "on the phone: {on_the_phone}");
-            stop.trigger();
-            task.await.unwrap();
-            tokio::time::resume();
+        }
+        stop.trigger();
+        task.await.unwrap();
+        tokio::time::resume();
+        let mut runs: Vec<(bool, usize)> = Vec::new();
+        while let Ok(chunk) = heard.try_recv() {
+            for frame in chunk.samples.chunks(2) {
+                let loud = frame[0] != 0;
+                match runs.last_mut() {
+                    Some((of, frames)) if *of == loud => *frames += 1,
+                    _ => runs.push((loud, 1)),
+                }
+            }
+        }
+        runs.into_iter().map(|(l, n)| (l, n / 48)).collect()
+    }
+
+    /// The lengths of the sound, without the silence.
+    fn loud(runs: &[(bool, usize)]) -> Vec<usize> {
+        runs.iter().filter(|r| r.0).map(|r| r.1).collect()
+    }
+
+    #[tokio::test]
+    async fn a_pause_on_the_phone_leaves_no_scrap_of_the_song() {
+        use Does::*;
+        // The sound ends with the word, a little later, with a hole, or without a word more.
+        let endings: [&[Does]; 4] = [
+            &[IsSilent(80)],
+            &[Sounds(8), IsSilent(80)],
+            &[Sounds(4), IsSilent(8), Sounds(8), IsSilent(80)],
+            &[Sounds(8), SendsNothing(80)],
+        ];
+        for ending in endings {
+            let story = [&[Sounds(100), Says(false)], ending].concat();
+            let runs = played(&story).await;
+            // 800 ms were played before the word, and 200 ms waited.
+            let sound = loud(&runs);
+            assert_eq!(sound.len(), 1, "{ending:?}: {runs:?}");
+            let late = if matches!(ending[0], Sounds(8)) {
+                80
+            } else {
+                40
+            };
+            assert!((760..=810 + late + 60).contains(&sound[0]), "{runs:?}");
+            assert!(sound[0] < 1_000 + late, "{ending:?}: {runs:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pause_here_is_silent_at_once_and_stays_so() {
+        use Does::*;
+        // The phone follows after 100 ms and sends a little more, also late in the second.
+        for follows in [10, 95] {
+            let story = [
+                Sounds(100),
+                PauseHere,
+                Sounds(follows),
+                Says(false),
+                Sounds(20),
+                IsSilent(80),
+            ];
+            let runs = played(&story).await;
+            let sound = loud(&runs);
+            assert!(sound.len() == 1 && sound[0] <= 830, "{runs:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn play_after_a_pause_is_heard() {
+        use Does::*;
+        let story = [
+            Sounds(100),
+            Says(false),
+            IsSilent(20),
+            Says(true),
+            Sounds(100),
+        ];
+        let runs = played(&story).await;
+        let sound = loud(&runs);
+        assert!(sound.len() == 2 && sound[1] >= 750, "{runs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_word_of_the_phone_alone_makes_no_hole() {
+        use Does::*;
+        // An app that tells what it does gives way to one that does not, or it was a mistake.
+        for story in [
+            vec![Sounds(100), Says(false), Sounds(200)],
+            vec![
+                Sounds(100),
+                Says(false),
+                Sounds(10),
+                Says(true),
+                Sounds(190),
+            ],
+        ] {
+            let runs = played(&story).await;
+            let sound = loud(&runs);
+            assert!(sound.len() == 1 && sound[0] >= 2_750, "{runs:?}");
         }
     }
 }
