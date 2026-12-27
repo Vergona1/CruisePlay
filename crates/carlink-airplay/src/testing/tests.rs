@@ -1971,6 +1971,35 @@ async fn a_car_that_fails_with_the_wide_layout_gets_the_plain_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_speech_stream_nobody_waits_for_is_torn_down_before_the_music() {
+    let options = FakeCarOptions {
+        audio_setup_delay: Duration::from_millis(400),
+        ..FakeCarOptions::default()
+    };
+    let mut rig = Rig::start(options, |_, _| {}).await;
+    rig.streaming().await;
+    let is_media = |r: &CarReport| matches!(r, CarReport::AudioSetup { input: false, .. });
+    rig.saw("the music", is_media).await;
+    let request = SpeechRequest {
+        kind: SpeechKind::Assistant,
+        preferred_rate: 24_000,
+    };
+    // The driver presses the voice button again while the car still opens the stream.
+    let dropped = tokio::time::timeout(Duration::from_millis(200), rig.handle.open(request)).await;
+    assert!(dropped.is_err(), "the SETUP is still on its way");
+    rig.report("the speech stream", |r| {
+        matches!(r, CarReport::AudioSetup { input: true, .. })
+    })
+    .await;
+    rig.report("the music again", is_media).await;
+    let seen = rig.car.observed();
+    assert!(seen.violations.is_empty(), "{:?}", seen.violations);
+    assert_eq!(count(&seen.order, "TEARDOWN /"), 2, "{:?}", seen.order);
+    drop(open_assistant(&rig).await);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_view_areas_the_car_sees_the_plain_header_and_no_request() {
     let mut rig = Rig::start(wide_car(AreaRequests::Follows), |cfg, dir| {
         cfg.carplay.view_areas = false;
