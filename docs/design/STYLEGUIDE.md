@@ -235,7 +235,7 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
 - **Player**: the words, the buttons and the progress on the left, the cover on the right. Behind it
   one plain dark colour from the cover, dark enough for white text. Dark by day too, and the side bar with
   it. Artist and album are links. A dim line below them says where the sound comes from: "Liked Songs, in the car", "Your queue",
-  "Similar songs", "Playing on Kitchen". "Up next" and, beside it, "More" are round buttons of 104 at the top right. A pill at the
+  "Similar songs", "Playing on Kitchen", or "On Kitchen" while it pauses there. "Up next" and, beside it, "More" are round buttons of 104 at the top right. A pill at the
   top left shows a sleep timer that runs. An episode has steps of 15 s beside Play, and the one before, the speed and the next one
   below. While the music plays on another device, one button "Play here" stands in the place of the lower row.
 - **What can be done** (More, or the three dots of a song) is a list of rows of 104: a sign, a name, and at the right what holds
@@ -244,13 +244,16 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
 - **A control is there only where it works.** The player and Spotify say what they can. What Spotify refuses is said once in
   plain words and is then gone until the next sign-in. Nothing is greyed out for that. Only a song that Spotify does not offer
   any more is faint; the first tap says so, a second one tries it.
-- **A page of a list** has its cover and its name at the left, "Play" below them, then up to three signs: save, shuffle, and radio or
-  More. More comes only for two things or more. The songs are rows of 110 in one card, with a plus for the queue and three dots.
+- **A page of a list** has its cover and its name at the left, "Play" below them, then up to three signs: shuffle, and radio or
+  More; the one that saves stands beside "Play". One or two signs are pills with their words, three stand bare. More comes only for two things or more.
+  A line below the cover that is too long goes on two lines, so that its number is never cut, and the cover is a little smaller. The name
+  that was tapped stands at the top until the page is there, also when it does not load. The songs are rows of 110 in one card, with a plus for the queue and three dots.
   A long list has a field "Find in this list" and a sign for the order above its songs, and says at its end when the rest did not
   come, with "Try again".
-- **Up next** has the queue first, with a cross and a grip on each song, and "Clear" beside its name. The song under the finger
+- **Up next** has the queue first, with a cross and a grip on each song, and "Clear" beside its name.
+  After "Clear" a message has "Undo" for 8 s, which puts the songs back in their order. The song under the finger
   stands where the finger is, and the others make room. Below it is what the list brings.
-- **Lyrics** stand on the ground of the player. The line of now is white and in the middle, the others are dim, and the page goes
+- **Lyrics** stand on the ground of the player. The line of now is white and in the middle, all others are equally dim, and the page goes
   on with the song. A tap on a line goes there. The words are never kept.
 - **One of several** (sleep timer, speed, order, device, quality) are rows of 104 with a tick at the one that holds. A
   tap moves the tick at once.
@@ -258,8 +261,10 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   the top right, tiles in two columns, songs of a start page in two columns in the wide picture and in one in the small one,
   shelves of covers, arrows at the right edge. A cover that is cut has no name, and the line below a name
   is left out when it only repeats the shelf or the kind. A missing cover is a grey tile with a note. Lists follow the finger and roll on; a touch
-  that stops a list does nothing else. The accent colour marks what plays, with a sign beside
-  it. By day and by night like every other screen. The library has a chip for each kind, and a sign for the order. Search shows the
+  that stops a list does nothing else. The accent colour marks what plays, with four bars over its cover
+  or in place of its number: of different heights while it plays, low and even while it pauses. They stand still. What is heard of an episode is a short bar
+  beside the time that is left. A list that goes on fades into the ground at the lower edge. By day and by night like every other screen. The library has a chip for each kind, and a sign for the order, which has the words of the page "Sort by" and is lighter when
+  an order was chosen. The pill of a tab leaves the same room at both sides of its word. Search shows the
   last searches, each with a cross that forgets it.
 - **Every list** follows the finger and rolls on like those of the music: calls, contacts, the numbers of a
   contact, places, fuel stops, videos and the apps for the side bar. The arrows stay, and bring the row that was cut
@@ -391,7 +396,7 @@ of the home screen that a card touches is left out with its name.
   why: "As usual at this time" or "On your usual way" with the distance, or that it is a guess and what Go saves. It
   goes by itself after 20 s, and never lies over a route, a call, the assistant or another card. For the first 0.4 s
   it takes no tap: the finger was on its way to the map.
-- **Message**: two lines and two messages at most, 4 s, to the right margin; 620 px over an app, and there only
+- **Message**: two lines and two messages at most, 4 s (8 s with "Undo"), to the right margin; 620 px over an app, and there only
   when it is a warning or an error. It says what happened and what helps, never why in the words of a program. On the phone
   screen with a call only one, and never over its buttons.
 
