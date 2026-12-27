@@ -560,11 +560,17 @@ impl ShellState {
                 self.told_playing = now;
                 self.show_playing(true, now_ms);
             }
-            ShellEvent::MusicResults { request_id, items } => {
+            ShellEvent::MusicResults { request_id, result } => {
                 if self.expected.music == Some(request_id) {
                     self.expected.music = None;
-                    self.music_failed = false;
-                    self.music_results = items;
+                    self.music_failed = result.is_err();
+                    match result {
+                        Ok(items) => self.music_results = items,
+                        Err(error) => {
+                            let words = crate::words::failure(&error);
+                            self.push_toast(ToastLevel::Error, words, now_ms);
+                        }
+                    }
                 }
             }
             ShellEvent::MusicPage { request_id, result } => {
@@ -779,6 +785,7 @@ impl ShellState {
         }
         self.pages.failed(command);
         match command {
+            // It was not even tried. A search that was has an answer of its own.
             "music.search" => {
                 self.music_failed = self.expected.music.take().is_some();
             }
@@ -1589,15 +1596,37 @@ mod tests {
         s.apply(
             event(ShellEvent::MusicResults {
                 request_id: 2,
-                items: vec![MusicItem {
+                result: Ok(vec![MusicItem {
                     kind: carlink_core::MusicKind::Track,
                     uri: "spotify:track:x".into(),
                     title: "Stale".into(),
                     ..MusicItem::default()
-                }],
+                }]),
             }),
             0,
         );
         assert!(s.music_results.is_empty(), "a stale id must not overwrite");
+    }
+
+    #[test]
+    fn an_older_search_that_fails_does_not_end_the_newer_one() {
+        let mut s = ShellState::new();
+        s.expected.music = Some(2);
+        let answer = |request_id, result| event(ShellEvent::MusicResults { request_id, result });
+        let failed = || {
+            Err(ServiceError::timeout(
+                "Could not search for music: Spotify did not answer in time",
+            ))
+        };
+        s.apply(answer(1, failed()), 0);
+        assert!(!s.music_failed && s.toasts.is_empty());
+        s.apply(answer(2, Ok(vec![MusicItem::default()])), 0);
+        assert_eq!((s.music_results.len(), s.music_failed), (1, false));
+        // The one that is waited for says why.
+        s.expected.music = Some(3);
+        s.apply(answer(3, failed()), 0);
+        assert!(s.music_failed && s.expected.music.is_none());
+        let words = "Could not search for music. Spotify did not answer";
+        assert_eq!(s.toasts.front().map(|t| &*t.text), Some(words));
     }
 }

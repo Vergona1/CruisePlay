@@ -1052,10 +1052,14 @@ async fn music(
     let music = &to.music;
     match command {
         MusicCommand::Search { request_id, query } => {
-            let items = music.search(&query, &[], RESULTS).await?;
-            let found = !items.is_empty();
+            let result = music.search(&query, &[], RESULTS).await;
+            if let Err(error) = &result {
+                tracing::warn!(%error, "a search for music failed");
+            }
+            let found = result.as_ref().is_ok_and(|items| !items.is_empty());
+            let result = result.map_err(|e| e.context(trouble("music.search")));
             let _ = reply
-                .send(ShellEvent::MusicResults { request_id, items })
+                .send(ShellEvent::MusicResults { request_id, result })
                 .await;
             if found {
                 music.note_search(&query).await;
@@ -1542,7 +1546,7 @@ pub(crate) mod tests {
             _: &[MusicKind],
             _: usize,
         ) -> ServiceResult<Vec<MusicItem>> {
-            Ok(Vec::new())
+            Err(ServiceError::timeout("Spotify did not answer in time"))
         }
         async fn play(&self, target: MusicTarget) -> ServiceResult<MusicItem> {
             let MusicTarget::Uri { uri } = target else {
@@ -1565,7 +1569,7 @@ pub(crate) mod tests {
             Ok(())
         }
         async fn previous(&self) -> ServiceResult<()> {
-            Ok(())
+            Err(ServiceError::unavailable("Spotify is not connected"))
         }
         async fn seek(&self, _: SeekTo) -> ServiceResult<()> {
             Ok(())
@@ -1630,6 +1634,82 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_secs(9)).await;
         let failed = replies.try_recv();
         assert!(matches!(failed, Ok(ShellEvent::CommandFailed { .. })));
+    }
+
+    /// These services with a player that fails to search and to go back.
+    async fn with_slow_music(
+        dir: &std::path::Path,
+    ) -> (Arc<Services>, carlink_core::ShutdownHandle) {
+        let (to, stop) = services(dir).await;
+        let mut to = Arc::try_unwrap(to).ok().unwrap();
+        to.music = Arc::new(SlowMusic(Arc::default()));
+        (Arc::new(to), stop)
+    }
+
+    #[tokio::test]
+    async fn a_search_that_fails_answers_with_its_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let (to, _stop) = with_slow_music(dir.path()).await;
+        let (reply, mut replies) = mpsc::channel(8);
+        let search = MusicCommand::Search {
+            request_id: 7,
+            query: "words".into(),
+        };
+        run(&to, ShellCommand::Music(search), &AppId::Spotify, &reply).await;
+        let Ok(ShellEvent::MusicResults { request_id, result }) = replies.try_recv() else {
+            panic!("no answer");
+        };
+        assert_eq!(request_id, 7);
+        let words = "Could not search for music: Spotify did not answer in time";
+        assert_eq!(result.unwrap_err().message(), words);
+        assert!(replies.try_recv().is_err(), "it is told once");
+    }
+
+    #[tokio::test]
+    async fn a_button_of_the_wheel_that_did_nothing_says_why() {
+        use carlink_core::{Button, ButtonEvent, InputEvent};
+        let dir = tempfile::tempdir().unwrap();
+        let (to, _stop) = with_slow_music(dir.path()).await;
+        let (_, mut screen) = to.hub.attach();
+        let (_stop, stopped) = carlink_core::ShutdownHandle::new();
+        let (press, input) = mpsc::channel(4);
+        let buttons = crate::input::Buttons {
+            media: crate::media::Media {
+                hub: to.hub.clone(),
+                music: to.music.clone(),
+                video: to.video.clone(),
+            },
+            launcher: to.launcher.clone(),
+            calls: mpsc::channel(1).0,
+            triggers: mpsc::channel(1).0,
+            events: to.events.clone(),
+        };
+        tokio::spawn(crate::input::run(buttons, input, stopped));
+        for button in [Button::Next, Button::Previous] {
+            let pressed = true;
+            let event = InputEvent::Button(ButtonEvent {
+                button,
+                pressed,
+                time_ms: 0,
+            });
+            press.send(event).await.unwrap();
+        }
+        let told = async {
+            loop {
+                if let ShellEvent::CommandFailed { command, error } = &*screen.recv().await.unwrap()
+                {
+                    return (command.clone(), error.message().to_owned());
+                }
+            }
+        };
+        let told = tokio::time::timeout(Duration::from_secs(20), told).await;
+        let (command, words) = told.expect("the driver reads why");
+        // Next worked, and nothing is said of it.
+        assert_eq!(command, "music.previous");
+        assert_eq!(
+            words,
+            "Could not control the music: Spotify is not connected"
+        );
     }
 
     #[tokio::test]

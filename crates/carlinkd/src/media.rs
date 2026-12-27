@@ -61,8 +61,13 @@ impl Media {
         self.hub.show(button_failure(self.owner(), command, error));
     }
 
+    /// Whether the player that the buttons are for plays.
+    pub fn plays(&self) -> bool {
+        self.hub.read(is_playing)
+    }
+
     pub async fn toggle(&self) -> ServiceResult<()> {
-        if self.hub.read(is_playing) {
+        if self.plays() {
             self.pause().await
         } else {
             self.resume().await

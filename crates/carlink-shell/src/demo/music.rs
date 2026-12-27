@@ -368,7 +368,8 @@ impl Music {
                 items.extend(shelf(MusicKind::Artist, 4));
                 items.extend(shelf(MusicKind::Album, 6));
                 self.mark(&mut items);
-                said.push(ShellEvent::MusicResults { request_id, items });
+                let result = Ok(items);
+                said.push(ShellEvent::MusicResults { request_id, result });
                 self.searches.items.retain(|words| *words != query);
                 self.searches.items.insert(0, query);
                 self.searches.items.truncate(MusicSearches::MAX);
