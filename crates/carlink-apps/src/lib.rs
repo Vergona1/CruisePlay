@@ -469,7 +469,7 @@ pub async fn start(
         }));
     }
     navigation::spawn_arrival_watch(nav.clone(), deps.vehicle.clone(), shutdown.clone());
-    let wishes = Wishes::default();
+    let wishes = spotify.wishes();
     {
         let (video, events, stop) = (youtube.clone(), deps.events.clone(), shutdown.clone());
         tokio::spawn(keep_running("Shorts guard", shutdown.clone(), move || {
@@ -1456,7 +1456,8 @@ async fn android_guard(
 
 /// Pauses playing media while the assistant, a phone call or the car's own sound
 /// holds the audio, and resumes what it paused one second after all are over
-/// (spec 06 section 5). A player that does not answer, or is just starting something, is asked
+/// (spec 06 section 5). Music on another device of the account is left alone. A player
+/// that does not answer, or is just starting something, is asked
 /// again until it is silent; after that the user may start it again. A new
 /// interruption cancels a pending resume, and so does what the driver asks a
 /// player for meanwhile, once it has started: what fails is no choice. A dropped link to the car counts like an interruption for
@@ -1476,14 +1477,21 @@ async fn media_guard(
         (Duration::from_millis(1_500), Duration::from_secs(6));
     let far = tokio::time::Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
     let video_plays = || async { video.status().await.map(|s| s.playing) };
-    let music_plays = || async {
-        // In a task of its own, so that a timeout here does not cut off a token
-        // renewal: the new refresh token would be lost, and the sign-in with it.
+    let music_plays = |anywhere: bool| {
         let music = music.clone();
-        let asked = tokio::spawn(async move { focus::music_plays(music.as_ref()).await });
-        asked
-            .await
-            .map_err(|e| ServiceError::backend(e.to_string()))?
+        async move {
+            // In a task of its own, so that a timeout here does not cut off a token
+            // renewal: the new refresh token would be lost, and the sign-in with it.
+            let asked = tokio::spawn(async move {
+                match anywhere {
+                    true => focus::music_plays_anywhere(music.as_ref()).await,
+                    false => focus::music_plays(music.as_ref()).await,
+                }
+            });
+            asked
+                .await
+                .map_err(|e| ServiceError::backend(e.to_string()))?
+        }
     };
     let mut rx = events.subscribe();
     let mut paused_video = false;
@@ -1524,7 +1532,7 @@ async fn media_guard(
                     }
                 };
                 let resume_music = async {
-                    if go_music && !matches!(music_plays().await, Ok(true)) {
+                    if go_music && !matches!(music_plays(true).await, Ok(true)) {
                         let _ = music.resume().await;
                     }
                 };
@@ -1568,7 +1576,7 @@ async fn media_guard(
             video_silent || silence(video_plays(), video.pause(), &mut paused_video).await
         };
         let try_music = async {
-            music_silent || silence(music_plays(), music.pause(), &mut paused_music).await
+            music_silent || silence(music_plays(false), music.pause(), &mut paused_music).await
         };
         let (video_done, music_done) = tokio::join!(try_video, try_music);
         (video_silent, music_silent) = (video_done, music_done);

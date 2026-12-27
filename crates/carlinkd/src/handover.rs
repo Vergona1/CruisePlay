@@ -69,6 +69,9 @@ const BY_HAND: Duration = Duration::from_secs(5);
 /// How long the internet may be away for the music to go on by itself.
 const GOES_ON: Duration = Duration::from_secs(600);
 
+/// So long after the last word of a sleep timer the end of the song is still its work.
+const TIMER_ENDS: Duration = Duration::from_secs(2);
+
 /// Without the car for this long, its next start is a new drive.
 const CAR_AWAY: Duration = Duration::from_secs(120);
 
@@ -99,6 +102,8 @@ pub struct Look {
     pub here: Option<NowPlaying>,
     pub elsewhere: Option<Elsewhere>,
     pub stock: Stock,
+    /// The driver wants silence after this song.
+    pub ends_here: bool,
     /// Counts what the driver wants from the players.
     pub wishes: u64,
     /// The car shows our picture.
@@ -242,6 +247,8 @@ pub struct Handover {
     dry: Option<(Instant, u64)>,
     /// That silence was dealt with.
     dry_done: bool,
+    /// When the music was last said to stop after its song.
+    ends_here: Option<Instant>,
     /// Something came in between while Spotify was moving the music.
     cut: Option<Cut>,
     /// The phone was asked to play and is not wanted any more.
@@ -440,6 +447,9 @@ impl Handover {
                 self.order.remove(0);
             }
         }
+        if look.ends_here {
+            self.ends_here = Some(now);
+        }
         if look.plays_here() {
             (self.dry, self.dry_done) = (None, false);
         } else if look.stock.dry {
@@ -534,6 +544,7 @@ impl Handover {
         let ends = look.left_ms().is_none_or(|left| left <= CUE_MS);
         let plays = look.plays_here() && last && (torn || ends);
         !self.cued
+            && self.ends_here.is_none_or(|at| now >= at + TIMER_ENDS)
             && !self.late.is_some_and(|late| late.stopped)
             && look.phone.connected
             && !look.phone_plays
@@ -658,7 +669,12 @@ impl Handover {
         }
         // The driver wants silence or something else; the start of the phone was ours.
         let started = hides(&stage) || matches!(stage, Stage::Released { .. });
-        let unwanted = started && look.wishes != self.cue_wishes;
+        let ends_here = started && look.ends_here;
+        if ends_here {
+            // It is started again when the timer is turned off in time.
+            self.cued = false;
+        }
+        let unwanted = ends_here || (started && look.wishes != self.cue_wishes);
         if self.good_for(now) >= SETTLED || unwanted {
             // The music here goes on.
             self.lost = false;

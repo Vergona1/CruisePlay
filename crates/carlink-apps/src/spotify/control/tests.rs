@@ -532,3 +532,93 @@ async fn without_a_player_here_nothing_of_this_is_offered() {
         assert_eq!(refused.unwrap_err().kind(), "not_supported");
     }
 }
+
+/// A guard of the players, as in the daemon.
+async fn guard(car: &Car) -> (EventBus, ShutdownHandle) {
+    let events = EventBus::new(16);
+    let (handle, stop) = ShutdownHandle::new();
+    let video = crate::youtube::YouTubePlayer::new(
+        Config::default().apps.youtube,
+        crate::process::ChildEnv::inherit(),
+        events.clone(),
+    );
+    tokio::spawn(crate::media_guard(
+        events.clone(),
+        Arc::new(video),
+        car.player.clone(),
+        car.player.wishes(),
+        stop,
+    ));
+    car.after(1).await;
+    (events, handle)
+}
+
+fn call(active: bool) -> CoreEvent {
+    let status = match active {
+        true => carlink_core::CallStatus::Active,
+        false => carlink_core::CallStatus::Idle,
+    };
+    CoreEvent::Call(carlink_core::CallState {
+        status,
+        ..Default::default()
+    })
+}
+
+/// A speaker at home begins to play on the same account, or stops.
+fn speaker_plays(car: &Car, plays: bool) {
+    let speaker = |state: &mut LocalState| state.devices = vec![device("speaker", true)];
+    car.local.more.send_modify(speaker);
+    *car.local.there.lock().unwrap() = plays.then(|| crate::spotify_local::Elsewhere {
+        uri: song("s1"),
+        context_uri: None,
+        playing: true,
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_does_not_go_on_after_a_call_when_the_sleep_timer_ran_out_in_it() {
+    for (minutes, goes_on) in [(1, false), (5, true)] {
+        let car = Car::new(|_| ()).await;
+        car.plays("s1", Vec::new());
+        let (events, _guard) = guard(&car).await;
+        let timer = Some(SleepTimer::After { minutes });
+        car.player.set_sleep(timer).await.unwrap();
+        car.after(50).await;
+        events.publish(call(true));
+        car.after(30).await;
+        assert!(!car.local.now().unwrap().playing, "paused for the call");
+        assert_eq!(car.sleep().is_some(), goes_on);
+        events.publish(call(false));
+        car.after(10).await;
+        assert_eq!(car.local.now().unwrap().playing, goes_on, "{minutes}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_does_not_bring_the_music_of_a_speaker_into_the_car() {
+    // It played before the call and is turned off in it.
+    let car = Car::new(|_| ()).await;
+    speaker_plays(&car, true);
+    let (events, _guard) = guard(&car).await;
+    assert!(car.player.now_playing().await.unwrap().unwrap().playing);
+    events.publish(call(true));
+    car.after(30).await;
+    speaker_plays(&car, false);
+    events.publish(call(false));
+    car.after(10).await;
+    assert_eq!(car.sent(), []);
+
+    // The car played before the call, and somebody moves the music to the speaker in it.
+    let car = Car::new(|_| ()).await;
+    car.plays("s1", Vec::new());
+    let (events, _guard) = guard(&car).await;
+    events.publish(call(true));
+    car.after(5).await;
+    assert_eq!(car.sent(), [LocalCommand::Pause]);
+    car.local.restart();
+    car.local.offline.store(false, Ordering::SeqCst);
+    speaker_plays(&car, true);
+    events.publish(call(false));
+    car.after(10).await;
+    assert_eq!(car.sent(), []);
+}

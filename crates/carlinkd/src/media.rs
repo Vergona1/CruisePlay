@@ -31,7 +31,8 @@ pub fn owner(state: &Snapshot) -> Owner {
 fn is_playing(state: &Snapshot) -> bool {
     match owner(state) {
         Owner::Video => state.video.playing,
-        Owner::Music => state.now.as_ref().is_some_and(|n| n.playing),
+        // What nobody here can pause is no reason to ask for a pause: Play brings it here.
+        Owner::Music => (state.now.as_ref()).is_some_and(|n| n.playing && !n.out_of_reach),
     }
 }
 
@@ -157,6 +158,20 @@ mod tests {
         assert_eq!(command, "music.next");
         let words = "Could not control the music: Spotify is not connected";
         assert_eq!(error.message(), words);
+    }
+
+    #[test]
+    fn a_speaker_at_home_does_not_turn_play_into_pause() {
+        let mut speaker = state(AppId::Waze, false, false);
+        speaker.now = Some(carlink_core::NowPlaying {
+            device: Some("Made-up speaker".into()),
+            out_of_reach: true,
+            ..track()
+        });
+        assert!(!is_playing(&speaker));
+        // With the second sign-in it can be paused from here.
+        speaker.now.as_mut().unwrap().out_of_reach = false;
+        assert!(is_playing(&speaker));
     }
 
     #[test]

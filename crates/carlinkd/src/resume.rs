@@ -1245,7 +1245,7 @@ struct Seen {
 }
 
 /// The song in the player of this process. The state may name one of another device.
-fn here(s: &Snapshot) -> Option<&NowPlaying> {
+pub(crate) fn here(s: &Snapshot) -> Option<&NowPlaying> {
     s.local.as_ref().filter(|now| now.device.is_none())
 }
 

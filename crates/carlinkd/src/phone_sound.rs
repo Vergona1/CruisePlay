@@ -37,6 +37,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::handover::{Act, Answer, Handover, Look, Song};
 use crate::hub::Hub;
 use crate::relay;
+use crate::resume::here;
 
 /// Samples up to this are silence: noise of the codec.
 const QUIET: i16 = 64;
@@ -354,6 +355,8 @@ impl PhoneSound {
             || self.starts.load(Ordering::SeqCst) > 0
             || self.goes_on().is_some();
         let sounded = *self.sounded();
+        // Before the song: it ends first.
+        let ends_here = player.state().borrow().stops_after_song;
         Look {
             on: self.settings.get().phone.to_spotify,
             busy,
@@ -367,6 +370,7 @@ impl PhoneSound {
             here: player.now(),
             elsewhere: player.elsewhere(),
             stock: player.stock(),
+            ends_here,
             wishes,
             car,
         }
@@ -504,10 +508,11 @@ impl PhoneSound {
     }
 
     fn apps(&self) -> Apps {
-        // The screen may know a song from Spotify's web address that the phone itself plays.
+        // The screen may know a song from Spotify's web address that the phone itself plays,
+        // or a speaker at home.
         let local = match &self.player {
             Some(player) => player.now(),
-            None => self.hub.read(|s| s.local.clone()),
+            None => self.hub.read(|s| here(s).cloned()),
         };
         Apps {
             music: local.as_ref().is_some_and(|n| n.playing),
@@ -1028,6 +1033,7 @@ mod tests {
 
     use super::*;
     use carlink_apps::app_link::LinkToken;
+    use carlink_apps::spotify_local::LocalState;
     use carlink_apps::waydroid::{AndroidKey, CompanionStart};
     use carlink_core::services::AudioNode;
     use carlink_core::{EventBus, ShutdownHandle};
@@ -1696,6 +1702,104 @@ mod tests {
         stop.trigger();
         for task in tasks {
             task.await.unwrap();
+        }
+    }
+
+    /// The last song, after which the driver wants silence.
+    struct EndsHere(LastSong);
+
+    impl LocalPlayer for EndsHere {
+        fn online(&self) -> bool {
+            self.0.online()
+        }
+        fn now(&self) -> Option<NowPlaying> {
+            self.0.now()
+        }
+        fn send(&self, command: LocalCommand) -> ServiceResult<()> {
+            self.0.send(command)
+        }
+        fn playing(&self) -> tokio::sync::watch::Receiver<bool> {
+            self.0.playing()
+        }
+        fn state(&self) -> tokio::sync::watch::Receiver<LocalState> {
+            let state = LocalState {
+                stops_after_song: true,
+                ..LocalState::default()
+            };
+            tokio::sync::watch::channel(state).1
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sleep_timer_at_the_end_of_the_last_song_starts_no_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (to, _stop_apps) = crate::ipc::tests::services(dir.path()).await;
+        let (phone_music, state, mut keys) = PhoneMusic::channel();
+        let last = LastSong(tokio::sync::watch::channel(true).0);
+        let sound = PhoneSound::new(Deps {
+            hub: Hub::new(20),
+            phone: phone_music,
+            music: to.music.clone(),
+            video: to.video.clone(),
+            android: Arc::new(FakeAndroid::default()),
+            wishes: Wishes::default(),
+            events: EventBus::default(),
+            player: Some(Arc::new(EndsHere(last))),
+            settings: without_cushion(),
+        });
+        let mut quiet = phone("Other");
+        (quiet.playing, quiet.streaming) = (false, false);
+        state.send_replace(quiet);
+        let (_stop, shutdown) = ShutdownHandle::new();
+        tokio::time::pause();
+        tokio::spawn(sound.move_music(shutdown));
+        let key = tokio::time::timeout(Duration::from_secs(60), keys.recv()).await;
+        assert!(key.is_err(), "{:?}", key.map(|key| key.map(|(key, _)| key)));
+    }
+
+    /// Without a player here the web address names what plays on another device: the phone
+    /// itself, or a speaker at home.
+    #[tokio::test]
+    async fn the_phone_stops_only_what_plays_in_the_car() {
+        let dir = tempfile::tempdir().unwrap();
+        let (to, _stop_apps) = crate::ipc::tests::services(dir.path()).await;
+        for (title, device) in [
+            ("Song", Some("Made-up phone")),
+            ("Another", Some("Made-up speaker")),
+            ("Another", None),
+        ] {
+            let spotify = Arc::new(Anew {
+                online: AtomicBool::new(true),
+                played: Mutex::default(),
+                done: Mutex::default(),
+            });
+            let hub = Hub::new(20);
+            let sound = PhoneSound::new(Deps {
+                hub: hub.clone(),
+                phone: PhoneMusic::channel().0,
+                music: spotify.clone(),
+                video: to.video.clone(),
+                android: Arc::new(FakeAndroid::default()),
+                wishes: Wishes::default(),
+                events: EventBus::default(),
+                player: None,
+                settings: without_cushion(),
+            });
+            let now = NowPlaying {
+                source: MediaSource::Spotify,
+                device: device.map(String::from),
+                ..shown(&phone(title), true)
+            };
+            hub.on_core(CoreEvent::NowPlaying(Some(Arc::new(now))));
+            tokio::time::pause();
+            for _ in 0..100 {
+                sound.arbiter().hear(Instant::now(), HEARD_IDLE);
+                sound.turn(&phone("Song"), false);
+                tokio::time::sleep(HEARD_IDLE).await;
+            }
+            assert!(sound.plays());
+            assert_eq!(spotify.done().is_empty(), device.is_some(), "{device:?}");
+            tokio::time::resume();
         }
     }
 

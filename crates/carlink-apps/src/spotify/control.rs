@@ -528,6 +528,8 @@ impl SpotifyPlayer {
             Some(Sleep::At(_)) => {
                 *sleep = None;
                 drop(sleep);
+                // Also when a call has paused the music: it does not go on after that.
+                self.wishes.note();
                 let plays = player.now().is_some_and(|now| now.playing) || player.is_starting();
                 if plays && let Err(e) = player.send(LocalCommand::Pause) {
                     tracing::warn!(kind = e.kind(), "the sleep timer could not stop the music");
