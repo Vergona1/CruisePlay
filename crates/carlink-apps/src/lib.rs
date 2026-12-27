@@ -78,6 +78,8 @@ mod testkit;
 pub mod turns;
 pub mod uri;
 pub mod video_sound;
+#[cfg(any(test, feature = "librespot"))]
+mod way_out;
 pub mod waydroid;
 pub mod waze;
 pub mod windows;
