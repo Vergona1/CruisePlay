@@ -165,6 +165,18 @@ impl ShellApp {
                 self.queue_touched(pen, a, (section, top), item, touched, now_ms);
             }
         }
+        // Where the finger let go counts, whether or not the row of the song is in sight.
+        let is_queue = |section: &&MusicSection| section.origin == Some(MusicOrigin::Queue);
+        let released = pen.ui.input(|i| i.pointer.primary_released());
+        if released
+            && let Some(drag) = self.music.drag.take()
+            && let Some(i) = sections.iter().position(is_queue)
+            && let Some(finger) = pen.ui.input(|i| i.pointer.interact_pos())
+        {
+            let finger = pen.g.back(Rect::from_min_max(finger, finger)).top();
+            let place = finger - drag.held - (list.top() + places[i].1 - shift);
+            self.drop_song(a, &sections[i].items, &drag.uid, place);
+        }
         self.draw_end(pen, list, most);
     }
 
@@ -181,22 +193,15 @@ impl ShellApp {
         if let (Some(grip), Some(uid)) = (touched.grip, &uid) {
             let finger = grip.interact_pointer_pos();
             let finger = finger.map(|at| pen.g.back(Rect::from_min_max(at, at)).top());
-            let mine = self.music.drag.as_ref().is_some_and(|d| d.uid == *uid);
-            if let Some(finger) = finger.filter(|_| grip.is_pointer_button_down_on() && !mine) {
+            // One finger moves one song: when the rows change below it, it takes no other.
+            let free = self.music.drag.is_none() && grip.is_pointer_button_down_on();
+            if let Some(finger) = finger.filter(|_| free) {
                 let place = section.items.iter().position(|i| i.uid == item.uid);
                 let row = top + ROW * place.unwrap_or(0) as f32;
                 self.music.drag = Some(Drag {
                     uid: uid.clone(),
                     held: finger - row,
                 });
-                return;
-            }
-            if mine && !grip.is_pointer_button_down_on() {
-                let drag = self.music.drag.take();
-                let place = drag.zip(finger).map(|(d, finger)| finger - d.held - top);
-                if let Some(place) = place {
-                    self.drop_song(a, &section.items, uid, place);
-                }
                 return;
             }
         }
@@ -231,7 +236,7 @@ impl ShellApp {
     }
 
     /// The row that is dragged and how far below the first one it stands. Near an end of
-    /// the list the list moves.
+    /// the list the list moves, down only as far as the songs go that can be moved.
     fn drag_place(
         &mut self,
         pen: &Pen<'_>,
@@ -247,7 +252,10 @@ impl ShellApp {
         let place = finger - drag.held - top;
         let push = match finger {
             y if y < list.top() + NEAR_END => -PUSH,
-            y if y > list.bottom() - NEAR_END => PUSH,
+            y if y > list.bottom() - NEAR_END => {
+                let below = top + ROW * section.items.len() as f32 - list.bottom();
+                below.clamp(0.0, PUSH)
+            }
             _ => 0.0,
         };
         if push != 0.0 {

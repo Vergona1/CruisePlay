@@ -548,6 +548,131 @@ fn the_songs_of_the_queue_are_removed_moved_and_cleared() {
     }
 }
 
+/// Takes a song of the queue by its grip and moves it by `y`.
+fn hold_song(stage: &mut Stage, row: usize, y: f32) -> Pos2 {
+    let grip = stage.target(&format!("(\"grip\", (0, {row}))")).center();
+    stage.draw(vec![Event::PointerMoved(grip), button(grip, true)]);
+    let at = grip + vec2(0.0, y);
+    stage.draw(vec![Event::PointerMoved(at)]);
+    assert!(stage.app.music.drag.is_some());
+    at
+}
+
+/// Nothing is held any more, and the list moves under a finger.
+fn list_is_free(stage: &mut Stage) {
+    settle(stage);
+    assert_eq!(stage.app.music.drag, None);
+    stage.app.music.scroll().expect("a list").y = 0.0;
+    // Above the notes that songs were added.
+    let from = pos2(1_000.0, 600.0);
+    stage.draw(vec![Event::PointerMoved(from), button(from, true)]);
+    for step in 1..=5 {
+        let at = from - vec2(0.0, 50.0 * step as f32);
+        stage.draw(vec![Event::PointerMoved(at)]);
+    }
+    assert!(
+        stage.app.music.rolled() > 100.0,
+        "{}",
+        stage.app.music.rolled()
+    );
+    let at = from - vec2(0.0, 250.0);
+    stage.draw(vec![button(at, false), Event::PointerGone]);
+}
+
+fn moves(stage: &mut Stage) -> Vec<MusicCommand> {
+    let mut commands = sent(stage);
+    commands.retain(|command| matches!(command, MusicCommand::MoveQueued { .. }));
+    commands
+}
+
+#[test]
+fn a_song_held_at_the_lower_end_stays_in_sight_and_lands_last() {
+    for width in WIDTHS {
+        for more in [0, 8] {
+            let mut stage = page(width, "queue");
+            for n in 0..more {
+                let target = uri_target(&track(20 + n));
+                let command = MusicCommand::Queue { target };
+                stage.app.send(ShellCommand::Music(command));
+            }
+            settle(&mut stage);
+            sent(&mut stage);
+            let grip = stage.target("(\"grip\", (0, 0))").center();
+            let at = hold_song(&mut stage, 0, 860.0 - grip.y);
+            for _ in 0..90 {
+                stage.draw(vec![]);
+            }
+            let rolled = stage.app.music.rolled();
+            assert_eq!(rolled > 100.0, more > 0, "{rolled}");
+            assert!(stage.has(&format!("(\"grip\", (0, {}))", more + 1)));
+            stage.draw(vec![button(at, false), Event::PointerGone]);
+            let (uid, before) = ("queued1".to_owned(), None);
+            let last = MusicCommand::MoveQueued { uid, before };
+            assert_eq!(moves(&mut stage), [last]);
+            list_is_free(&mut stage);
+        }
+    }
+}
+
+#[test]
+fn a_held_song_that_goes_away_holds_nothing_and_no_other_song_takes_its_place() {
+    let queue = PageRequest::of(MusicPage::QUEUE);
+    for width in WIDTHS {
+        // It begins to play, or was taken out: the next one is below the finger now.
+        for row in [0, 1] {
+            let mut stage = page(width, "queue");
+            let target = uri_target(&track(20));
+            let command = MusicCommand::Queue { target };
+            stage.app.send(ShellCommand::Music(command));
+            settle(&mut stage);
+            sent(&mut stage);
+            let at = hold_song(&mut stage, row, 30.0);
+            answer(&mut stage, &queue, |page| {
+                page.sections[0].items.remove(row);
+            });
+            for _ in 0..3 {
+                stage.draw(vec![]);
+            }
+            stage.draw(vec![button(at, false), Event::PointerGone]);
+            assert_eq!(moves(&mut stage), []);
+            list_is_free(&mut stage);
+        }
+        // The song before it began to play: the finger still has the same song.
+        let mut stage = page(width, "queue");
+        let target = uri_target(&track(20));
+        let command = MusicCommand::Queue { target };
+        stage.app.send(ShellCommand::Music(command));
+        settle(&mut stage);
+        sent(&mut stage);
+        let at = hold_song(&mut stage, 1, 0.0);
+        answer(&mut stage, &queue, |page| {
+            page.sections[0].items.remove(0);
+        });
+        for _ in 0..3 {
+            stage.draw(vec![]);
+        }
+        stage.draw(vec![button(at, false), Event::PointerGone]);
+        let (uid, before) = ("queued2".to_owned(), None);
+        let after_the_other = MusicCommand::MoveQueued { uid, before };
+        assert_eq!(moves(&mut stage), [after_the_other]);
+        list_is_free(&mut stage);
+    }
+}
+
+#[test]
+fn a_song_let_go_on_another_page_is_not_moved() {
+    let mut stage = page(1334, "queue");
+    let at = hold_song(&mut stage, 0, 120.0);
+    stage.app.music.push(Spot::Player);
+    settle(&mut stage);
+    stage.draw(vec![button(at, false), Event::PointerGone]);
+    assert_eq!(stage.app.music.drag, None);
+    assert!(stage.app.music.back());
+    settle(&mut stage);
+    assert_eq!(moves(&mut stage), []);
+    list_is_free(&mut stage);
+}
+
 #[test]
 fn a_cleared_queue_comes_back_with_one_tap() {
     let songs = |stage: &Stage| -> Vec<String> {
@@ -638,6 +763,71 @@ fn up_next_asks_again_when_it_changes_and_says_when_there_is_nothing() {
         page.sections.clear();
     });
     assert!(stage.says("Nothing is queued. Add songs with the plus."));
+}
+
+#[test]
+fn a_page_that_changed_below_another_one_is_asked_for_when_one_comes_back() {
+    let back = |stage: &mut Stage| {
+        assert!(stage.app.music.back());
+        settle(stage);
+        asked(&sent(stage))
+    };
+    for width in WIDTHS {
+        // The song that was tapped plays now and does not come next any more.
+        let mut stage = page(width, "queue");
+        tap(&mut stage, "(\"song\", (0, 0))");
+        settle(&mut stage);
+        assert_eq!(asked(&sent(&mut stage)), [], "nobody sees the list");
+        let pages = back(&mut stage);
+        assert_eq!(pages.len(), 1, "once: {pages:?}");
+        assert_eq!(pages[0].uri, MusicPage::QUEUE);
+        let queue = stage.app.state.pages.any(MusicPage::QUEUE).cloned();
+        let first = queue.expect("a queue").sections[0].items[0].uid.clone();
+        assert_eq!(first.as_deref(), Some("queued2"));
+
+        // The library changed from a menu; with nothing new nobody asks.
+        for (name, uri) in [
+            ("liked", MusicPage::LIKED),
+            ("library", MusicPage::LIBRARY),
+            ("playlist", "spotify:playlist:demo"),
+        ] {
+            let mut stage = page(width, name);
+            for changes in [false, true] {
+                stage.app.music.push(Spot::Menu(Subject::Playing));
+                let mut status = stage.app.state.music.clone();
+                status.library_rev += u64::from(changes);
+                stage.app.show_event(ShellEvent::MusicStatus(status));
+                settle(&mut stage);
+                let pages = back(&mut stage);
+                let uris: Vec<_> = pages.iter().map(|page| page.uri.as_str()).collect();
+                assert_eq!(uris, if changes { vec![uri] } else { vec![] }, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_that_changed_during_a_search_in_it_is_asked_for_after_it() {
+    let mut stage = page(1334, "liked");
+    for changes in [false, true] {
+        let Some(Spot::Page(place)) = stage.app.music.spots.last_mut() else {
+            panic!("no page");
+        };
+        (place.text, place.find) = ("ro".into(), "ro".into());
+        let mut status = stage.app.state.music.clone();
+        status.library_rev += u64::from(changes);
+        stage.app.ask_page_again(false);
+        stage.app.show_event(ShellEvent::MusicStatus(status));
+        settle(&mut stage);
+        let pages = asked(&sent(&mut stage));
+        assert!(pages.iter().all(|page| page.find == "ro"), "{pages:?}");
+        assert_eq!(pages.len(), 1 + usize::from(changes));
+        assert!(stage.app.music.back());
+        settle(&mut stage);
+        let pages = asked(&sent(&mut stage));
+        assert_eq!(pages.len(), usize::from(changes), "{pages:?}");
+        assert!(pages.iter().all(|page| page.find.is_empty()));
+    }
 }
 
 /// Answers a question of the shell with a changed page of the demo.

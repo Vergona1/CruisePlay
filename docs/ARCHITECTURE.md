@@ -1210,7 +1210,8 @@ A new sign-in starts with everything again.
 | Last searches | `ForgetSearch` | `MusicSearches`, at most 10 |
 
 A page from the memory of the player has `stale`; the screen shows it and asks once more with `fresh`. A page
-with `incomplete` never takes the place of a fuller one. None of these requests may hold up the music: they
+with `incomplete` never takes the place of a fuller one, except Up next: there the newest answer always counts,
+and the screen keeps the names that it knew. None of these requests may hold up the music: they
 run beside the queue of the player commands, each with a time limit.
 
 **Start of Android.** With `start_at_boot` Android starts when the link says `Streaming`, else 12 s after
