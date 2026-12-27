@@ -1186,8 +1186,9 @@ fn sign(kind: IconKind) -> Drawing {
             .frame(4.6, 4.8, 19.4, 15.6, 1.8)
             .line(&[(2.0, 19.4), (22.0, 19.4)]),
         IconKind::Grip => d
-            .line(&[(4.2, 8.8), (19.8, 8.8)])
-            .line(&[(4.2, 15.2), (19.8, 15.2)]),
+            .line(&[(3.4, 6.8), (20.6, 6.8)])
+            .line(&[(3.4, 12.0), (20.6, 12.0)])
+            .line(&[(3.4, 17.2), (20.6, 17.2)]),
         IconKind::Sort => d
             .line(&[(2.8, 6.0), (13.0, 6.0)])
             .line(&[(2.8, 12.0), (10.4, 12.0)])
@@ -1229,6 +1230,7 @@ fn sign(kind: IconKind) -> Drawing {
             .block(10.0, 15.6, 14.0, 22.4, 1.8)
             .arc(12.0, 11.4, 5.4, 142.0, 398.0)
             .arc(12.0, 11.4, 9.0, 128.0, 412.0),
+        // Filled: as a ring it looks like the clock from afar.
         IconKind::MinusRing => d
             .disc(MID, MID, 10.0)
             .cut()
