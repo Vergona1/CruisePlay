@@ -1613,6 +1613,11 @@ impl ConnectDevice {
                     *lock(&self.chosen) = None;
                 }
             }
+            // The next song stands ready, but silence was wanted after the last one. It does
+            // not begin by itself when the connection breaks later.
+            PlayerEvent::Paused { .. } if self.loads.load(Ordering::SeqCst) => {
+                self.ended.store(false, Ordering::SeqCst);
+            }
             _ => {}
         }
         let changed = {

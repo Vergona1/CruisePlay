@@ -438,6 +438,39 @@ async fn the_music_stops_after_the_song_with_and_without_a_session() {
 }
 
 #[tokio::test]
+async fn the_silence_after_a_song_outlives_the_connection() {
+    let mut bench = Bench::new();
+    bench.plays(1);
+    bench.ends(1);
+    // The session loads the next song, but does not play it.
+    bench.request += 1;
+    let play_request_id = bench.request;
+    let track_id = SpotifyUri::from_uri(&uri(2)).unwrap();
+    for event in [
+        PlayerEvent::PlayRequestIdChanged { play_request_id },
+        PlayerEvent::TrackChanged {
+            audio_item: Box::new(item(2)),
+        },
+        PlayerEvent::Paused {
+            play_request_id,
+            track_id,
+            position_ms: 0,
+        },
+    ] {
+        bench.device.on_player(event);
+    }
+    assert!(!bench.device.ended.load(Ordering::SeqCst));
+
+    // Much later the connection breaks.
+    let next = view(2, TrackOrigin::List, &[(3, TrackOrigin::List)]);
+    *lock(&bench.device.coast) = Some(bench.device.left_by(next));
+    bench.device.session_over(true);
+    assert!(!bench.device.stock().dry);
+    assert!(!bench.now().playing);
+    assert_eq!(bench.now().title, "Song 2");
+}
+
+#[tokio::test]
 async fn the_sound_that_is_told_is_one_that_spotify_has() {
     let bench = Bench::new();
     let sound = || bench.device.state.borrow().sound.unwrap();
