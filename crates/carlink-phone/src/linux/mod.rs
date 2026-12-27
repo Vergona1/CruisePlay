@@ -38,6 +38,7 @@ use crate::line::{LOOK_AGAIN, Line};
 use crate::music::{KeyPress, PhoneMusicState};
 use crate::once::Outage;
 use crate::pbap::Reader;
+use crate::photos::PhotoStore;
 use crate::service::{COMMAND_TIMEOUT, CallBackend};
 
 /// The buses and the services on them come some seconds after the daemon: no trouble
@@ -127,15 +128,26 @@ pub(crate) struct DbusBackend {
     read_again: Notify,
     /// Read by the pairing actor, which reconnects a phone when it is down.
     link: watch::Sender<HfpLink>,
+    /// Where the photos of the contacts go.
+    photos: Arc<PhotoStore>,
+    /// Photos take less of the radio while the phone plays over it.
+    plays: watch::Receiver<PhoneMusicState>,
 }
 
 /// The backend the phone service runs on Linux.
-pub(crate) fn backend(cfg: Arc<Config>, link: watch::Sender<HfpLink>) -> Arc<dyn CallBackend> {
+pub(crate) fn backend(
+    cfg: Arc<Config>,
+    link: watch::Sender<HfpLink>,
+    photos: Arc<PhotoStore>,
+    plays: watch::Receiver<PhoneMusicState>,
+) -> Arc<dyn CallBackend> {
     Arc::new(DbusBackend {
         cfg,
         current: Mutex::new(None),
         read_again: Notify::new(),
         link,
+        photos,
+        plays,
     })
 }
 
@@ -317,10 +329,25 @@ impl DbusBackend {
                             self.cfg.general.runtime_dir.clone(),
                             events.clone(),
                             order,
+                            Arc::clone(&self.photos),
                             busy_rx.clone(),
                             shutdown.clone(),
                         )
                     });
+                    if self.cfg.phone.contact_photos {
+                        phone_book.poll_photos(|address, favourites| {
+                            obex::sync_photos(
+                                address,
+                                self.cfg.general.runtime_dir.clone(),
+                                events.clone(),
+                                favourites,
+                                Arc::clone(&self.photos),
+                                self.plays.clone(),
+                                busy_rx.clone(),
+                                shutdown.clone(),
+                            )
+                        });
+                    }
                 }
                 tokio::select! {
                     r = session.changed(POLL) => {

@@ -36,6 +36,8 @@ pub mod number;
 pub mod once;
 pub mod pairing;
 pub mod pbap;
+pub mod photo_read;
+pub mod photos;
 pub mod reconnect;
 mod route;
 pub mod service;
@@ -58,6 +60,7 @@ pub use codec::PhoneCodec;
 pub use contacts::ContactBook;
 pub use error::PhoneError;
 pub use music::{PhoneKey, PhoneMusic, PhoneMusicState, PhoneTrack};
+pub use photos::PhotoStore;
 pub use service::{CallBackend, PhoneTelephony};
 
 /// What the phone needs from the rest of the daemon.
@@ -87,6 +90,8 @@ pub struct Phone {
     pub bluetooth: BluetoothPairing,
     /// What the phone plays over Bluetooth.
     pub music: PhoneMusic,
+    /// The photos of the contacts, by the address in `photo` of a contact or a call.
+    pub photos: Arc<PhotoStore>,
 }
 
 impl std::fmt::Debug for Phone {
@@ -288,13 +293,16 @@ pub async fn start(
     let alert_sink = cfg.media.alert_sink.clone();
     // Reading and parsing the cache (up to 5000 contacts) is blocking work.
     let cache_path = phone_cfg.contacts_cache_path.clone();
-    let book = match tokio::task::spawn_blocking(move || ContactBook::load(&cache_path)).await {
-        Ok(book) => book,
+    let with_photos = phone_cfg.contact_photos;
+    let stored = tokio::task::spawn_blocking(move || load(&cache_path, with_photos));
+    let (book, photos) = match stored.await {
+        Ok(stored) => stored,
         Err(e) => {
             tracing::warn!(error = %e, "phone book cache not loaded");
-            ContactBook::new()
+            (ContactBook::new(), PhotoStore::off())
         }
     };
+    let photos = Arc::new(photos);
     tracing::info!(contacts = book.len(), "phone subsystem starting");
 
     if !phone_cfg.enabled {
@@ -302,7 +310,7 @@ pub async fn start(
             phone_cfg,
             alert_sink,
             deps,
-            book,
+            (book, photos),
             shutdown,
             "phone calls are disabled in the configuration",
         ));
@@ -315,11 +323,12 @@ pub async fn start(
         // Set by the call backend while the hands-free link is up; the pairing
         // actor reconnects a phone when it is down.
         let (link_tx, link) = watch::channel(linux::HfpLink::default());
-        let backend = linux::backend(Arc::clone(&cfg), link_tx);
         let events = deps.events.clone();
         let settings = deps.settings.clone();
         let (music, music_state, keys) = PhoneMusic::channel();
         let plays = music.watch();
+        let to_store = Arc::clone(&photos);
+        let backend = linux::backend(Arc::clone(&cfg), link_tx, to_store, music.watch());
         linux::hci::spawn(link.clone(), shutdown.clone());
         linux::spawn_player(
             settings.clone(),
@@ -333,7 +342,7 @@ pub async fn start(
             alert_sink,
             deps,
             backend,
-            book,
+            (book, Arc::clone(&photos)),
             shutdown.clone(),
         );
         linux::bluez::spawn(
@@ -350,6 +359,7 @@ pub async fn start(
             telephony: Arc::new(telephony),
             bluetooth,
             music,
+            photos,
         }
     };
 
@@ -360,13 +370,26 @@ pub async fn start(
             phone_cfg,
             alert_sink,
             deps,
-            book,
+            (book, photos),
             shutdown,
             "telephony needs Linux with BlueZ and PipeWire",
         )
     };
 
     Ok(phone)
+}
+
+/// The phone book of the last drive and its photos. Blocks.
+fn load(cache_path: &std::path::Path, with_photos: bool) -> (ContactBook, PhotoStore) {
+    let dir = photos::folder(cache_path);
+    let photos = if with_photos {
+        PhotoStore::open(dir)
+    } else {
+        // Switched off: none of them stays.
+        PhotoStore::remove(&dir);
+        PhotoStore::off()
+    };
+    (ContactBook::load(cache_path), photos)
 }
 
 /// The subsystem without a telephony backend: the actor runs, every
@@ -376,18 +399,20 @@ fn inert(
     cfg: carlink_core::config::PhoneConfig,
     alert_sink: String,
     deps: PhoneDeps,
-    book: ContactBook,
+    (book, photos): (ContactBook, Arc<PhotoStore>),
     shutdown: Shutdown,
     reason: &str,
 ) -> Phone {
     let backend: Arc<dyn CallBackend> = Arc::new(Unavailable {
         reason: reason.to_owned(),
     });
-    let telephony = service::spawn(cfg, alert_sink, deps, backend, book, shutdown);
+    let stored = (book, Arc::clone(&photos));
+    let telephony = service::spawn(cfg, alert_sink, deps, backend, stored, shutdown);
     Phone {
         telephony: Arc::new(telephony),
         bluetooth: BluetoothPairing::unavailable(reason),
         music: PhoneMusic::none(),
+        photos,
     }
 }
 
@@ -402,6 +427,22 @@ mod tests {
         assert!(!is_bluetooth_address("AA:BB:CC:DD:EE"));
         assert!(!is_bluetooth_address("AA:BB:CC:DD:EE:0G"));
         assert!(!is_bluetooth_address("/org/bluez/hci0"));
+    }
+
+    #[test]
+    fn switched_off_the_photos_go_and_the_contacts_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("contacts.json");
+        let ana = photos::tests::contact("Ana", "555-0199");
+        ContactBook::from_contacts(vec![ana]).save(&cache).unwrap();
+        let folder = photos::folder(&cache);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("index.json"), "{}").unwrap();
+        std::fs::write(folder.join("0a".repeat(16)), "photo").unwrap();
+        let (book, _) = load(&cache, false);
+        assert_eq!(book.len(), 1);
+        assert!(!folder.exists());
+        assert_eq!(load(&cache, true).0.len(), 1);
     }
 
     #[tokio::test]

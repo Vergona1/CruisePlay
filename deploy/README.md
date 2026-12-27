@@ -136,6 +136,8 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
   Settings, Bluetooth and the (i) beside CruisePlay, and turn on "Sync Contacts". If there is no such
   switch, remove the pairing on both sides and pair again with this version running. If the phone turns
   the link down, disconnect it from the truck's own Bluetooth.
+* **Photos of the contacts:** they come by themselves in the minutes after the contacts and stay on the Pi;
+  `contact_photos = false` under `[phone]` switches them off and removes them.
 * **Phone audio:** what the iPhone plays comes out of the car, and it connects by itself when the car
   starts. Settings, Bluetooth has a switch for each, and one for Bluetooth itself.
 * **Music of the phone:** it is held back by 0.2 s so that short trouble on the radio is not heard. Set

@@ -8,7 +8,14 @@
 //!
 //! The call history comes as cards too: whose call it was, and in
 //! `X-IRMC-CALL-DATETIME` when and which way it went.
+//!
+//! A photo is taken only when it is in the card itself. An address of one is ignored:
+//! nothing is ever fetched because a card says so.
 
+use base64::Engine as _;
+use base64::alphabet::STANDARD;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use carlink_core::contact_photo::MAX_BYTES as MAX_PHOTO_BYTES;
 use carlink_core::{CallKind, CallRecord, Contact, PhoneNumber};
 
 use crate::number;
@@ -29,6 +36,48 @@ pub fn parse_vcards(text: &str) -> Vec<Contact> {
 /// Parses a call history, at most `max` calls in the order of the phone.
 pub fn parse_calls(text: &str, max: usize) -> Vec<CallRecord> {
     cards(text, max, Card::into_call)
+}
+
+/// The photo in a card.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum CardPhoto {
+    /// There is none.
+    #[default]
+    None,
+    /// There is one that cannot be shown: broken, too large, or of another kind.
+    Unusable,
+    /// A JPEG or PNG file of at most [`MAX_PHOTO_BYTES`].
+    Picture(Vec<u8>),
+}
+
+impl std::fmt::Debug for CardPhoto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never what is in the picture.
+        f.write_str(match self {
+            Self::None => "None",
+            Self::Unusable => "Unusable",
+            Self::Picture(_) => "Picture",
+        })
+    }
+}
+
+/// A card that was asked for with its photo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhotoCard {
+    /// Whose it is. `None` for a card that names nobody: it still has its place in the
+    /// book of the phone.
+    pub who: Option<Contact>,
+    /// The photo in it.
+    pub photo: CardPhoto,
+}
+
+/// Parses cards with photos: one entry for each complete card, in file order.
+pub fn parse_photo_cards(text: &str) -> Vec<PhotoCard> {
+    cards(text, MAX_CONTACTS, |mut card| {
+        let photo = std::mem::take(&mut card.photo);
+        let who = card.finish();
+        Some(PhotoCard { who, photo })
+    })
 }
 
 /// What `finish` makes of each complete card, at most `max` of them.
@@ -161,6 +210,7 @@ struct Card {
     address: Option<String>,
     /// Which way a call of the history went, and when: [`clock_ms`].
     call: Option<(CallKind, Option<(u64, bool)>)>,
+    photo: CardPhoto,
 }
 
 impl Card {
@@ -229,6 +279,12 @@ impl Card {
                 };
                 self.call.get_or_insert((kind, clock_ms(&prop.value)));
             }
+            "PHOTO" if self.photo == CardPhoto::None => {
+                let inside = ["ENCODING=B", "ENCODING=BASE64", "BASE64"];
+                if inside.iter().any(|token| prop.has_param(token)) {
+                    self.photo = decode_photo(&prop.value);
+                }
+            }
             _ => {}
         }
     }
@@ -270,6 +326,32 @@ impl Card {
             at_utc: at.is_some_and(|(_, utc)| utc),
             photo: None,
         })
+    }
+}
+
+/// The picture in the text of a `PHOTO`. Some phones leave out the padding at its end.
+fn decode_photo(text: &str) -> CardPhoto {
+    const FORGIVING: GeneralPurposeConfig =
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+    const BASE64: GeneralPurpose = GeneralPurpose::new(&STANDARD, FORGIVING);
+    const JPEG: &[u8] = &[0xff, 0xd8, 0xff];
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    // Older phones begin a folded line with more than one space.
+    let plain: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if plain.is_empty() {
+        return CardPhoto::None;
+    }
+    if plain.len() > MAX_PHOTO_BYTES.div_ceil(3) * 4 {
+        return CardPhoto::Unusable;
+    }
+    match BASE64.decode(plain) {
+        Ok(file)
+            if file.len() <= MAX_PHOTO_BYTES
+                && (file.starts_with(JPEG) || file.starts_with(PNG)) =>
+        {
+            CardPhoto::Picture(file)
+        }
+        _ => CardPhoto::Unusable,
     }
 }
 
@@ -536,6 +618,85 @@ BEGIN:VCARD\nTEL;WORK:987\nEND:VCARD\n";
         let text = format!("BEGIN:VCARD\nFN:Ok\nNOTE:{filler}\nEND:VCARD\n");
         // Must not panic; the cut payload is still parsed without the END.
         let _ = parse_vcards(&text);
+    }
+
+    /// A made-up picture file: only its first bytes are right.
+    fn jpeg(len: usize) -> Vec<u8> {
+        let mut file = vec![0x5a; len];
+        file[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+        file
+    }
+
+    fn base64(file: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(file)
+    }
+
+    /// The photo of a card with this line in it, folded like an iPhone does.
+    fn photo_of(head: &str, value: &str) -> CardPhoto {
+        let mut line = format!("{head}{value}");
+        for at in (75..line.len()).step_by(75).rev() {
+            line.insert_str(at, "\r\n ");
+        }
+        let text = format!("BEGIN:VCARD\r\nFN:Ana\r\nTEL:1\r\n{line}\r\nEND:VCARD\r\n");
+        let mut cards = parse_photo_cards(&text);
+        assert_eq!(cards.len(), 1);
+        let card = cards.remove(0);
+        assert_eq!(card.who.unwrap().numbers.len(), 1, "the rest is read");
+        card.photo
+    }
+
+    #[test]
+    fn a_photo_is_read_from_folded_lines() {
+        // 1000 and 1001 bytes: with and without a "=" at the end.
+        for file in [jpeg(1000), jpeg(1001), jpeg(1002)] {
+            let text = base64(&file);
+            let whole = CardPhoto::Picture(file);
+            assert_eq!(photo_of("PHOTO;ENCODING=b;TYPE=JPEG:", &text), whole);
+            assert_eq!(photo_of("PHOTO;TYPE=JPEG;ENCODING=BASE64:", &text), whole);
+            assert_eq!(photo_of("PHOTO;JPEG;BASE64:", &text), whole);
+            let bare = text.trim_end_matches('=');
+            assert_eq!(photo_of("item1.PHOTO;ENCODING=b:", bare), whole);
+        }
+        let png = b"\x89PNG\r\n\x1a\nmade up".to_vec();
+        let text = base64(&png);
+        let read = photo_of("PHOTO;ENCODING=b;TYPE=JPEG:", &text);
+        assert_eq!(read, CardPhoto::Picture(png), "the bytes say what it is");
+    }
+
+    #[test]
+    fn a_photo_that_cannot_be_shown_is_no_error() {
+        let head = "PHOTO;ENCODING=b;TYPE=JPEG:";
+        let good = base64(&jpeg(300));
+        for bad in [
+            "!!!!".to_owned(),
+            format!("{}*{}", &good[..40], &good[41..]),
+            // One letter alone is no byte.
+            good[..41].to_owned(),
+            base64(b"GIF89a, another kind of picture"),
+            base64(&jpeg(MAX_PHOTO_BYTES + 1)),
+            base64(&jpeg(MAX_PHOTO_BYTES + 4_000)),
+        ] {
+            assert_eq!(photo_of(head, &bad), CardPhoto::Unusable);
+        }
+        let largest = photo_of(head, &base64(&jpeg(MAX_PHOTO_BYTES)));
+        assert!(matches!(largest, CardPhoto::Picture(_)));
+        assert_eq!(photo_of(head, ""), CardPhoto::None);
+    }
+
+    #[test]
+    fn an_address_of_a_photo_is_ignored() {
+        for head in ["PHOTO;VALUE=URI:", "PHOTO;TYPE=JPEG:", "PHOTO:"] {
+            let read = photo_of(head, "https://example.com/a.jpg");
+            assert_eq!(read, CardPhoto::None);
+        }
+    }
+
+    #[test]
+    fn a_card_that_names_nobody_keeps_its_place() {
+        let text = "BEGIN:VCARD\nEND:VCARD\nBEGIN:VCARD\nFN:Bo\nTEL:5\nEND:VCARD\n";
+        let cards = parse_photo_cards(text);
+        assert_eq!(cards.len(), 2);
+        assert!(cards[0].who.is_none() && cards[1].who.is_some());
     }
 
     #[test]

@@ -10,6 +10,9 @@
 //! own result and is asked for again on its own. A list that ends the session does not
 //! take the next ones with it: they get a new one. After a call the calls are read
 //! again.
+//!
+//! The photos of the contacts are a job of their own ([`crate::photo_read`]), which has only
+//! the time that nothing else needs: [`Reader::poll_photos`].
 
 use std::fmt;
 use std::future::Future;
@@ -22,6 +25,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::photos::{MAX_FAVOURITES, Part, Place};
+use crate::vcard::MAX_VCARD_BYTES;
+
 /// Delay between a phone connecting, or a call ending, and the read.
 const SETTLE: Duration = Duration::from_secs(5);
 /// How often the service is asked whether it can read phone books yet.
@@ -32,6 +38,11 @@ const OFFER_WAIT: Duration = Duration::from_secs(30);
 /// service is probably not installed and is asked for only now and then.
 const NOT_READY_SOON: u32 = 3;
 const NOT_READY_LATER_S: u64 = 10 * 60;
+/// A list that is due waits this long when it stopped a read of photos, so that their
+/// session can end first.
+const PHOTOS_LET_GO: Duration = Duration::from_secs(1);
+/// Minutes until a phone that gave no photos is asked for them again. The last one repeats.
+const PHOTO_PAUSES_MIN: [u64; 3] = [5, 15, 60];
 
 /// Why a phone book was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,6 +426,39 @@ impl Drop for Run {
     }
 }
 
+/// How a read of photos ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhotosEnd {
+    /// There is nothing to ask for now.
+    Done,
+    /// The phone gave none (any more).
+    Failed(Reason),
+}
+
+/// A read of photos that runs or has ended. Dropping it aborts the task.
+struct PhotoRun {
+    ended: Arc<OnceLock<PhotosEnd>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for PhotoRun {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The photos of the phone that is connected. Nothing here changes what is known of the
+/// lists, or when they are read.
+#[derive(Default)]
+struct Photos {
+    run: Option<PhotoRun>,
+    /// Nothing to ask for until the contacts were read again.
+    done: bool,
+    failures: usize,
+    /// Not before this.
+    again: Option<Instant>,
+}
+
 /// What is known of one list.
 #[derive(Debug, Clone, Copy, Default)]
 struct Track {
@@ -444,6 +488,9 @@ struct Link {
     called: bool,
     /// Somebody waits for the lists.
     by_hand: bool,
+    /// There is a call.
+    busy: bool,
+    photos: Photos,
 }
 
 /// One read that is due.
@@ -518,10 +565,16 @@ impl Reader {
                 run: None,
                 called: false,
                 by_hand: false,
+                busy: false,
+                photos: Photos::default(),
             });
         }
         let Some(link) = &mut self.link else { return };
         link.called |= busy;
+        link.busy = busy;
+        if busy {
+            link.photos.run = None;
+        }
         if let Some(run) = link.run.as_ref().filter(|run| !run.task.is_finished()) {
             // This read waits for the end of the call by itself (`read_once`).
             link.called &= !run.folders.contains(&Folder::Calls);
@@ -531,6 +584,10 @@ impl Reader {
             // Without a word the task gave up or panicked.
             let gave_up = (run.started, all_failed(&run.folders, Reason::Other));
             let (at, outcomes) = run.ended.get().copied().unwrap_or(gave_up);
+            if outcome_of(&outcomes, Folder::Contacts) == Some(Outcome::Read) {
+                // Somebody may be new in it.
+                link.photos.done = false;
+            }
             for (track, outcome) in link.tracks.iter_mut().zip(outcomes) {
                 if let Some(outcome) = outcome {
                     track.tries = track.tries.after(outcome);
@@ -571,9 +628,12 @@ impl Reader {
         // The phone writes a call down some seconds after its end.
         let delay = if after_call || (first && !by_hand) {
             SETTLE
+        } else if link.photos.run.is_some() {
+            PHOTOS_LET_GO
         } else {
             Duration::ZERO
         };
+        link.photos.run = None;
         let ended = Arc::new(OnceLock::new());
         let report = Arc::clone(&ended);
         let order = Order {
@@ -596,6 +656,49 @@ impl Reader {
         });
     }
 
+    /// Starts to read photos when there is time for it: the contacts were read, no list is
+    /// due or being read, and there is no call. Call it after each [`poll`](Self::poll),
+    /// which ends such a read as soon as one of that changes. `read` gets the address of
+    /// the phone and whether it shares its favourites.
+    pub fn poll_photos<F>(&mut self, read: impl FnOnce(String, bool) -> F)
+    where
+        F: Future<Output = Option<PhotosEnd>> + Send + 'static,
+    {
+        let Some(link) = &mut self.link else { return };
+        let photos = &mut link.photos;
+        if photos.run.as_ref().is_some_and(|r| !r.task.is_finished()) {
+            return;
+        }
+        if let Some(run) = photos.run.take() {
+            if run.ended.get() == Some(&PhotosEnd::Done) {
+                (photos.done, photos.failures) = (true, 0);
+            } else {
+                let last = PHOTO_PAUSES_MIN.len() - 1;
+                let pause = PHOTO_PAUSES_MIN[photos.failures.min(last)] * 60;
+                photos.again = Some(Instant::now() + Duration::from_secs(pause));
+                photos.failures += 1;
+            }
+        }
+        let [contacts, favourites, _] = &link.tracks;
+        let there = |track: &Track| matches!(track.last, Some((_, Outcome::Read)));
+        let waits = photos.again.is_some_and(|at| Instant::now() < at);
+        // A list that is due has begun in `poll`.
+        if link.busy || link.run.is_some() || !there(contacts) || photos.done || waits {
+            return;
+        }
+        let ended = Arc::new(OnceLock::new());
+        let report = Arc::clone(&ended);
+        let work = read(link.address.clone(), there(favourites));
+        photos.run = Some(PhotoRun {
+            ended,
+            task: tokio::spawn(async move {
+                if let Some(end) = work.await {
+                    let _ = report.set(end);
+                }
+            }),
+        });
+    }
+
     /// Ends a read that runs, as when the phone leaves.
     pub fn stop(&mut self) {
         self.link = None;
@@ -609,18 +712,58 @@ pub struct Pull {
     pub location: &'static str,
     /// Folder in it; `pb` is the main book, `fav` the favourites, `cch` all calls.
     pub folder: &'static str,
-    /// The vCard fields to ask for. No photos: they make a read slow.
+    /// The vCard fields to ask for. No photos in the lists: they make a read slow.
     pub fields: &'static [&'static str],
+    /// The first entry, counted from 0; `None` for the beginning.
+    pub from: Option<u16>,
     /// Most entries; `None` for all.
     pub max: Option<u16>,
+    /// Most bytes. A longer answer is thrown away.
+    pub max_bytes: u64,
 }
+
+impl Pull {
+    /// Some cards with their photos, and with what tells whose they are.
+    pub fn photos(place: Place, count: u16) -> Self {
+        Self {
+            location: "int",
+            folder: match place.part {
+                Part::Favourites => FAVOURITES.folder,
+                Part::Contacts => CONTACTS.folder,
+            },
+            fields: &["N", "FN", "TEL", "PHOTO"],
+            from: Some(place.from),
+            // 0 would ask for the number of cards.
+            max: Some(count.max(1)),
+            max_bytes: MAX_PHOTOS_BYTES,
+        }
+    }
+}
+
+/// Most bytes of one slice with photos. The largest photo of one iPhone took 46 kB, and 25
+/// of those are 1.2 MB.
+const MAX_PHOTOS_BYTES: u64 = 3 * 1024 * 1024;
+
+/// The error for an answer that is longer than [`Pull::max_bytes`].
+pub fn too_large() -> ServiceError {
+    ServiceError::backend(TOO_LARGE)
+}
+
+/// `true` for [`too_large`].
+pub fn is_too_large(error: &ServiceError) -> bool {
+    error.message().contains(TOO_LARGE)
+}
+
+const TOO_LARGE: &str = "phone book is larger than the limit";
 
 /// All contacts.
 pub const CONTACTS: Pull = Pull {
     location: "int",
     folder: "pb",
     fields: &["N", "FN", "TEL", "ADR"],
+    from: None,
     max: None,
+    max_bytes: MAX_VCARD_BYTES as u64,
 };
 
 /// The favourites: ordinary cards.
@@ -628,7 +771,9 @@ pub const FAVOURITES: Pull = Pull {
     location: "int",
     folder: "fav",
     fields: &["N", "FN", "TEL"],
-    max: Some(50),
+    from: None,
+    max: Some(MAX_FAVOURITES),
+    max_bytes: MAX_VCARD_BYTES as u64,
 };
 
 /// Most calls that are read.
@@ -639,7 +784,9 @@ pub const CALLS: Pull = Pull {
     location: "int",
     folder: "cch",
     fields: &["N", "FN", "TEL", "X-IRMC-CALL-DATETIME"],
+    from: None,
     max: Some(MAX_CALLS),
+    max_bytes: MAX_VCARD_BYTES as u64,
 };
 
 /// How a phone-book transfer ended.

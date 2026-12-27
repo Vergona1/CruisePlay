@@ -25,9 +25,9 @@ use carlink_core::{
     AppId, AppLauncher, CoreError, Destination, DestinationSource, EventBus, FuelQuery, IntroStep,
     MusicPlayer, MusicTarget, NavDelivery, NavOutcome, NavRequest, Navigator, ServiceError,
     ServiceResult, ShellCommand, ShellEvent, Shutdown, Telephony, ToastLevel, VideoPlayer,
-    VoiceTrigger,
+    VoiceTrigger, contact_photo,
 };
-use carlink_phone::BluetoothPairing;
+use carlink_phone::{BluetoothPairing, PhotoStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
@@ -64,6 +64,8 @@ pub struct Services {
     pub video: Arc<dyn VideoPlayer>,
     pub launcher: Arc<dyn AppLauncher>,
     pub telephony: Arc<dyn Telephony>,
+    /// The photos of the contacts.
+    pub photos: Arc<PhotoStore>,
     pub carplay: CarPlayHandle,
     pub router: DestinationRouter,
     pub pairing: PairingManager,
@@ -1146,14 +1148,17 @@ async fn music(
         MusicCommand::Radio { uri } => music.radio(&uri).await,
         MusicCommand::Picture { url } => {
             use base64::Engine as _;
-            // A missing cover is no error for the owner: the shell draws a note.
-            let data = match music.picture(&url).await {
-                Ok(bytes) => Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-                Err(e) => {
-                    tracing::debug!(error = %e, "no cover");
-                    None
-                }
+            let bytes = if url.starts_with(contact_photo::PREFIX) {
+                // Never to the player: it is no address in a network.
+                to.photos.picture(&url).await
+            } else {
+                // A missing cover is no error for the owner: the shell draws a note.
+                let picture = music.picture(&url).await;
+                picture
+                    .inspect_err(|e| tracing::debug!(error = %e, "no cover"))
+                    .ok()
             };
+            let data = bytes.map(|b| base64::engine::general_purpose::STANDARD.encode(b));
             let _ = reply.send(ShellEvent::Picture { url, data }).await;
             Ok(())
         }
@@ -1531,6 +1536,7 @@ pub(crate) mod tests {
             video: apps.video,
             launcher: Arc::new(SignInPage),
             telephony: phone.telephony,
+            photos: phone.photos,
             carplay,
             router: apps.router,
             pairing: apps.pairing,
@@ -1700,6 +1706,44 @@ pub(crate) mod tests {
         let mut to = Arc::try_unwrap(to).ok().unwrap();
         to.music = Arc::new(SlowMusic(Arc::default()));
         (Arc::new(to), stop)
+    }
+
+    #[tokio::test]
+    async fn photos_of_contacts_come_from_the_store_and_only_from_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = [&[0xff, 0xd8, 0xff][..], &[7; 500]].concat();
+        let address = carlink_phone::photos::address_of(&photo);
+        let (to, _stop) = with_slow_music(dir.path()).await;
+        let folder = dir.path().join("contact-photos");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join(contact_photo::hash_of(&address).unwrap()),
+            &photo,
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.json"), "{}").unwrap();
+        let ask = async |url: &str| {
+            let (reply, mut replies) = mpsc::channel(8);
+            let picture = MusicCommand::Picture { url: url.into() };
+            run(&to, ShellCommand::Music(picture), &AppId::Home, &reply).await;
+            let Ok(ShellEvent::Picture { url: of, data }) = replies.try_recv() else {
+                panic!("no answer");
+            };
+            assert_eq!(of, url);
+            assert!(replies.try_recv().is_err(), "no error for the owner");
+            data
+        };
+        use base64::Engine as _;
+        let text = base64::engine::general_purpose::STANDARD.encode(&photo);
+        assert_eq!(ask(&address).await, Some(text));
+        for unknown in [
+            contact_photo::address(&[1; 16]),
+            "contact-photo:../contact-photos/index.json".to_owned(),
+            "contact-photo:index.json".to_owned(),
+            "https://example.com/cover.jpg".to_owned(),
+        ] {
+            assert_eq!(ask(&unknown).await, None, "{unknown}");
+        }
     }
 
     #[tokio::test]

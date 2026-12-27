@@ -10,6 +10,7 @@ The crate provides:
 - `BluetoothPairing`: the pairing window, passkey confirmation, and forgetting
   devices.
 - `vcard`: a tolerant vCard 3.0 reader for the phone book.
+- `PhotoStore`: the photos of the contacts (`photos`, read by `photo_read`).
 - `start(cfg, deps, shutdown)`: starts the subsystem. It never fails because
   hardware is missing; the handles answer `Unavailable` instead.
 
@@ -87,7 +88,7 @@ Section `[phone]` of the carlink configuration:
 | `to_spotify` | `true` | Spotify that plays on the phone moves to the player of the car while there is internet, and back to the phone before the loaded songs run out without it (`carlinkd/src/handover.rs`). Can be changed in Settings. |
 | `reconnect_interval_s` | `10` | Interval between reconnect attempts after the first two minutes. |
 | `pbap_enabled` | `true` | Downloads the phone book, the favourites and the newest 50 calls when the phone connects. |
-| `contact_photos` | `true` | Downloads the photos of the contacts too, and shows them. They stay on the Pi. |
+| `contact_photos` | `true` | Downloads the photos of the contacts too, and shows them. They stay on the Pi. When `false`, the next start removes those that are stored. |
 | `contacts_cache_path` | `/var/lib/carlink/contacts.json` | Where the phone book cache is stored (mode 0600). |
 | `contacts_refresh_min` | `720` | Downloads the phone book again after this many minutes while the phone stays connected, never during a call. `0`: only on connect. |
 | `ringtone` | `true` | Plays a ringtone on the local alert sink (`media.alert_sink`) while a call rings. No car stream is opened for it. |
@@ -194,7 +195,46 @@ of its own. After anything but `Refused` and `SwitchOff` the next list gets a ne
 (`pbap::read_lists`). `cch` is read again 5 s after a call. `Telephony::read_lists` reads
 all three at once, the missing ones first; the `_asked` fields of `PhoneLists` say so until
 each is there. Nothing is read during a call. Favourites and calls are in memory only
-(`Telephony::phone_lists`), without photos, and go when another phone connects.
+(`Telephony::phone_lists`), and go when another phone connects.
+
+### Photos of the contacts
+
+The lists come without photos, so that they stay fast. The photos are a job of their own with
+the lowest priority (`photo_read`). It begins when the contacts were read and no list is due,
+asks for the cards again with `PHOTO`, the favourites first and then the book from the
+beginning, and closes its session at the end. A call, a list that is due or a phone that
+leaves ends it at once.
+
+| | Cards at once | Pause after them |
+| --- | --- | --- |
+| Usually | 25 | 2 s, the session stays open |
+| While the phone plays music over Bluetooth | 5 | 10 s, without a session |
+
+An iPhone sent photos to the Pi (SEEN once): 4 of 5 favourites and 5 of the first 30 contacts
+had one, as JPEG with 13 to 46 kB of base64, and about 100 kB took 1 s. That music has no
+holes with the numbers of the table is ASSUMED.
+
+A slice that fails is asked for again after 30 s with fewer cards, and one card that cannot be
+read is stepped over. A phone that refuses, or fails five times in a row, is asked again after
+5, 15 and then every 60 min. None of this changes `CallState::contacts` or the pauses of the
+lists.
+
+After each slice the photos and the place of the next one are on the card, so a start goes on
+where the power went. Once all were read, they are read again when somebody in the book is
+new, gone or changed, and after a week at the latest: a photo that was changed on the phone
+changes nothing in its lists. The end of a pass is one line in the log, "photos of the contacts
+read", with counts, bytes and seconds.
+
+They are kept in `contact-photos` beside `contacts_cache_path`, each under the hash of its file,
+and `index.json` says which card (a hash of name and numbers) has which. Only JPEG and PNG up to 150 KiB
+are taken, and 32 MiB together. An address in place of a photo is ignored: nothing is ever
+fetched. In every other respect they are treated like the phone book cache: those of the last
+phone are kept, also when it is forgotten in Settings, until another one gives its own. There is
+no good copy of them, and `uninstall.sh --purge` removes them. While another phone is
+connected they are not shown.
+
+`Contact`, `CallRecord` and `CallState` carry the address of the photo, and `Phone::photos` has
+the file. New ones are shown together, every 30 s at most.
 
 The download waits for the transfer's `PropertiesChanged` signals.
 obexd removes the transfer object as it completes, so a status poll (every
@@ -236,10 +276,11 @@ with its own umask.
 - Phone numbers, names and contact data are never logged. Logs carry counts
   and states only.
 - The phone book is downloaded to a temporary file in the runtime directory,
-  parsed, and deleted. A drop guard deletes it when the download is cancelled
+  parsed, and deleted. So is each slice with photos. A drop guard deletes it when the download is cancelled
   (phone disconnects, shutdown), and files left by a killed process
   (`pbap-<pid>-<n>.vcf`) are deleted before the next download. The cache file
-  is written atomically with mode 0600.
+  is written atomically with mode 0600. The folder of the photos has mode 0700, its files
+  0600. No photo goes to the assistant or to the car's own displays.
 - Only the first 5000 contacts and 8 numbers per contact are kept, and files
   above 8 MiB are rejected.
 
@@ -271,6 +312,8 @@ Covered by `cargo test -p carlink-phone` on any platform:
   that comes late, a call before and during a read, a phone that leaves, one read at
   a time, the empty book, the end of a transfer, and which file names are download
   leftovers.
+- The photos: which bytes are one (`vcard`), what is stored, replaced and removed, and where a
+  pass goes on (`photos`), the order, calls, music, refusals and broken cards (`photo_read`).
 - The log-once rules (`once`) and the level scale (`hfp`).
 - When the phone is asked for call audio (`route`), and what the radio says of a call
   (`air`), from made-up packets.
@@ -314,7 +357,10 @@ Run these on the Pi with the iPhone, in this order.
 9. Phone book: the log says "list of the phone read" with a count, and a contact name
    appears for an incoming call. If not, look up the `reason` above.
    Check that the phone book file is gone from the runtime directory.
-10. Forget: the device is removed and no longer reconnects.
+10. Photos: the favourites show theirs within a minute after the lists, and the log has one line
+   "photos of the contacts read" some minutes later. Play music from the phone meanwhile and
+   look for "holes in the sound" in the log.
+11. Forget: the device is removed and no longer reconnects.
 
 Assumptions to verify in the truck:
 

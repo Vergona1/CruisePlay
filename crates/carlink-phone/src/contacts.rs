@@ -52,6 +52,24 @@ impl ContactBook {
         }
     }
 
+    /// The same people, each with the photo that `photo_of` names. A book in which nothing
+    /// changes by that is not copied.
+    pub fn with_photos(&self, photo_of: impl Fn(&Contact) -> Option<String>) -> Self {
+        let photos: Vec<Option<String>> = self.contacts.iter().map(photo_of).collect();
+        let mut both = self.contacts.iter().zip(&photos);
+        if both.all(|(contact, photo)| contact.photo == *photo) {
+            return self.clone();
+        }
+        let mut contacts = Vec::clone(&self.contacts);
+        for (contact, photo) in contacts.iter_mut().zip(photos) {
+            contact.photo = photo;
+        }
+        Self {
+            contacts: Arc::new(contacts),
+            by_number: Arc::clone(&self.by_number),
+        }
+    }
+
     /// Loads the cache. A missing or unreadable cache yields an empty book:
     /// the cache is an optimisation, never a reason to fail.
     pub fn load(path: &Path) -> Self {
@@ -118,9 +136,32 @@ impl ContactBook {
 
     /// The name of the contact that owns `number`, matching the last ten digits.
     pub fn name_for_number(&self, number_text: &str) -> Option<String> {
+        self.by_number(number_text).map(|c| c.name.clone())
+    }
+
+    fn by_number(&self, number_text: &str) -> Option<&Contact> {
         let key = number::match_key(number_text)?;
-        let place = *self.by_number.get(&key)?;
-        self.contacts.get(place).map(|c| c.name.clone())
+        self.contacts.get(*self.by_number.get(&key)?)
+    }
+
+    /// The contact that owns `number`. When several share it, the one called `name`.
+    pub fn who(&self, number_text: &str, name: Option<&str>) -> Option<&Contact> {
+        let first = self.by_number(number_text)?;
+        let Some(name) = name.filter(|name| *name != first.name) else {
+            return Some(first);
+        };
+        let mut named = self.contacts.iter().filter(|c| c.name == name);
+        named.find(|c| has_number(c, number_text)).or(Some(first))
+    }
+
+    /// The contact that a favourite is, by the name and else by a number.
+    pub fn same_person(&self, favourite: &Contact) -> Option<&Contact> {
+        let numbers = || favourite.numbers.iter().map(|n| n.number.as_str());
+        let named = || self.contacts.iter().filter(|c| c.name == favourite.name);
+        named()
+            .find(|c| numbers().any(|n| has_number(c, n)))
+            .or_else(|| named().next())
+            .or_else(|| numbers().find_map(|n| self.by_number(n)))
     }
 
     /// Fuzzy search by name (and by digits for numbers), best match first.
@@ -147,6 +188,12 @@ impl ContactBook {
             .map(|(_, c)| c.clone())
             .collect()
     }
+}
+
+/// `true` when one of the numbers of this contact is `number_text`.
+pub(crate) fn has_number(contact: &Contact, number_text: &str) -> bool {
+    let mut numbers = contact.numbers.iter();
+    numbers.any(|n| number::same_number(&n.number, number_text))
 }
 
 /// A name in the ways it may be written: without accents, and with an apostrophe as a gap
@@ -287,6 +334,54 @@ mod tests {
         assert_eq!(b.name_for_number("555 0199").as_deref(), Some("Bob Stone"));
         assert_eq!(b.name_for_number("999"), None);
         assert_eq!(b.name_for_number("unknown"), None);
+    }
+
+    #[test]
+    fn a_number_that_two_share_belongs_to_the_one_who_is_named() {
+        let b = ContactBook::from_contacts(vec![
+            contact("Mom", &["555-1000", "555-1001"]),
+            contact("Dad", &["555-1000"]),
+            contact("Dad", &["555-1002"]),
+        ]);
+        let who = |number, name| b.who(number, name).map(|c| c.numbers[0].number.as_str());
+        assert_eq!(b.who("5551000", None).unwrap().name, "Mom");
+        assert_eq!(who("5551000", Some("Dad")), Some("555-1000"));
+        assert_eq!(b.who("5551000", Some("Dad")).unwrap().name, "Dad");
+        assert_eq!(b.who("5551000", Some("Nobody")).unwrap().name, "Mom");
+        assert_eq!(who("5559999", Some("Dad")), None);
+
+        let same = |name, number| b.same_person(&contact(name, &[number]));
+        assert_eq!(same("Dad", "555-1002"), Some(&b.contacts[2]));
+        assert_eq!(same("Dad", "555-7777"), Some(&b.contacts[1]), "by the name");
+        assert_eq!(
+            same("Mum", "555-1001"),
+            Some(&b.contacts[0]),
+            "by the number"
+        );
+        assert_eq!(same("Al", "555-7777"), None);
+    }
+
+    #[test]
+    fn photos_are_filled_in_and_taken_out() {
+        let b = book();
+        let photo = |c: &Contact| (c.name == "Mom").then(|| "contact-photo:x".to_owned());
+        let with = b.with_photos(photo);
+        assert_eq!(with.find("mom", 1)[0].photo, photo(&contact("Mom", &[])));
+        assert_eq!(with.find("ana", 1)[0].photo, None);
+        assert_eq!(with.name_for_number("5551000").as_deref(), Some("Mom"));
+        assert!(Arc::ptr_eq(
+            &with.contacts,
+            &with.with_photos(photo).contacts
+        ));
+        assert_eq!(with.with_photos(|_| None), b);
+        // The list for the screen stays within one message with photos too.
+        let one = |i| contact(&format!("Somebody {i:05}"), &["+1 555 010 2030"]);
+        let many = ContactBook::from_contacts((0..5_000).map(one).collect());
+        let address = carlink_core::contact_photo::address(&[7; 16]);
+        let all = many.with_photos(|_| Some(address.clone())).all();
+        assert!(all.len() > 900);
+        let line = serde_json::to_string(&all).unwrap();
+        assert!(line.len() + 100 < carlink_core::ipc::MAX_LINE_BYTES);
     }
 
     #[test]

@@ -40,10 +40,11 @@ use crate::PhoneDeps;
 use crate::audio::{self, BridgeEnd, BridgeIo, HFP_RATE, RingTone};
 use crate::call::CallTracker;
 use crate::call_log::{CallLog, Ended};
-use crate::contacts::ContactBook;
+use crate::contacts::{ContactBook, has_number};
 use crate::hfp::HfpEvent;
 use crate::line::BACK_LIMIT;
 use crate::number;
+use crate::photos::{Known, PhotoStore};
 use crate::route::{KitNews, KitSeen, NOBODY_HEARS, OtherKit, Route, Seen, Step};
 
 /// Longest any single call to the phone may take.
@@ -74,6 +75,9 @@ const BRIDGE_RETRY_PREEMPTED: Duration = Duration::from_secs(10);
 const RING_RETRY: Duration = Duration::from_secs(30);
 /// Period of the actor's housekeeping tick.
 const TICK: Duration = Duration::from_millis(250);
+/// New photos are shown together, not more often than this: each time the screen gets
+/// whole lists.
+const PHOTOS_EVERY: Duration = Duration::from_secs(30);
 /// Ringtone frame length.
 const RING_FRAME: Duration = Duration::from_millis(20);
 /// Ringtone sample rate on the alert sink (the sink is 48 kHz).
@@ -398,6 +402,12 @@ struct Actor {
     /// The phone they are from, by its address if that is known. `None` before the
     /// first one.
     lists_of: Option<Option<String>>,
+    /// The stored photos of the contacts, and which of them can be shown now.
+    store: Arc<PhotoStore>,
+    photos: Known,
+    /// There are others in the store since then, and when they were shown last.
+    photos_new: bool,
+    photos_at: Option<Instant>,
     /// `CallState::phone`.
     phone: u64,
     route: Route,
@@ -418,13 +428,13 @@ struct Actor {
 
 /// Starts the telephony service. Returns the handle; the actor and the backend
 /// run as tasks until `shutdown` fires. `alert_sink` is the local PipeWire sink
-/// the ringtone plays on.
+/// the ringtone plays on, `photos` has the photos of the contacts.
 pub fn spawn(
     cfg: PhoneConfig,
     alert_sink: String,
     deps: PhoneDeps,
     backend: Arc<dyn CallBackend>,
-    book: ContactBook,
+    (book, photos): (ContactBook, Arc<PhotoStore>),
     shutdown: Shutdown,
 ) -> PhoneTelephony {
     let (cmd_tx, cmd_rx) = mpsc::channel(32);
@@ -452,6 +462,9 @@ pub fn spawn(
     tokio::spawn(keep_running("hands-free", shutdown.clone(), run_backend));
 
     let book_path = cfg.contacts_cache_path.clone();
+    // Before the phone is there: what was stored on the last drive.
+    let known = photos.known(None);
+    let book = book.with_photos(|c| known.photo_of(c));
     let actor = Actor {
         cfg,
         events: deps.events,
@@ -479,6 +492,10 @@ pub fn spawn(
         contacts: (ContactsRead::NotYet, None),
         lists: lists_tx,
         lists_of: None,
+        store: photos,
+        photos: known,
+        photos_new: false,
+        photos_at: None,
         phone: 0,
         route: Route::default(),
         lost_call: LostCall::default(),
@@ -1034,7 +1051,8 @@ impl Actor {
                 // The count is logged; the names never are.
                 tracing::info!(count = contacts.len(), "phone book downloaded");
                 self.contacts = (ContactsRead::Read, Some(unix_ms()));
-                self.book = ContactBook::from_contacts(contacts);
+                let book = ContactBook::from_contacts(contacts);
+                self.book = book.with_photos(|c| self.photos.photo_of(c));
                 self.save_book();
                 self.fill_names();
                 self.change_lists(|lists| lists.contacts_asked = false);
@@ -1053,6 +1071,11 @@ impl Actor {
                     lists.calls_asked = false;
                     take_list(&mut lists.calls, &mut lists.calls_read, read);
                 });
+                return;
+            }
+            HfpEvent::Photos => {
+                self.photos_new = true;
+                self.show_new_photos();
                 return;
             }
             HfpEvent::NoPhoneBook(why) => {
@@ -1090,6 +1113,8 @@ impl Actor {
                     // The time, so that it is another one after a restart too.
                     self.phone = unix_ms().max(self.phone + 1);
                     self.change_lists(|lists| *lists = PhoneLists::default());
+                    // Nor are the photos.
+                    self.show_photos();
                 }
             }
             HfpEvent::AudioFailed => {
@@ -1164,8 +1189,50 @@ impl Actor {
         })
     }
 
-    /// Changes the lists, names the calls that have only a number, and tells the
-    /// screen when something is new.
+    /// Shows what has come into the store, unless something was shown just now.
+    fn show_new_photos(&mut self) {
+        let soon = self.photos_at.is_some_and(|at| at.elapsed() < PHOTOS_EVERY);
+        if self.photos_new && !soon {
+            (self.photos_new, self.photos_at) = (false, Some(Instant::now()));
+            self.show_photos();
+        }
+    }
+
+    /// Gives everybody the photo that the store has for the phone of these lists.
+    fn show_photos(&mut self) {
+        let phone = self.lists_of.as_ref().and_then(Option::as_deref);
+        self.photos = self.store.known(phone);
+        self.book = self.book.with_photos(|c| self.photos.photo_of(c));
+        self.change_lists(|_| {});
+    }
+
+    /// The photo of a favourite: that of its card, else that of the same contact.
+    fn photo_of_favourite(&self, favourite: &Contact) -> Option<String> {
+        let own = self.photos.photo_of(favourite);
+        own.or_else(|| self.book.same_person(favourite)?.photo.clone())
+    }
+
+    /// The photo of whoever has this number, as [`name_among`](Self::name_among) finds them.
+    fn photo_of_caller(
+        &self,
+        favourites: &[Contact],
+        number: Option<&str>,
+        name: Option<&str>,
+    ) -> Option<String> {
+        let number = number?;
+        let who = self.book.who(number, name);
+        let own = who.and_then(|c| c.photo.clone());
+        own.or_else(|| {
+            // The favourites are read first. A number can be shared, a name says who it is.
+            let name = who.map(|c| c.name.as_str()).or(name);
+            let same = |c: &&Contact| name.is_none_or(|name| c.name == name);
+            let mut fits = favourites.iter().filter(|c| has_number(c, number));
+            fits.find(same)?.photo.clone()
+        })
+    }
+
+    /// Changes the lists, names the calls that have only a number, fills in the photos, and
+    /// tells the screen when something is new.
     fn change_lists(&self, change: impl FnOnce(&mut PhoneLists)) {
         let mut lists = PhoneLists::clone(&self.lists.borrow());
         change(&mut lists);
@@ -1175,6 +1242,13 @@ impl Actor {
         for call in calls.iter_mut().filter(|c| c.name.is_none()) {
             let number = call.number.as_deref();
             call.name = number.and_then(|n| self.name_among(favourites, n));
+        }
+        for favourite in favourites.iter_mut() {
+            favourite.photo = self.photo_of_favourite(favourite);
+        }
+        for call in calls.iter_mut() {
+            let (number, name) = (call.number.as_deref(), call.name.as_deref());
+            call.photo = self.photo_of_caller(favourites, number, name);
         }
         if **self.lists.borrow() == lists {
             return;
@@ -1273,6 +1347,7 @@ impl Actor {
             self.preempt_toast_shown = false;
             self.node_dump_logged.store(false, Ordering::SeqCst);
         }
+        self.show_new_photos();
         self.follow_lost_call(now);
         self.follow_other_kit();
         self.follow_audio();
@@ -1433,6 +1508,8 @@ impl Actor {
         let mut snapshot = self.tracker.snapshot();
         (snapshot.contacts, snapshot.contacts_at_unix_ms) = self.contacts;
         snapshot.phone = self.phone;
+        let (number, name) = (snapshot.number.as_deref(), snapshot.name.as_deref());
+        snapshot.photo = self.photo_of_caller(&self.lists.borrow().favourites, number, name);
         snapshot.can_hold = self.tracker.call_count() == 1
             && self.tracker.has_active_or_held()
             && self.backend.holds_one_call();
@@ -2119,6 +2196,14 @@ mod tests {
     }
 
     fn harness(tweak: impl FnOnce(&mut PhoneConfig), book: ContactBook) -> Harness {
+        harness_with(tweak, book, Arc::new(PhotoStore::off()))
+    }
+
+    fn harness_with(
+        tweak: impl FnOnce(&mut PhoneConfig),
+        book: ContactBook,
+        photos: Arc<PhotoStore>,
+    ) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = PhoneConfig {
             contacts_cache_path: dir.path().join("contacts.json"),
@@ -2146,7 +2231,7 @@ mod tests {
                 settings: Arc::new(carlink_core::Config::default()).into(),
             },
             backend,
-            book,
+            (book, photos),
             shutdown,
         );
         Harness {
@@ -3715,6 +3800,145 @@ mod tests {
         // Nothing of it was written down.
         let files = std::fs::read_dir(h._dir.path()).unwrap().count();
         assert_eq!(files, 0);
+    }
+
+    /// Stores this photo for each of these, as a whole pass through the book of the phone.
+    fn store_photos(store: &PhotoStore, book: &[(Contact, Option<u8>)]) {
+        use crate::photos::tests::{PHONE, picture};
+        use crate::vcard::{CardPhoto, PhotoCard};
+        let people: Vec<Contact> = book.iter().map(|(who, _)| who.clone()).collect();
+        store.book_is(&people);
+        while let Some(at) = store.next(PHONE, false, 0) {
+            let cards = book
+                .iter()
+                .skip(at.from.into())
+                .map(|(who, seed)| PhotoCard {
+                    who: Some(who.clone()),
+                    photo: seed.map_or(CardPhoto::None, |seed| CardPhoto::Picture(picture(seed))),
+                });
+            store.take(at, 100, cards.collect(), Default::default(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn photos_are_with_the_contacts_favourites_and_calls_of_their_phone() {
+        use crate::photos::tests::address;
+        let dir = tempfile::tempdir().unwrap();
+        let (ana, bo) = (contact("Ana", "+1 555-010-2030"), contact("Bo", "555-0199"));
+        let store = Arc::new(PhotoStore::open(dir.path().join("photos")));
+        store_photos(&store, &[(ana.clone(), Some(1)), (bo.clone(), None)]);
+        // The book from the last drive, before any phone is there.
+        let book = ContactBook::from_contacts(vec![ana.clone(), bo.clone()]);
+        let h = harness_with(|_| {}, book, Arc::clone(&store));
+        let photos = async || {
+            let all = h.telephony.all_contacts().await.unwrap();
+            all.into_iter().map(|c| c.photo).collect::<Vec<_>>()
+        };
+        assert_eq!(photos().await, [Some(address(1)), None]);
+
+        h.events.send(phone()).await.unwrap();
+        // The favourite has only one of the numbers, and the last one is nobody known.
+        let favourites = vec![contact("Ana", "555-7777"), bo.clone()];
+        h.events
+            .send(HfpEvent::Favourites(Ok(favourites)))
+            .await
+            .unwrap();
+        let record = |number: &str| CallRecord {
+            number: Some(number.into()),
+            ..CallRecord::default()
+        };
+        let calls = vec![record("5550102030"), record("5550199"), record("5550111")];
+        h.events.send(HfpEvent::Calls(Ok(calls))).await.unwrap();
+        until(|| h.telephony.phone_lists().calls.len() == 3).await;
+        let shown = || {
+            let lists = h.telephony.phone_lists();
+            let favourites = lists.favourites.iter().map(|c| c.photo.clone());
+            let calls = lists.calls.iter().map(|c| c.photo.clone());
+            (favourites.collect::<Vec<_>>(), calls.collect::<Vec<_>>())
+        };
+        let one = Some(address(1));
+        assert_eq!(
+            shown(),
+            (vec![one.clone(), None], vec![one.clone(), None, None])
+        );
+        let mut calls = h.telephony.watch_calls();
+        let ring = added("/ag0/call0", RemoteState::Incoming, Some("5550102030"));
+        h.events.send(ring).await.unwrap();
+        let state = wait_state(&mut calls, |s| s.status == CallStatus::Incoming).await;
+        assert_eq!(
+            (state.name.as_deref(), state.photo),
+            (Some("Ana"), one.clone())
+        );
+
+        // A new book from the phone keeps the photos.
+        let book = HfpEvent::PhoneBook(vec![bo.clone(), ana.clone()]);
+        h.events.send(book).await.unwrap();
+        wait_state(&mut calls, |s| s.contacts == ContactsRead::Read).await;
+        assert_eq!(photos().await, [Some(address(1)), None]);
+
+        // With another phone the book stays until its own is read, but not the photos.
+        h.events.send(HfpEvent::PhoneDisconnected).await.unwrap();
+        let other = HfpEvent::PhoneConnected {
+            address: Some("AA:BB:CC:DD:EE:99".into()),
+            name: None,
+        };
+        h.events.send(other).await.unwrap();
+        wait_state(&mut calls, |s| s.phone_connected && s.photo.is_none()).await;
+        assert_eq!(photos().await, [None, None]);
+        h.events.send(HfpEvent::Photos).await.unwrap();
+        h.events
+            .send(HfpEvent::Favourites(Ok(vec![ana.clone()])))
+            .await
+            .unwrap();
+        until(|| h.telephony.phone_lists().favourites.len() == 1).await;
+        assert_eq!(shown().0, [None]);
+        // The first one is back.
+        h.events.send(HfpEvent::PhoneDisconnected).await.unwrap();
+        h.events.send(phone()).await.unwrap();
+        wait_state(&mut calls, |s| s.phone_connected).await;
+        until(|| h.telephony.phone_lists().favourites.is_empty()).await;
+        assert_eq!(photos().await, [Some(address(1)), None]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_photos_are_shown_together() {
+        use crate::photos::tests::{PHONE, address, picture};
+        use crate::vcard::{CardPhoto, PhotoCard};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(PhotoStore::open(dir.path().join("photos")));
+        let people: Vec<Contact> = (0..20)
+            .map(|i| contact(&format!("Person {i}"), &format!("555 01{i:02}")))
+            .collect();
+        store.book_is(&people);
+        let book = ContactBook::from_contacts(people.clone());
+        let h = harness_with(|_| {}, book, Arc::clone(&store));
+        h.events.send(phone()).await.unwrap();
+        let favourites = HfpEvent::Favourites(Ok(people.clone()));
+        h.events.send(favourites).await.unwrap();
+        until(|| h.telephony.phone_lists().favourites.len() == 20).await;
+        let mut events = h.bus.subscribe();
+        // One each second.
+        for (i, who) in people.iter().enumerate() {
+            let at = store.next(PHONE, false, 0).unwrap();
+            let card = PhotoCard {
+                who: Some(who.clone()),
+                photo: CardPhoto::Picture(picture(i as u8)),
+            };
+            assert!(store.take(at, 1, vec![card], Default::default(), 0));
+            h.events.send(HfpEvent::Photos).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        tokio::time::sleep(PHOTOS_EVERY).await;
+        let mut shown = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::PhoneLists(lists) = event {
+                let with = lists.favourites.iter().filter(|c| c.photo.is_some());
+                shown.push(with.count());
+            }
+        }
+        assert_eq!(shown, [1, 20], "the first at once, the others in one go");
+        let last = h.telephony.find_contacts("Person 19", 1).await.unwrap();
+        assert_eq!(last[0].photo, Some(address(19)));
     }
 
     #[tokio::test]

@@ -9,7 +9,8 @@
 //! are removed before the next download. Contacts never leave the device and
 //! are never logged; only counts, byte sizes and transfer states are. The
 //! favourites and the call history come the same way, in the same session while it
-//! holds ([`pbap::read_lists`]).
+//! holds ([`pbap::read_lists`]), and the photos of the contacts in sessions of their own
+//! ([`crate::photo_read`]).
 //!
 //! Completion is signal driven: obexd unregisters the transfer object in the
 //! same pass in which it sets `Status` to `complete`, so polling the property
@@ -24,6 +25,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -39,10 +41,15 @@ use zbus::{Connection, MatchRule, MessageStream, Proxy};
 use super::pipewire::prop_str;
 use super::{bounded, bus_error};
 use crate::hfp::HfpEvent;
+use crate::music::PhoneMusicState;
 use crate::once::SeenOnce;
-use crate::pbap::{self, Folder, Lists, Order, Outcome, Outcomes, Pull, Source, TransferEnd};
+use crate::pbap::{
+    self, Folder, Lists, Order, Outcome, Outcomes, PhotosEnd, Pull, Source, TransferEnd,
+};
+use crate::photo_read::{self, PhotoCards};
+use crate::photos::{PhotoStore, Place};
 use crate::service::COMMAND_TIMEOUT;
-use crate::vcard::{self, MAX_VCARD_BYTES};
+use crate::vcard;
 
 const OBEX: &str = "org.bluez.obex";
 const CLIENT_PATH: &str = "/org/bluez/obex";
@@ -135,16 +142,24 @@ struct ObexBook {
     bus: OnceCell<Connection>,
     /// How the last read of each list ended, for the log.
     known: Outcomes,
+    /// Hears who is in the book.
+    photos: Arc<PhotoStore>,
 }
 
 impl ObexBook {
-    fn new(address: String, runtime_dir: PathBuf, events: mpsc::Sender<HfpEvent>) -> Self {
+    fn new(
+        address: String,
+        runtime_dir: PathBuf,
+        events: mpsc::Sender<HfpEvent>,
+        photos: Arc<PhotoStore>,
+    ) -> Self {
         Self {
             address,
             runtime_dir,
             events: Some(events),
             bus: OnceCell::new(),
             known: [None; 3],
+            photos,
         }
     }
 
@@ -186,10 +201,20 @@ impl Lists for ObexBook {
     async fn report(&self, folder: Folder, read: ServiceResult<String>) -> Outcome {
         let known = pbap::outcome_of(&self.known, folder);
         let (event, outcome) = match folder {
-            Folder::Contacts => match parsed(folder, known, read, vcard::parse_vcards).await {
-                Ok(contacts) => (HfpEvent::PhoneBook(contacts), Outcome::Read),
-                Err(why) => (HfpEvent::NoPhoneBook(why.into()), why),
-            },
+            Folder::Contacts => {
+                let photos = Arc::clone(&self.photos);
+                let parse = move |text: &str| {
+                    let contacts = vcard::parse_vcards(text);
+                    if !contacts.is_empty() {
+                        photos.book_is(&contacts);
+                    }
+                    contacts
+                };
+                match parsed(folder, known, read, parse).await {
+                    Ok(contacts) => (HfpEvent::PhoneBook(contacts), Outcome::Read),
+                    Err(why) => (HfpEvent::NoPhoneBook(why.into()), why),
+                }
+            }
             Folder::Favourites => {
                 let cards = parsed(folder, known, read, vcard::parse_vcards).await;
                 let outcome = cards.as_ref().err().copied();
@@ -220,6 +245,23 @@ impl Lists for ObexBook {
             Folder::Calls => HfpEvent::Calls(Err(how)),
         })
         .await;
+    }
+}
+
+#[async_trait]
+impl PhotoCards for ObexBook {
+    async fn fetch_photos(
+        &self,
+        session: &ObexSession,
+        place: Place,
+        count: u16,
+    ) -> ServiceResult<String> {
+        let wanted = Pull::photos(place, count);
+        fetch(&session.conn, session, &wanted, &self.runtime_dir).await
+    }
+
+    async fn photos_changed(&self) {
+        self.tell(HfpEvent::Photos).await;
     }
 }
 
@@ -300,6 +342,7 @@ pub(crate) async fn start_service(mut shutdown: Shutdown) {
         events: None,
         bus: OnceCell::new(),
         known: [None; 3],
+        photos: Arc::default(),
     };
     tokio::select! {
         offered = pbap::wait_until_offered(&obexd, START_WAIT) => {
@@ -321,6 +364,7 @@ pub(crate) async fn sync_phonebook(
     runtime_dir: PathBuf,
     events: mpsc::Sender<HfpEvent>,
     order: Order,
+    photos: Arc<PhotoStore>,
     busy: watch::Receiver<bool>,
     mut shutdown: Shutdown,
 ) -> Option<Outcomes> {
@@ -341,7 +385,7 @@ pub(crate) async fn sync_phonebook(
             Ok(0) | Err(_) => {}
             Ok(removed) => tracing::info!(removed, "stale phone book downloads removed"),
         }
-        let mut book = ObexBook::new(address, runtime_dir, events);
+        let mut book = ObexBook::new(address, runtime_dir, events, photos);
         book.known = known;
         let outcomes = match pbap::read_once(&book, &folders, delay, busy).await? {
             Ok(outcomes) => outcomes,
@@ -358,6 +402,33 @@ pub(crate) async fn sync_phonebook(
         outcomes = attempt => outcomes,
         _ = shutdown.wait() => None,
     }
+}
+
+/// Reads the photos that are missing of the contacts of the phone `address`, a few at a
+/// time ([`photo_read::read_photos`]). `None` when a call came or the daemon stops.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_photos(
+    address: String,
+    runtime_dir: PathBuf,
+    events: mpsc::Sender<HfpEvent>,
+    favourites: bool,
+    photos: Arc<PhotoStore>,
+    plays: watch::Receiver<PhoneMusicState>,
+    busy: watch::Receiver<bool>,
+    mut shutdown: Shutdown,
+) -> Option<PhotosEnd> {
+    let phone = ObexBook::new(address.clone(), runtime_dir, events, Arc::clone(&photos));
+    let streams = || plays.borrow().streaming;
+    let read = photo_read::read_photos(&phone, &photos, &address, favourites, streams, busy);
+    let end = tokio::select! {
+        end = read => end,
+        _ = shutdown.wait() => None,
+    };
+    if let Some(PhotosEnd::Failed(reason)) = end {
+        // Minutes pass until the next try, so each one may be told.
+        tracing::info!(?reason, "photos of the contacts not all read yet: {reason}");
+    }
+    end
 }
 
 /// Removes download files left in `dir` by an earlier run. Returns how many
@@ -410,6 +481,7 @@ async fn fetch(
     // From here on the file may exist. The guard removes it when this future
     // is dropped at any await below, and after parsing otherwise.
     let target = TempFile(next_target(runtime_dir));
+    let max_bytes = wanted.max_bytes;
     let pulled = pull(conn, path.as_str(), wanted, &target.0).await;
 
     // Disk work stays off the async workers.
@@ -417,7 +489,7 @@ async fn fetch(
     // read (or right away when the pull failed).
     tokio::task::spawn_blocking(move || {
         let target = target;
-        pulled.and_then(|()| read_text(&target.0))
+        pulled.and_then(|()| read_text(&target.0, max_bytes))
     })
     .await
     .map_err(bus_error)?
@@ -450,6 +522,10 @@ async fn pull(conn: &Connection, session: &str, wanted: &Pull, target: &Path) ->
         OwnedVariant::try_from(Variant::from(fields)).map_err(bus_error)?,
     );
 
+    // Both are uint16 for obexd.
+    if let Some(from) = wanted.from {
+        filters.insert("Offset".into(), OwnedVariant::from(from));
+    }
     if let Some(max) = wanted.max {
         filters.insert("MaxCount".into(), OwnedVariant::from(max));
     }
@@ -481,18 +557,23 @@ async fn pull(conn: &Connection, session: &str, wanted: &Pull, target: &Path) ->
         transfer.as_str(),
         prop_str(&props, "Status"),
         &mut signals,
+        wanted,
+        target,
     )
     .await
 }
 
 /// Logs each distinct transfer status once at info (first contact: the values
 /// obexd really sends). Never logs content.
-#[derive(Default)]
-struct StatusLog(SeenOnce);
+/// A slice of a list is one of many, so it says nothing.
+struct StatusLog {
+    seen: SeenOnce,
+    quiet: bool,
+}
 
 impl StatusLog {
     fn note(&mut self, status: &str, via: &'static str) {
-        if self.0.first_time(status) {
+        if !self.quiet && self.seen.first_time(status) {
             tracing::info!(status, via, "phone book transfer status");
         }
     }
@@ -532,14 +613,20 @@ fn status_in_signal(msg: &zbus::message::Message, transfer: &str) -> Option<Stri
 /// `initial` is the status `PullAll` returned. Signals drive the wait; every
 /// [`STATUS_EVERY`] the property is also read, and a transfer object that is
 /// gone by then counts as finished (the file decides, see
-/// [`pbap::transfer_outcome`]).
+/// [`pbap::transfer_outcome`]). It is given up once `target` is larger than `wanted` may be.
 async fn wait_for_transfer(
     conn: &Connection,
     transfer: &str,
     initial: Option<String>,
     signals: &mut MessageStream,
+    wanted: &Pull,
+    target: &Path,
 ) -> ServiceResult<()> {
-    let mut log = StatusLog::default();
+    let quiet = wanted.from.is_some();
+    let mut log = StatusLog {
+        seen: SeenOnce::default(),
+        quiet,
+    };
     if let Some(status) = initial.as_deref() {
         log.note(status, "reply");
     }
@@ -571,6 +658,10 @@ async fn wait_for_transfer(
                 },
             },
             _ = poll.tick() => {
+                // In memory, so this does not block.
+                if std::fs::metadata(target).is_ok_and(|m| m.len() > wanted.max_bytes) {
+                    return Err(pbap::too_large());
+                }
                 let read = props.call::<_, _, OwnedVariant>("Get", &(TRANSFER_IFACE, "Status"));
                 // Bounded here: the deadline is not polled while this waits.
                 let Ok(read) = tokio::time::timeout(COMMAND_TIMEOUT, read).await else {
@@ -583,7 +674,9 @@ async fn wait_for_transfer(
                         (Some(status), false)
                     }
                     Err(e) if object_gone(&e) => {
-                        tracing::info!("phone book transfer object is gone; reading the file");
+                        if !quiet {
+                            tracing::info!("phone book transfer object is gone; reading the file");
+                        }
                         (None, true)
                     }
                     Err(e) => return Err(bus_error(e)),
@@ -598,11 +691,11 @@ async fn wait_for_transfer(
 
 /// Reads the transferred file, refusing anything above the size cap. Blocking:
 /// call from `spawn_blocking`.
-fn read_text(path: &Path) -> ServiceResult<String> {
+fn read_text(path: &Path, max_bytes: u64) -> ServiceResult<String> {
     let meta = std::fs::metadata(path).map_err(bus_error)?;
     tracing::debug!(bytes = meta.len(), "phone book file received");
-    if meta.len() > MAX_VCARD_BYTES as u64 {
-        return Err(ServiceError::backend("phone book is larger than the limit"));
+    if meta.len() > max_bytes {
+        return Err(pbap::too_large());
     }
     let bytes = std::fs::read(path).map_err(bus_error)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -612,7 +705,7 @@ fn read_text(path: &Path) -> ServiceResult<String> {
 mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use zbus::connection::{AuthMechanism, Builder};
     use zbus::fdo;
 
@@ -621,6 +714,9 @@ mod tests {
     const FOLDERS: &[Folder] = &Folder::ALL;
     const CARD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nTEL:5550102030\r\nEND:VCARD\r\n";
 
+    /// The first bytes of a JPEG file, in the place of the next line.
+    const PHOTO: &str = "PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ\r\n SkZJRg==\r\nTEL";
+
     /// What the stand-in for obexd saw.
     #[derive(Default)]
     struct Seen {
@@ -628,6 +724,8 @@ mod tests {
         closed: u32,
         files: Vec<PathBuf>,
         filters: Vec<Vec<String>>,
+        /// `Offset` and `MaxCount`, for a pull that has both as uint16.
+        slices: Vec<(u16, u16)>,
         folders: Vec<String>,
     }
 
@@ -677,8 +775,17 @@ mod tests {
             target: String,
             filters: HashMap<String, OwnedVariant>,
         ) -> (OwnedObjectPath, HashMap<String, OwnedVariant>) {
-            std::fs::write(&target, CARD).unwrap();
             let mut seen = self.seen.lock().unwrap();
+            let number = |name| u16::try_from(filters.get(name)?.try_clone().ok()?).ok();
+            let slice = number("Offset").zip(number("MaxCount"));
+            let card = match slice {
+                // One person is in this book.
+                Some((0, _)) => CARD.replace("TEL", PHOTO),
+                Some(_) => String::new(),
+                None => CARD.to_owned(),
+            };
+            std::fs::write(&target, card).unwrap();
+            seen.slices.extend(slice);
             seen.files.push(target.into());
             let mut filters: Vec<String> = filters.into_keys().collect();
             filters.sort();
@@ -747,6 +854,7 @@ mod tests {
             events: None,
             bus: OnceCell::new_with(Some(conn)),
             known: [None; 3],
+            photos: Arc::default(),
         }
     }
 
@@ -790,6 +898,54 @@ mod tests {
         assert_eq!(seen.filters[0], ["Fields", "Format"]);
         assert_eq!(seen.filters[1], ["Fields", "Format", "MaxCount"]);
         assert!(seen.files.iter().all(|file| !file.exists()));
+    }
+
+    #[tokio::test]
+    async fn photos_come_in_slices_and_go_into_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, conn, seen) = obexd("complete").await;
+        offer(&service, &seen, None).await;
+        let mut book = book(conn, dir.path());
+        book.photos = Arc::new(PhotoStore::open(dir.path().join("photos")));
+        let (events, mut told) = mpsc::channel(8);
+        book.events = Some(events);
+        let read = book.read(&[Folder::Contacts]).await.unwrap();
+        assert_eq!(read, [Some(Outcome::Read), None, None]);
+        let Some(HfpEvent::PhoneBook(people)) = told.recv().await else {
+            panic!("no contacts");
+        };
+
+        let busy = watch::Sender::new(false);
+        let (address, store) = (book.address.clone(), Arc::clone(&book.photos));
+        let read =
+            photo_read::read_photos(&book, &store, &address, false, || false, busy.subscribe());
+        assert_eq!(read.await, Some(PhotosEnd::Done));
+        assert_eq!(told.recv().await, Some(HfpEvent::Photos));
+        let photo = store.known(Some(&address)).photo_of(&people[0]);
+        let file = store.picture(&photo.unwrap()).await.unwrap();
+        assert!(file.starts_with(&[0xff, 0xd8, 0xff]) && file.ends_with(b"JFIF"));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.slices, [(0, 25)]);
+        assert_eq!(seen.filters[1], ["Fields", "Format", "MaxCount", "Offset"]);
+        assert_eq!((seen.opened, seen.closed), (2, 2));
+        assert!(seen.files.iter().all(|file| !file.exists()));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_too_large_is_given_up_while_it_comes() {
+        let dir = tempfile::tempdir().unwrap();
+        // The transfer never ends.
+        let (service, conn, seen) = obexd("active").await;
+        offer(&service, &seen, None).await;
+        let book = book(conn, dir.path());
+        let session = book.open().await.unwrap();
+        let wanted = Pull {
+            max_bytes: 10,
+            ..pbap::CONTACTS
+        };
+        let read = fetch(&session.conn, &session, &wanted, dir.path()).await;
+        assert!(pbap::is_too_large(&read.unwrap_err()));
+        assert!(!seen.lock().unwrap().files[0].exists());
     }
 
     #[tokio::test]
