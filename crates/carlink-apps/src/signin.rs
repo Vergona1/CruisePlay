@@ -25,6 +25,7 @@ use url::Url;
 
 use crate::cdp::{self, CdpError, CdpSocket, Event};
 use crate::field::{self, After};
+use crate::first_paint::PAINTED_JS;
 use crate::process::{self, ChildEnv};
 use crate::youtube::NO_MENU_JS;
 
@@ -399,6 +400,21 @@ impl SignInWindow {
                 open.send_replace(false);
             }),
         }
+    }
+
+    /// Whether one sees something of the page.
+    pub(crate) async fn has_painted(&self) -> ServiceResult<bool> {
+        let mut window = self.window.lock().await;
+        let Some(window) = window.as_mut() else {
+            return Ok(true);
+        };
+        let mut keys = window.take_keys().await.map_err(no_answer)?;
+        let painted = keys
+            .evaluate(PAINTED_JS, COMMAND_BUDGET)
+            .await
+            .map_err(no_answer)?;
+        window.keys = Some(keys);
+        Ok(painted.as_bool() != Some(false))
     }
 
     /// The text field the user tapped on the page.

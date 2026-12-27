@@ -37,7 +37,8 @@ pub struct AndroidStatus {
     /// The app that is being opened, whoever asked for it. Not one that is only
     /// brought back.
     pub opening: Option<AppId>,
-    /// The app that was started from nothing and has not drawn anything yet.
+    /// The app that was started from nothing and has not drawn anything yet. Also a page of
+    /// the browser that is in front: YouTube, the Starlink account or a sign-in.
     pub drawing: Option<AppId>,
     /// The app that builds its picture anew because Android draws finer or less fine
     /// from now on.

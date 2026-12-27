@@ -33,6 +33,7 @@ use url::Url;
 
 use crate::cdp::{self, CdpError, CdpSocket, Event};
 use crate::field::{self, After};
+use crate::first_paint::PAINTED_JS;
 use crate::process::{self, ChildEnv};
 use crate::signin::free_port;
 
@@ -759,6 +760,21 @@ impl AccountWindow {
         };
         // A page that hangs must not hold the driver either.
         Ok(window.back().await.unwrap_or(false))
+    }
+
+    /// Whether one sees something of the page.
+    pub(crate) async fn has_painted(&self) -> ServiceResult<bool> {
+        let mut window = self.window.lock().await;
+        let Some(window) = window.as_mut() else {
+            return Ok(true);
+        };
+        let mut keys = window.take_keys().await.map_err(no_answer)?;
+        let painted = keys
+            .evaluate(PAINTED_JS, COMMAND_BUDGET)
+            .await
+            .map_err(no_answer)?;
+        window.keys = Some(keys);
+        Ok(painted.as_bool() != Some(false))
     }
 
     /// The text field that was tapped on the page.

@@ -50,12 +50,11 @@ pub fn spawn(
             .await;
         }
     };
-    let tell = tell(android.clone(), events.clone());
     let android = android.clone();
     tokio::spawn(async move {
         tokio::select! {
             () = stop.wait() => {}
-            _ = async { tokio::join!(follow, share, tell, android.follow_drawing()) } => {}
+            _ = async { tokio::join!(follow, share, android.follow_drawing()) } => {}
         }
     });
     shown
@@ -170,9 +169,31 @@ const fn shown_phase(phase: Phase, before: AndroidPhase) -> AndroidPhase {
     }
 }
 
+/// Starts [`tell`]: also without Android, for the pages of the browser.
+pub fn spawn_tell(
+    android: &Arc<Waydroid>,
+    pages: watch::Receiver<crate::first_paint::Mark>,
+    events: &EventBus,
+    shutdown: &Shutdown,
+) {
+    let tell = tell(android.clone(), pages, events.clone());
+    let mut stop = shutdown.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = stop.wait() => {}
+            () = tell => {}
+        }
+    });
+}
+
 /// Tells the car screen how far Android is and which app opens, also when the
-/// assistant, the phone page or the last drive asked for it.
-async fn tell(android: Arc<Waydroid>, events: EventBus) {
+/// assistant, the phone page or the last drive asked for it, and which one has not
+/// drawn yet. `pages`: the same of the browser.
+async fn tell(
+    android: Arc<Waydroid>,
+    mut pages: watch::Receiver<crate::first_paint::Mark>,
+    events: EventBus,
+) {
     let (mut phase, mut opening, mut drawing) =
         (android.phase(), android.opening(), android.drawing());
     let mut fitting = android.refitting();
@@ -184,10 +205,11 @@ async fn tell(android: Arc<Waydroid>, events: EventBus) {
                 .borrow_and_update()
                 .as_ref()
                 .map(|(_, p)| AppId::from_package(p)),
-            drawing: drawing
-                .borrow_and_update()
-                .as_ref()
-                .map(|(_, p)| AppId::from_package(p)),
+            // A page is only named while it is in front.
+            drawing: page(&mut pages).or_else(|| {
+                let drawing = drawing.borrow_and_update();
+                drawing.as_ref().map(|(_, p)| AppId::from_package(p))
+            }),
             fitting: fitting
                 .borrow_and_update()
                 .as_ref()
@@ -202,12 +224,18 @@ async fn tell(android: Arc<Waydroid>, events: EventBus) {
             changed = phase.changed() => changed,
             changed = opening.changed() => changed,
             changed = drawing.changed() => changed,
+            changed = pages.changed() => changed,
             changed = fitting.changed() => changed,
         };
         if changed.is_err() {
             return;
         }
     }
+}
+
+fn page(pages: &mut watch::Receiver<crate::first_paint::Mark>) -> Option<AppId> {
+    let mark = pages.borrow_and_update();
+    mark.as_ref().map(|(_, app)| app.clone())
 }
 
 #[cfg(test)]
@@ -357,7 +385,8 @@ mod tests {
         let f = crate::waydroid::tests::Fakes::new();
         let events = EventBus::new(16);
         let mut seen = events.subscribe();
-        tokio::spawn(tell(f.android.clone(), events));
+        let (_none, pages) = watch::channel(None);
+        tokio::spawn(tell(f.android.clone(), pages, events));
         f.android.launch("com.waze").await.unwrap();
         let mut all = Vec::new();
         while let Ok(Ok(event)) =

@@ -43,6 +43,7 @@ mod connect;
 mod discovery;
 pub mod encode;
 mod field;
+mod first_paint;
 pub mod focus;
 pub mod geocode;
 pub mod http;
@@ -507,6 +508,7 @@ pub async fn start(
         }));
     }
 
+    android_start::spawn_tell(&waydroid, launcher.drawing(), &deps.events, &shutdown);
     if cfg.apps.waydroid.enabled {
         let (android, events, stop) = (host.clone(), deps.events.clone(), shutdown.clone());
         let wishes = wishes.clone();

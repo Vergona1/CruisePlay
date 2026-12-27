@@ -22,6 +22,7 @@ use url::Url;
 
 use crate::cdp::{self, CdpError, CdpSocket};
 use crate::field::{self, After, with_field};
+use crate::first_paint::PAINTED_JS;
 use crate::process::{self, ChildEnv};
 use crate::uri::host_allowed;
 
@@ -370,6 +371,13 @@ impl YouTubePlayer {
         Ok(())
     }
 
+    /// Whether one sees something of the page. It never starts the browser.
+    pub(crate) async fn has_painted(&self) -> ServiceResult<bool> {
+        let mut inner = self.inner.lock().await;
+        let painted = self.script(&mut inner, PAINTED_JS).await?;
+        Ok(painted.as_bool() != Some(false))
+    }
+
     /// Ends the browser with everything in it, and starts a new one with the start page.
     pub async fn restart(&self) -> ServiceResult<()> {
         if !self.cfg.enabled {
@@ -609,7 +617,7 @@ impl YouTubePlayer {
             tokio::time::sleep(Duration::from_millis(300)).await;
             match socket
                 .evaluate(
-                    "(() => document.readyState === 'complete' && window.__carlinkCodecGuard === true)()",
+                    "(() => document.readyState !== 'loading' && window.__carlinkCodecGuard === true)()",
                     budget,
                 )
                 .await

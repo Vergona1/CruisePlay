@@ -25,6 +25,7 @@ use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
+use crate::first_paint::{Page, Pages};
 use crate::navigation::NavigationService;
 use crate::signin::SignInWindow;
 use crate::starlink::AccountWindow;
@@ -53,6 +54,8 @@ pub struct Launcher {
     wish: watch::Sender<(u64, AppId)>,
     /// Android apps that somebody waits for.
     opening: AtomicUsize,
+    /// The page of the browser that has nothing to look at yet.
+    pages: Pages,
 }
 
 /// Counts one of [`Launcher::is_opening`] while it lives.
@@ -95,6 +98,7 @@ impl Launcher {
             }),
             wish: watch::Sender::new((0, AppId::Home)),
             opening: AtomicUsize::new(0),
+            pages: Pages::default(),
         }
     }
 
@@ -143,8 +147,28 @@ impl Launcher {
         self.events.publish(CoreEvent::Foreground(app));
     }
 
+    /// The page of the browser that is in front and has drawn nothing yet.
+    pub(crate) fn drawing(&self) -> watch::Receiver<crate::first_paint::Mark> {
+        self.pages.drawing()
+    }
+
+    /// Brings a page of the browser to the front, and tells whether it is still empty.
+    async fn show_page(&self, app: AppId) {
+        let page = match &app {
+            AppId::YouTube => Some(Page::YouTube(self.youtube.clone())),
+            AppId::Browser => Some(Page::SignIn(self.sign_in.clone())),
+            AppId::StarlinkAccount => Some(Page::Account(self.account.clone())),
+            _ => None,
+        };
+        if let Some(page) = page {
+            self.pages.comes(&app, page).await;
+        }
+        self.set_foreground(app);
+    }
+
     /// Takes over what is in front, whoever put it there.
     fn note_foreground(&self, app: &AppId) {
+        self.pages.note_front(app);
         self.nav.note_front(app);
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if s.foreground != *app || !s.running.contains(app) {
@@ -239,7 +263,7 @@ impl AppLauncher for Launcher {
             }
             _ => {}
         }
-        self.set_foreground(app);
+        self.show_page(app).await;
         Ok(())
     }
 
@@ -276,7 +300,7 @@ impl AppLauncher for Launcher {
                 AppId::YouTube => {
                     self.wish(&app);
                     self.youtube.restart().await?;
-                    self.set_foreground(app);
+                    self.show_page(app).await;
                     Ok(())
                 }
                 // The page of ours stays; what it opens starts anew.
@@ -324,7 +348,7 @@ impl AppLauncher for Launcher {
 
     async fn open_sign_in_page(&self, url: &str) -> ServiceResult<()> {
         self.sign_in.show(url).await?;
-        self.set_foreground(AppId::Browser);
+        self.show_page(AppId::Browser).await;
         Ok(())
     }
 
@@ -523,7 +547,14 @@ pub(crate) mod tests {
         events: &EventBus,
         host: Arc<dyn AndroidHost>,
     ) -> Arc<Launcher> {
-        let mut cfg = crate::testkit::config_in(dir);
+        launcher_with(crate::testkit::config_in(dir), events, host)
+    }
+
+    fn launcher_with(
+        mut cfg: Config,
+        events: &EventBus,
+        host: Arc<dyn AndroidHost>,
+    ) -> Arc<Launcher> {
         cfg.apps.youtube.chromium_command = "carlink-test-no-such-browser".into();
         let cfg = Arc::new(cfg);
         let nav = Arc::new(NavigationService::new(
@@ -584,6 +615,45 @@ pub(crate) mod tests {
                 .iter()
                 .any(|a| a.id == AppId::Browser)
         );
+    }
+
+    /// The window of the browser is there before its page: the screen is told that.
+    #[tokio::test]
+    async fn an_empty_page_in_front_is_named_until_it_has_drawn() {
+        use crate::first_paint::PAINTED_JS;
+        use std::sync::atomic::AtomicBool;
+        let painted = Arc::new(AtomicBool::new(false));
+        let seen = painted.clone();
+        let page = move |method: &str, params: &serde_json::Value| {
+            let value = match params["expression"].as_str() {
+                _ if method != "Runtime.evaluate" => return serde_json::json!({}),
+                Some(PAINTED_JS) => seen.load(Ordering::SeqCst),
+                _ => false,
+            };
+            serde_json::json!({"result": {"value": value}})
+        };
+        let browser = crate::testkit::FakeBrowser::start(Box::new(page)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let events = EventBus::new(64);
+        let mut cfg = crate::testkit::config_in(dir.path());
+        cfg.apps.youtube.devtools_port = browser.port();
+        let host = Arc::new(crate::testkit::RecordingHost::ready());
+        let l = launcher_with(cfg, &events, host);
+        let mut drawing = l.drawing();
+        l.launch(AppId::YouTube).await.unwrap();
+        assert_eq!(l.foreground().await.unwrap(), AppId::YouTube);
+        let named = |mark: &crate::first_paint::Mark| mark.as_ref().map(|(_, app)| app.clone());
+        assert_eq!(named(&drawing.borrow_and_update()), Some(AppId::YouTube));
+        painted.store(true, Ordering::SeqCst);
+        let over = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            drawing.wait_for(Option::is_none),
+        );
+        assert!(over.await.is_ok());
+        // The next time it is there at once.
+        l.go_home().await.unwrap();
+        l.launch(AppId::YouTube).await.unwrap();
+        assert!(!drawing.has_changed().unwrap());
     }
 
     /// While Android starts, the newest wish is the one that is carried out.
