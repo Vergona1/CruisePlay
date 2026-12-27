@@ -127,8 +127,9 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
 * **Setup page:** in Settings on the car screen, scan the QR code with the phone (same Wi-Fi). Keys
   can be added or replaced there, and it shows the state of the car.
 * **Spotify:** with the phone on the same Wi-Fi, play something in the Spotify app and pick the car in
-  its device list (needs Premium). That is all for listening. For search, playlists and likes from the
-  car, add a client ID on the setup page and sign in there.
+  its device list (needs Premium). That is all, also for search, playlists and likes; those pages are
+  not yet tried with a real account in the truck. A client ID and the second sign-in on the setup page
+  are only needed without the built-in player, to steer Spotify on another device.
 
 If the SD card was made with `wifi/prepare-sdcard.ps1`, your Wi-Fi passwords are still on its
 boot partition. After the first good boot, delete the folder `/boot/firmware/cruiseplay` (it can

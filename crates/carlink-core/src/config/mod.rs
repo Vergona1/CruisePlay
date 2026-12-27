@@ -346,6 +346,7 @@ impl Config {
         c.media.xdg_runtime_dir = Some(PathBuf::new());
         c.media.encoder_core = Some(0);
         c.shell.scale = Some(1.0);
+        c.apps.spotify.similar_songs = Some(false);
         c.nav.home = Some(String::new());
         c.nav.work = Some(String::new());
         c.http.bind_addr = Some(String::new());
@@ -926,6 +927,14 @@ mod tests {
                 "safety.allow_vidoe_in_motion".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn a_choice_that_is_not_in_the_reference_file_is_known() {
+        let text = "[apps.spotify]\nsimilar_songs = false\n";
+        let c = Config::from_toml_str(text).unwrap();
+        assert_eq!(c.apps.spotify.similar_songs, Some(false));
+        assert!(Config::unknown_keys(text).unwrap().is_empty());
     }
 
     #[test]

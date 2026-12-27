@@ -12,6 +12,7 @@
 //! pump of the old attachment sent late is recognised and ignored instead of
 //! tearing down the freshly re-claimed one.
 
+use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
@@ -28,6 +29,40 @@ const PRESENCE_POLL: Duration = Duration::from_millis(500);
 /// An attachment that lived this long was no part of a quick row of drops: the
 /// re-claims before it no longer count.
 const RAN_WELL: Duration = Duration::from_secs(60);
+
+/// Runs `attempt` up to `tries` times, `pause` apart, and returns its first
+/// success or its last error. A new try begins only within `begin_within` of
+/// the first one, and only while `present` says that the device is still there.
+pub async fn try_again<T, E, F>(
+    what: &str,
+    tries: u32,
+    begin_within: Duration,
+    pause: Duration,
+    present: impl Fn() -> bool,
+    mut attempt: impl FnMut() -> F,
+) -> Result<T, E>
+where
+    E: Display,
+    F: Future<Output = Result<T, E>>,
+{
+    let started = Instant::now();
+    let mut done = 1;
+    loop {
+        let error = match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(e) => e,
+        };
+        if done >= tries || started.elapsed() + pause >= begin_within {
+            return Err(error);
+        }
+        tracing::warn!("usb: {what} failed (try {done} of {tries}): {error}");
+        tokio::time::sleep(pause).await;
+        if !present() {
+            return Err(error);
+        }
+        done += 1;
+    }
+}
 
 /// Why a pump ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,6 +483,57 @@ mod tests {
             }
             assert!(r.reattached.recv().await.is_none());
         }
+    }
+
+    /// Runs [`try_again`] with the values of the NCM set-up. Try number
+    /// `good_at` succeeds, each try takes `takes`, and the device leaves the
+    /// bus after try `gone_after`. Returns the result, the number of tries and
+    /// the time it all took.
+    async fn tries(
+        good_at: u32,
+        takes: Duration,
+        gone_after: u32,
+    ) -> (Result<u32, String>, u32, Duration) {
+        let made = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let result = try_again(
+            "test",
+            3,
+            Duration::from_millis(1_000),
+            Duration::from_millis(200),
+            || made.get() < gone_after,
+            || {
+                made.set(made.get() + 1);
+                let n = made.get();
+                async move {
+                    tokio::time::sleep(takes).await;
+                    if n == good_at {
+                        Ok(n)
+                    } else {
+                        Err(format!("error {n}"))
+                    }
+                }
+            },
+        )
+        .await;
+        (result, made.get(), started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_set_up_is_tried_again_for_a_short_time_only() {
+        let ms = Duration::from_millis;
+        // The first one works: no pause, no second try.
+        assert_eq!(tries(1, ms(0), 9).await, (Ok(1), 1, ms(0)));
+        assert_eq!(tries(2, ms(0), 9).await, (Ok(2), 2, ms(200)));
+        // Never more than three, and the last error counts.
+        let last = |n: u32| Err(format!("error {n}"));
+        assert_eq!(tries(9, ms(0), 9).await, (last(3), 3, ms(400)));
+        // The car waits: no third try after a second, and none at all after a
+        // slow first one. That one does not wait for the pause either.
+        assert_eq!(tries(9, ms(500), 9).await, (last(2), 2, ms(1_200)));
+        assert_eq!(tries(2, ms(800), 9).await, (last(1), 1, ms(800)));
+        // The device left the bus during the pause.
+        assert_eq!(tries(2, ms(0), 1).await, (last(1), 1, ms(200)));
     }
 
     #[tokio::test(start_paused = true)]
