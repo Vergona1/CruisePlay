@@ -906,3 +906,145 @@ async fn the_devices_of_the_account_are_known() {
     assert_eq!(devices, [("Car", true), ("Kitchen", false)]);
     assert_eq!(view.devices[1].kind, "SPEAKER");
 }
+
+/// Songs of a list are lower than 300, those of the queue higher.
+fn queue_of(next: &[usize]) -> &[usize] {
+    let queued = next.iter().take_while(|n| (300..400).contains(*n)).count();
+    assert!(
+        next[queued..].iter().all(|n| !(300..400).contains(n)),
+        "the queue is in one piece: {next:?}"
+    );
+    &next[..queued]
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_queue_stays_in_front_after_previous() {
+    async fn at_five() -> Bench {
+        let mut bench = Bench::new().await;
+        bench.plays(LIST, at(6)).await;
+        for n in [300, 301] {
+            bench.spirc.add_to_queue(uri(n)).unwrap();
+        }
+        bench.spirc.prev().unwrap();
+        bench.settle().await;
+        assert_eq!(bench.now(), 5);
+        assert_eq!(bench.next()[..4], [300, 301, 6, 7]);
+        bench
+    }
+
+    let bench = at_five().await;
+    bench.spirc.shuffle(true).unwrap();
+    bench.settle().await;
+    assert_eq!(queue_of(&bench.next()), [300, 301]);
+
+    let bench = at_five().await;
+    let eight = bench.view().next[4].clone();
+    assert_eq!(eight.uri, uri(8));
+    bench.spirc.skip_to(eight.uri, Some(eight.uid)).unwrap();
+    bench.settle().await;
+    assert_eq!((bench.now(), &bench.next()[..3]), (8, &[300, 301, 9][..]));
+
+    let bench = at_five().await;
+    bench.spirc.add_to_queue(uri(302)).unwrap();
+    bench.settle().await;
+    assert_eq!(bench.next()[..4], [300, 301, 302, 6]);
+    let first = bench.view().next[0].uid.clone();
+    bench.spirc.move_queued(first, None).unwrap();
+    bench.settle().await;
+    assert_eq!(bench.next()[..4], [301, 302, 300, 6]);
+}
+
+#[tokio::test]
+async fn a_queue_that_is_longer_than_the_next_songs_keeps_its_order() {
+    let (mut task, _spirc, _told) = task();
+    task.load_context_from_tracks(uris(0..20)).unwrap();
+    let state = &mut task.connect_state;
+    state.set_current_track(5).unwrap();
+    state.reset_playback_to_position(Some(5)).unwrap();
+    for n in 300..390 {
+        let track = state.queued_track(&uri(n)).unwrap();
+        state.add_to_queue(track, false);
+    }
+    state.prev_track().unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..93 {
+        state.next_track().unwrap();
+        heard.push(number(&state.current_track(|t| t.uri.clone())));
+    }
+    assert_eq!(heard, (300..390).chain(5..8).collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn similar_songs_that_are_off_can_be_turned_off_again() {
+    let mut bench = Bench::new().await;
+    let options = LoadRequestOptions {
+        similar: uris(400..410),
+        queue: uris(300..302),
+        ..at(19)
+    };
+    bench.plays(LIST, options).await;
+    bench.spirc.set_autoplay(Some(false)).unwrap();
+    bench.settle().await;
+    assert_eq!((bench.now(), bench.next()), (400, vec![300, 301]));
+    bench.ends().await;
+    bench.sounds().await;
+    assert_eq!((bench.now(), bench.next()), (300, vec![301]));
+    bench.spirc.set_autoplay(Some(false)).unwrap();
+    bench.settle().await;
+    bench.ends().await;
+    assert_eq!((bench.now(), bench.next()), (301, vec![]));
+    bench.sounds().await;
+    // and the list can still be repeated
+    bench.spirc.repeat(true).unwrap();
+    bench.settle().await;
+    assert_eq!(bench.next()[..2], [0, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn similar_songs_that_are_off_do_not_follow_a_list_that_was_repeated() {
+    let (mut task, _spirc, _told) = task();
+    task.load_context_from_tracks(uris(0..4)).unwrap();
+    let state = &mut task.connect_state;
+    let similar = list("spotify:station:made-up", vec![page(400..410)]);
+    state.set_current_track(0).unwrap();
+    state
+        .update_context(similar, ContextType::Autoplay)
+        .unwrap();
+    state.set_repeat_context(true);
+    state.reset_playback_to_position(Some(0)).unwrap();
+    state.drop_similar().unwrap();
+    let next = |state: &ConnectState| -> Vec<_> {
+        let next = state.next_shown(200);
+        next.iter().map(|t| number(&t.uri)).collect()
+    };
+    assert_eq!(next(state)[..5], [1, 2, 3, 0, 1], "still repeated");
+    state.handle_set_repeat_context(false).unwrap();
+    assert_eq!(next(state), [1, 2, 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn more_similar_songs_do_not_become_a_part_of_the_list() {
+    let mut bench = Bench::with(|task| {
+        let similar = page(400..410);
+        let later = page(410..415);
+        // the songs have no list of their own, and one like it is asked for with this
+        let answer = list("spotify:station:made-up", vec![similar, later]);
+        let answers = &mut task.context_resolver.answers;
+        answers.insert("spotify:web-api".into(), answer);
+        task.autoplay = Some(true);
+    })
+    .await;
+    let request = LoadRequest::from_tracks(uris(0..2), plain());
+    bench.spirc.load(request).unwrap();
+    bench.settle().await;
+    bench.sounds().await;
+    let similar: Vec<_> = (400..415).collect();
+    assert_eq!(bench.next(), [&[1][..], &similar].concat());
+    for _ in 0..15 {
+        bench.spirc.next().unwrap();
+        bench.settle().await;
+    }
+    // they are nearly over, and more of them came
+    assert_eq!((bench.now(), bench.next().len()), (413, 1 + 15));
+    assert_eq!(bench.view().next[5].from, TrackOrigin::Similar);
+}

@@ -269,6 +269,14 @@ impl ConnectState {
             }
         }
 
+        if ty == ContextType::Autoplay {
+            // they never become a part of the list. A page that would have to be asked for
+            // isn't needed: more similar tracks are asked for when these are nearly over
+            next_contexts.retain(|page| !page.tracks.is_empty());
+            self.add_similar(next_contexts)?;
+            return Ok(None);
+        }
+
         if next_contexts.is_empty() {
             return Ok(None);
         }
@@ -514,6 +522,21 @@ impl ConnectState {
         }
 
         Ok(at)
+    }
+
+    /// Adds more similar tracks to those that are there
+    pub fn add_similar(&mut self, pages: Vec<ContextPage>) -> Result<(), Error> {
+        for page in pages {
+            let provider = Some(Provider::Autoplay);
+            let more =
+                self.state_context_from_page(page, HashMap::new(), None, None, None, provider);
+            let ctx = self.get_context_mut(ContextType::Autoplay)?;
+            for t in more.tracks {
+                ctx.tracks.push(t)
+            }
+        }
+
+        Ok(())
     }
 
     pub fn fill_context_from_page(&mut self, page: ContextPage) -> Result<(), Error> {

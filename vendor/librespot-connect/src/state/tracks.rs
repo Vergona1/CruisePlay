@@ -158,7 +158,7 @@ impl<'ct> ConnectState {
             Some(t) => t,
         };
 
-        self.fill_up_next_tracks()?;
+        self.fill_up_or_go_on();
 
         let update_index = if new_track.is_queue() {
             None
@@ -218,7 +218,7 @@ impl<'ct> ConnectState {
             self.set_active_context(ContextType::Default);
         }
 
-        self.fill_up_next_tracks()?;
+        self.fill_up_or_go_on();
 
         match new_track.get_context_index() {
             Some(index) => self.update_current_index(|i| i.track = index as u32),
@@ -231,9 +231,24 @@ impl<'ct> ConnectState {
         Ok(Some(self.current_track(|t| t)))
     }
 
-    /// Makes `track` the next one. What no longer has a place at the end is kept aside
+    /// The track that was taken out already plays also when nobody knows what follows it
+    pub fn fill_up_or_go_on(&mut self) {
+        if let Err(why) = self.fill_up_next_tracks() {
+            error!("the next tracks could not be filled up: {why}");
+        }
+    }
+
+    /// Makes `track` the next one after the queue, which always stands in front of the list.
+    /// What no longer has a place at the end is kept aside
     fn put_in_front(&mut self, track: ProvidedTrack) {
-        self.next_tracks_mut().insert(0, track);
+        let queued = |t: &&ProvidedTrack| t.is_queue();
+        let at = self.next_tracks().iter().take_while(queued).count();
+        if at < self.next_tracks().len() || self.overflow.is_empty() {
+            self.next_tracks_mut().insert(at, track);
+        } else {
+            let at = self.overflow.iter().take_while(queued).count();
+            self.overflow.insert(at, track);
+        }
         self.keep_overflow();
     }
 
@@ -401,7 +416,7 @@ impl<'ct> ConnectState {
             self.overflow.clear();
         } else if let Some(end) = self.overflow.iter().position(is_after) {
             self.overflow.truncate(end);
-        } else {
+        } else if self.fill_up_context == ContextType::Default {
             return Ok(());
         }
 
@@ -422,8 +437,14 @@ impl<'ct> ConnectState {
             self.clear_next_tracks();
             let len = self.get_context(ContextType::Autoplay)?.tracks.len();
             self.update_context_index(ContextType::Autoplay, len)?;
-        } else if !self.repeat_context() {
-            self.end_with_list()?;
+        } else {
+            if !self.repeat_context() || self.fill_up_context == ContextType::Autoplay {
+                self.end_with_list()?;
+            }
+            if self.active_context == ContextType::Autoplay {
+                self.set_active_context(ContextType::Default);
+                self.update_restrictions();
+            }
             self.autoplay_context = None;
         }
         self.update_queue_revision();
@@ -670,14 +691,7 @@ impl<'ct> ConnectState {
             track.set_from_queue(true);
         }
 
-        let next_tracks = self.next_tracks_mut();
-        if let Some(next_not_queued_track) = next_tracks.iter().position(|t| !t.is_queue()) {
-            next_tracks.insert(next_not_queued_track, track);
-        } else {
-            next_tracks.push(track)
-        }
-
-        self.keep_overflow();
+        self.put_in_front(track);
 
         if rev_update {
             self.update_queue_revision();

@@ -66,6 +66,14 @@ What plays, and what comes next:
   repeat are refused before they are set while similar songs play.
 - `LoadRequestOptions::queued_track`, `queue` and `similar`: go on with a song of the queue,
   with a queue, or with similar songs, and still know the list.
+- `state/tracks.rs`, `put_in_front`: the queue always stands in front of the list. The song that
+  `prev` left stood in front of the queue, and shuffle or a tap on a song then lost the queue.
+- `state/tracks.rs`, `drop_similar` and `end_with_list`: when similar songs are turned off, the
+  list is what goes on, also while a song of the queue plays. The next song failed, and the
+  rest of the queue was lost. `next_track` and `prev_track` play their song also when what
+  follows it is not known.
+- `state/context.rs`, `add_similar`: more similar songs follow the similar ones. They were added
+  to the list, so nothing followed, and the list had songs that are not in it.
 - `Spirc::skip_to`, `add_to_queue`, `remove_queued`, `move_queued`, `clear_queue`,
   `stop_after_track`, `set_autoplay` (instead of what the account says) and
   `set_episode_speed` (the position of a faster episode).

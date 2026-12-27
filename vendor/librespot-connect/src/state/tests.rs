@@ -83,6 +83,17 @@ fn an_added_song_plays_and_the_list_goes_on() {
 }
 
 #[test]
+fn a_song_plays_also_when_nobody_knows_what_follows_it() {
+    let mut state = playing(0..100, 5);
+    state.fill_up_context = ContextType::Autoplay;
+    assert!(state.next_track().unwrap().is_some());
+    assert_eq!(current(&state), uri(6));
+    assert_eq!(state.next_tracks()[0].uri, uri(7));
+    assert!(state.prev_track().unwrap().is_some());
+    assert_eq!(current(&state), uri(5));
+}
+
+#[test]
 fn a_skip_to_a_song_behind_the_next_ones_jumps_there() {
     let mut state = playing(0..200, 5);
     for n in [150, 2] {

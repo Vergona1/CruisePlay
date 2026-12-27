@@ -284,6 +284,9 @@ impl ContextResolver {
         let (next, _, _) = self.find_next().ok_or(ContextResolverError::NoNext)?;
 
         let remaining = match next.action {
+            ContextAction::Append if next.update == ContextType::Autoplay => {
+                state.add_similar(context.pages).map(|_| None)
+            }
             ContextAction::Append if context.pages.len() == 1 => state
                 .fill_context_from_page(context.pages.remove(0))
                 .map(|_| None),
