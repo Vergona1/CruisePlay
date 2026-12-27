@@ -145,6 +145,7 @@ impl Launcher {
 
     /// Takes over what is in front, whoever put it there.
     fn note_foreground(&self, app: &AppId) {
+        self.nav.note_front(app);
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if s.foreground != *app || !s.running.contains(app) {
             s.foreground = app.clone();

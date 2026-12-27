@@ -724,6 +724,61 @@ async fn cancel_presses_stop_in_waze_or_says_that_it_could_not() {
     assert_eq!(b.car.state().stopped, ["com.google.android.apps.maps"]);
 }
 
+const MAPS: &str = "com.google.android.apps.maps";
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_google_maps_comes_back_when_it_was_in_front() {
+    for in_front in [true, false] {
+        let b = bench(None);
+        b.drive(NavApp::GoogleMaps, at("Lake", 31.0, -97.0)).await;
+        b.nav.note_front(&AppId::GoogleMaps);
+        if !in_front {
+            b.nav.note_front(&AppId::Spotify);
+        }
+        b.car.state().launched.clear();
+        let mut events = b.nav.events.subscribe();
+        b.nav.cancel().await.unwrap();
+        assert_eq!(b.car.state().stopped, [MAPS]);
+        assert!(!b.nav.is_navigating());
+        let mut shown = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::Foreground(app) = event {
+                shown.push(app);
+            }
+        }
+        let launched = b.car.state().launched.clone();
+        if in_front {
+            assert_eq!(
+                (launched, shown),
+                (vec![MAPS.into()], vec![AppId::GoogleMaps])
+            );
+        } else {
+            assert!(
+                launched.is_empty() && shown.is_empty(),
+                "{launched:?} {shown:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_without_a_route_leaves_google_maps_alone() {
+    let b = bench(None);
+    b.drive(NavApp::GoogleMaps, at("Lake", 31.0, -97.0)).await;
+    // The route is over, and nothing runs in Waze either.
+    b.nav.forget_route();
+    b.car.state().driving = false;
+    let none = b.nav.cancel().await;
+    assert!(none.is_err(), "{none:?}");
+    assert!(b.car.state().stopped.is_empty());
+    // One that the driver started by hand in Waze meanwhile is found.
+    b.car.state().driving = true;
+    b.car.state().page = Page::Map;
+    b.nav.cancel().await.unwrap();
+    assert_eq!(b.pressed(), ["trip", "stop"]);
+    assert!(b.car.state().stopped.is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_waze_that_is_still_opening_is_no_failure() {
     let b = Bench::in_waze(None).await;

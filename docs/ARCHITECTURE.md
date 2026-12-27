@@ -349,7 +349,8 @@ the table without a new build. It presses nothing when two elements fit equally 
   none, or 10 minutes after it was last seen. If no app is known to guide, a cancel says so.
 * **Cancel** brings Waze to the front and presses its own Stop. When that does not work, the driver is told
   to stop the route on the screen of Waze: Waze is never ended for it. Google Maps has no other way and is
-  stopped as an app.
+  stopped as an app, but only while it is known to guide. When it was in front, it opens again with its
+  plain map.
 * **A destination is sent once.** `opening` is no failure: the answer is `Started` with the reason "Waze is
   still opening", after 28 s at most, and the screen changes to the app only when it is there. A newer
   destination or a cancel ends a link that is still waiting to be sent. The same destination again while

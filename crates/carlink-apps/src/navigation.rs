@@ -15,7 +15,7 @@
 //! ([`crate::app_link`]) only what goes by URL works.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -293,6 +293,8 @@ pub struct NavigationService {
     turns: Option<watch::Receiver<Option<Guidance>>>,
     /// Which apps have a route, from the same source.
     signs: Option<watch::Receiver<Signs>>,
+    /// Google Maps is what the driver sees.
+    maps_in_front: AtomicBool,
     /// Held while an app is operated.
     turn: Arc<AsyncMutex<()>>,
     /// Changes when a new destination or a cancel ends what is going on.
@@ -391,6 +393,7 @@ impl NavigationService {
             control: None,
             turns: None,
             signs: None,
+            maps_in_front: AtomicBool::new(false),
             turn: Arc::default(),
             overtaken: watch::Sender::new(0),
             under_way: AtomicUsize::new(0),
@@ -1489,6 +1492,44 @@ impl NavigationService {
         stopped
     }
 
+    /// The app that a cancel means: the one that guides, else the last one. Google Maps
+    /// loses everything with a cancel, so there the last use is not enough.
+    fn app_to_stop(&self) -> Option<NavApp> {
+        let shows = |app| {
+            let signs = self.signs.as_ref().map(|signs| *signs.borrow());
+            signs.is_some_and(|signs| signs.of(app) != Sign::None)
+        };
+        let last = lock(&self.status).app;
+        self.guiding_app()
+            .or(last.filter(|app| *app == NavApp::Waze || shows(*app)))
+    }
+
+    /// Notes what is in front, whoever put it there.
+    pub(crate) fn note_front(&self, app: &AppId) {
+        self.maps_in_front
+            .store(*app == AppId::GoogleMaps, Ordering::SeqCst);
+    }
+
+    /// Google Maps was stopped with its route. The driver gets his map back when it was
+    /// what he looked at.
+    async fn reopen_gmaps(&self) {
+        let in_front = || self.maps_in_front.load(Ordering::SeqCst);
+        if !in_front() {
+            return;
+        }
+        let opened = timeout(FRONT, self.host.launch(NavApp::GoogleMaps.package())).await;
+        // He may have gone somewhere else meanwhile.
+        if in_front() {
+            let there = matches!(opened, Ok(Ok(())));
+            let front = if there {
+                AppId::GoogleMaps
+            } else {
+                AppId::Home
+            };
+            self.events.publish(CoreEvent::Foreground(front));
+        }
+    }
+
     /// Ends the route in Waze, or says that it could not. Waze itself is never
     /// ended: that would take the driver's app off the screen.
     async fn cancel_waze(&self, app: Option<NavApp>) -> ServiceResult<()> {
@@ -1979,7 +2020,7 @@ impl Navigator for NavigationService {
 
     async fn cancel(&self) -> ServiceResult<()> {
         let _turn = self.overtake().await;
-        let app = lock(&self.status).app;
+        let app = self.app_to_stop();
         if app == Some(NavApp::GoogleMaps) {
             // It has no other way.
             timeout(
@@ -1988,10 +2029,12 @@ impl Navigator for NavigationService {
             )
             .await
             .map_err(|_| ServiceError::timeout("the navigation app did not stop in time"))??;
+            self.forget_route();
+            self.reopen_gmaps().await;
         } else {
             self.cancel_waze(app).await?;
+            self.forget_route();
         }
-        self.forget_route();
         Ok(())
     }
 
@@ -2755,6 +2798,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_route_of_the_last_drive_starts_only_after_a_tap() {
+        crate::install_test_crypto();
         let dir = tempfile::tempdir().unwrap();
         let host = Arc::new(crate::testkit::RecordingHost::ready());
         let router = crate::testkit::router_for(dir.path(), host.clone());
