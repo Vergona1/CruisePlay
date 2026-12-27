@@ -34,7 +34,8 @@ our own drawings in the look of those apps; their names and logos belong to thei
 | Keys | 44 | Keyboard |
 | Clock | 38 bold | In a pill of 128 x 52; at most 116 wide, a wider font gets smaller |
 
-- At most three sizes on a screen, besides the side bar.
+- At most three sizes on a screen, besides the side bar and the keys. Only the lyrics have two more: 60 bold for the line
+  that is sung and 44 for the others.
 - No text is smaller than 31 px, in the settings 28. If it does not fit, use fewer words, then an
   ellipsis.
 - The figures of a clock or a running time stand in cells as wide as the widest figure.
@@ -230,13 +231,33 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
 
 - **Player**: the words, the buttons and the progress on the left, the cover on the right. Behind it
   one plain dark colour from the cover, dark enough for white text. Dark by day too, and the side bar with
-  it. Artist and album are links. A dim line below them says where the sound comes from. The queue has a round button at the top right.
+  it. Artist and album are links. A dim line below them says where the sound comes from: "Liked Songs, in the car", "Your queue",
+  "Similar songs", "Playing on Kitchen". "Up next" and, beside it, "More" are round buttons of 104 at the top right. A pill at the
+  top left shows a sleep timer that runs. An episode has steps of 15 s beside Play, and the one before, the speed and the next one
+  below. While the music plays on another device, one button "Play here" stands in the place of the lower row.
+- **What can be done** (More, or the three dots of a song) is a list of rows of 104: a sign, a name, and at the right what holds
+  now, or an arrow to a page. The cover and the name of what it is about stay on the left. The player itself gets no more buttons:
+  everything else is one tap away here.
+- **A control is there only where it works.** The player and Spotify say what they can. What Spotify refuses is said once in
+  plain words and is then gone until the next sign-in. Nothing is greyed out for that. Only a song that Spotify does not offer
+  any more is faint; the first tap says so, a second one tries it.
+- **A page of a list** has its cover and its name at the left, "Play" below them, then up to three signs: save, shuffle, and radio or
+  More. More comes only for two things or more. The songs are rows of 110 in one card, with a plus for the queue and three dots.
+  A long list has a field "Find in this list" and a sign for the order above its songs, and says at its end when the rest did not
+  come, with "Try again".
+- **Up next** has the queue first, with a cross and a grip on each song, and "Clear" beside its name. The song under the finger
+  stands where the finger is, and the others make room. Below it is what the list brings.
+- **Lyrics** stand on the ground of the player. The line of now is white and in the middle, the others are dim, and the page goes
+  on with the song. A tap on a line goes there. The words are never kept.
+- **One of several** (sleep timer, speed, order, device, quality) are rows of 104 with a tick at the one that holds. A
+  tap moves the tick at once.
 - **Music lists**: tabs at the top left (Home, Recents, Search, Library), a small player with the title at
-  the top right, tiles in two columns, songs in two columns in the wide picture and in one in the small one,
+  the top right, tiles in two columns, songs of a start page in two columns in the wide picture and in one in the small one,
   shelves of covers, arrows at the right edge. A cover that is cut has no name, and the line below a name
   is left out when it only repeats the shelf or the kind. A missing cover is a grey tile with a note. Lists follow the finger and roll on; a touch
   that stops a list does nothing else. The accent colour marks what plays, with a sign beside
-  it. By day and by night like every other screen.
+  it. By day and by night like every other screen. The library has a chip for each kind, and a sign for the order. Search shows the
+  last searches, each with a cross that forgets it.
 - **Every list** follows the finger and rolls on like those of the music: calls, contacts, the numbers of a
   contact, places, fuel stops, videos and the apps for the side bar. The arrows stay, and bring the row that was cut
   to the top. Only the pages of the phone have none: a bar of 6 px at the right edge shows how much there is, while
@@ -327,7 +348,8 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   Work; recent destinations are rows with a clock.
 - **Set up with your phone**: title and code in the frame of every screen, the steps beside the code. What
   went wrong and the button that helps stand in the place of the code.
-- **What was just tapped shows at once**: pause, like, shuffle and repeat, before the player has answered; after
+- **What was just tapped shows at once**: pause, like, shuffle and repeat, a saved list, a song taken out of the queue,
+  the speed, the timer, the device and the sound, before the player has answered; after a failure, or after
   4 s without an answer the truth is back. A finger on the time bar moves the knob, and the song goes there once,
   where the finger is lifted. 160 px above or below the bar nothing happens.
 - **Buttons of a call** take no tap for 0.6 s after they changed their meaning; only End and Answer do, not End all.
@@ -340,6 +362,8 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   has "Refused by your iPhone" and, below the list, that the truck's own Bluetooth may hold it and what to do. "Connect"
   at its top right asks at once and says "Asking" for 6 s; while the page is open it is also asked every 12 s, for
   3 minutes. The note does not come again before the link has worked.
+- Spotify has "Sound" (quality, same loudness, similar songs) and "Recent searches" with "Clear", each only while there is
+  something behind it. A new quality counts from the next song on, and the page says so.
 - Driving has "Play music at startup" below "Pick up where I left off". Neither needs the other.
 - **Places** has the switches "Suggest places" and "Look up street names" (off at first; it says what is sent, and rests
   while places are not suggested), "Delete learned places" (a second tap) and one row for each place, those

@@ -88,7 +88,7 @@ cargo run -p carlink-shell --example snapshot -- 1920x720 home night home.ppm
 ```
 
 Screens: `home`, `arrange`, `arrange-bar`, `arrange-order`, `arrange-off`, `side-bar`, `opening`, `assistant`, `arrival`, `badge`, `setup`, `setup-expired`, the settings
-pages `apps`, `apps-asks`, `driving`, `spotify`, `vehicle`, `about`, `startup` and `startup-name`, the start intro ([style guide, 13a](../../docs/design/STYLEGUIDE.md#13a-the-start)), `wifi` and its pages (`wifi-password`, `wifi-wrong` and more, see `PAGES` in the example), `phone-keypad`, `phone-filter`, `music-results`, the calls
+pages `apps`, `apps-asks`, `driving`, `spotify`, `vehicle`, `about`, `startup` and `startup-name`, the start intro ([style guide, 13a](../../docs/design/STYLEGUIDE.md#13a-the-start)), `wifi` and its pages (`wifi-password`, `wifi-wrong` and more, see `PAGES` in the example), `phone-keypad`, `phone-filter`, `spotify-sound`, the music (`music-player`, `music-more`, `music-queue`, `music-list`, `music-library`, `music-lyrics`, `music-devices` and more, see `PAGES`), the calls
 (`call-active`, `call-map` and more, see the example) and the names of `--screen`.
 
 ## Layout
@@ -180,10 +180,15 @@ Who owns the centre of the screen:
   without a search ("YouTube"), or brings its window back to the front while it
   plays ("Show video"). Both send `Launch { app: YouTube }`; playback is not touched.
   There is no button while the video gate is closed.
-- Music (`ui/music.rs`): the player and the pages behind it, each asked for with
-  `Music(Browse)` and answered by `MusicPage`. The last pages are kept, so Back shows
-  them at once. Covers are asked for with `Music(Picture)` when they are first drawn,
+- Music (`ui/music.rs` and the files in `ui/music/`): the player and the pages behind it, each asked for with
+  `Music(Browse)` and answered by `MusicPage`. The last pages are kept (`music_pages.rs`), so Back shows
+  them at once. A long list comes in parts of 200 while one moves down, and a page that is old or has gaps is
+  asked for once more while the one there is stays. Covers are asked for with `Music(Picture)` when they are first drawn,
   a few at a time, and unpacked on a thread of their own (`covers.rs`).
+- What the music can do comes from `MusicStatus::can`; a control without its ability is not drawn. The files: `player.rs`,
+  `page.rs` (lists, albums, shelves), `songs.rs` (a row), `menu.rs` (More), `queue.rs` (Up next), `library.rs` (chips, order,
+  search in a list), `search.rs` (last searches), `choices.rs` (sleep timer, speed, order, devices, sound), `lyrics.rs`.
+  Each tap shows at once (`wish.rs`) and falls back to what the daemon says when it fails or after 4 s.
 - The picture behind the player is the blurred cover, made once for each song. It goes on
   behind the side bar and stays until the next cover is there.
 - Spotify sign-in: Settings has a button for each of the two accounts, "Spotify
@@ -326,7 +331,7 @@ Search, lists and text:
 - `tiles`: launcher tiles; 8 fixed tiles in a fixed order, then up to 8 Android apps from the daemon's list.
 - `icons`: 39 icons drawn with egui shapes (no image files, no font glyphs).
 - `theme`: dark and light palettes, contrast checks, night mode.
-- `demo`: fake daemon used by `--demo`. Scripted incoming and waiting call, Spotify sign-in, arrival, assistant reply, and parked/moving vehicle.
+- `demo`: fake daemon used by `--demo`. `demo/music.rs` has made-up music with a queue, long lists, episodes, devices and lyrics. Scripted incoming and waiting call, Spotify sign-in, arrival, assistant reply, and parked/moving vehicle.
 - `ipc_client`: tokio thread with a reconnect loop (1 s delay), sends `Hello`, checks the protocol version, pings, logs each distinct down reason once. `command_name` gives the log name of a command.
 - `format`: clock, distance, speed, temperature, durations, phone digits, pairing code grouping.
 
@@ -368,7 +373,7 @@ list below.
 14. Clock: correct local time (chrono uses the system zone; check the Pi's timezone).
 15. Long names and labels: truncation with an ellipsis does not overlap buttons.
 16. "Show video" brings the YouTube window back while it plays, and Back returns to its controls. Video in motion: the gate hides the video screen when the setting is off and the car is moving; the volume and seek buttons respond. With the YouTube window in front the shell's notice must cover it (the shell window has to stack above Chromium).
-17. Spotify: both sign-ins from Settings, in the browser on the Pi. Tapping the progress bar seeks; the plus button queues a song without leaving the list. Browse, artist, album, radio and search open from the player, and Back goes through them.
+17. Spotify: both sign-ins from Settings, in the browser on the Pi. Tapping the progress bar seeks; the plus button queues a song without leaving the list. Browse, artist, album, radio and search open from the player, and Back goes through them. The controls behind More (sleep timer, speed, devices, lyrics, playlists) and Up next: each works, or says once why not and goes away. All of them are tested with made-up answers only.
 18. Reconnect: restart `carlinkd` while the Phone or Search screen is open; the screen comes back with its list refreshed. Restart it with Waze in front: the daemon must not be told the launcher is in front. Check that `carlinkd` replays `Foreground` within 500 ms of `Hello`.
 19. Dock with a non-zero safe-area origin (`viewAreas`, UNCONFIRMED): everything in the side bar sits inside it.
 20. Android tiles: an app the owner configured appears after the fixed tiles and launches; the shell treats it as an external app (transparent centre, dock only).
