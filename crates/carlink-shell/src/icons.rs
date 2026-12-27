@@ -145,6 +145,42 @@ pub enum IconKind {
     Star,
     /// A dish that hears a satellite (Starlink launcher tile).
     Dish,
+    /// Three dots: what else can be done with it.
+    More,
+    /// An arrow that goes round to the left, with 15 in it: seconds back.
+    Back15,
+    /// The same to the right.
+    Forward15,
+    /// Lines of words in a speech bubble.
+    Lyrics,
+    /// A moon: the sleep timer.
+    Moon,
+    /// A screen with a loudspeaker before it.
+    Devices,
+    /// A car from the front.
+    Car,
+    /// A loudspeaker box.
+    Speaker,
+    /// A laptop.
+    Computer,
+    /// Two short lines to drag something by.
+    Grip,
+    /// Lines that get shorter, with an arrow down.
+    Sort,
+    /// A list with a plus.
+    PlaylistAdd,
+    /// A record.
+    Album,
+    /// Sliders: how it sounds.
+    Sound,
+    /// A gauge with lines of speed.
+    Speed,
+    /// A microphone with waves.
+    Podcast,
+    /// A minus on a disc: out of this list.
+    MinusRing,
+    /// A tile with an E: strong words.
+    Explicit,
 }
 
 impl IconKind {
@@ -212,6 +248,24 @@ impl IconKind {
         Self::CallOut,
         Self::Star,
         Self::Dish,
+        Self::More,
+        Self::Back15,
+        Self::Forward15,
+        Self::Lyrics,
+        Self::Moon,
+        Self::Devices,
+        Self::Car,
+        Self::Speaker,
+        Self::Computer,
+        Self::Grip,
+        Self::Sort,
+        Self::PlaylistAdd,
+        Self::Album,
+        Self::Sound,
+        Self::Speed,
+        Self::Podcast,
+        Self::MinusRing,
+        Self::Explicit,
     ];
 
     /// A short name for logs and accessibility labels.
@@ -279,6 +333,24 @@ impl IconKind {
             Self::CallOut => "outgoing call",
             Self::Star => "favourites",
             Self::Dish => "satellite dish",
+            Self::More => "more",
+            Self::Back15 => "15 seconds back",
+            Self::Forward15 => "15 seconds on",
+            Self::Lyrics => "lyrics",
+            Self::Moon => "sleep timer",
+            Self::Devices => "devices",
+            Self::Car => "car",
+            Self::Speaker => "speaker",
+            Self::Computer => "computer",
+            Self::Grip => "move",
+            Self::Sort => "sort",
+            Self::PlaylistAdd => "add to playlist",
+            Self::Album => "album",
+            Self::Sound => "sound",
+            Self::Speed => "speed",
+            Self::Podcast => "podcast",
+            Self::MinusRing => "remove",
+            Self::Explicit => "explicit",
         }
     }
 }
@@ -289,6 +361,8 @@ const MID: f32 = 12.0;
 const STROKE: f32 = 2.0;
 /// Of the small arrows beside a call.
 const HEAVY: f32 = 2.7;
+/// Of the numbers in a sign.
+const DIGIT: f32 = 1.7;
 /// Width of the way of a turn: it is read while driving.
 const WAY: f32 = 3.2;
 /// Middle of a roundabout.
@@ -1039,6 +1113,125 @@ fn sign(kind: IconKind) -> Drawing {
             let points: Vec<Point> = (0..10).map(point).collect();
             d.area(1.2, &points)
         }
+        IconKind::More => d
+            .disc(4.2, 12.0, 2.1)
+            .disc(12.0, 12.0, 2.1)
+            .disc(19.8, 12.0, 2.1),
+        IconKind::Back15 | IconKind::Forward15 => {
+            let ring = d.arc(12.0, 13.4, 8.4, -58.0, 205.0);
+            let ring = ring.area(0.4, &[(11.8, 1.2), (16.8, 5.2), (11.8, 9.2)]);
+            let ring = match kind {
+                IconKind::Back15 => ring.mirrored(),
+                _ => ring,
+            };
+            let mut five = vec![(15.8, 10.6), (12.9, 10.6), (12.6, 13.3)];
+            curve(&mut five, (14.4, 12.4), (16.4, 13.0), (16.2, 14.9));
+            curve(&mut five, (16.0, 17.0), (13.4, 17.2), (12.3, 16.1));
+            ring.part(
+                Form::line(&[(7.8, 11.6), (9.4, 10.6), (9.4, 16.8)]),
+                DIGIT / 2.0,
+            )
+            .part(Form::line(&five), DIGIT / 2.0)
+        }
+        IconKind::Lyrics => {
+            let bubble = [
+                (2.8, 3.4),
+                (21.2, 3.4),
+                (21.2, 17.2),
+                (12.4, 17.2),
+                (7.2, 21.2),
+                (7.2, 17.2),
+                (2.8, 17.2),
+            ];
+            d.outline(2.0, &bubble)
+                .line(&[(7.2, 8.2), (16.8, 8.2)])
+                .line(&[(7.2, 12.4), (13.4, 12.4)])
+        }
+        IconKind::Moon => d.disc(11.4, 12.6, 9.4).cut().disc(16.4, 8.2, 7.6),
+        IconKind::Devices => d
+            .bent(
+                2.0,
+                &[
+                    (9.6, 18.0),
+                    (2.4, 18.0),
+                    (2.4, 4.2),
+                    (19.4, 4.2),
+                    (19.4, 6.6),
+                ],
+            )
+            .frame(13.4, 9.8, 21.6, 20.8, 1.8)
+            .disc(17.5, 16.6, 1.7)
+            .disc(17.5, 12.6, 0.9),
+        IconKind::Car => {
+            let roof = [(4.4, 10.6), (6.8, 4.2), (17.2, 4.2), (19.6, 10.6)];
+            d.bent(1.8, &roof)
+                .frame(2.8, 10.6, 21.2, 17.8, 2.0)
+                .disc(6.9, 14.2, 1.3)
+                .disc(17.1, 14.2, 1.3)
+                .line(&[(5.4, 18.4), (5.4, 20.4)])
+                .line(&[(18.6, 18.4), (18.6, 20.4)])
+        }
+        IconKind::Speaker => d
+            .frame(5.6, 2.6, 18.4, 21.4, 2.2)
+            .ring(12.0, 14.8, 3.2)
+            .disc(12.0, 7.2, 1.5),
+        IconKind::Computer => d
+            .frame(4.6, 4.8, 19.4, 15.6, 1.8)
+            .line(&[(2.0, 19.4), (22.0, 19.4)]),
+        IconKind::Grip => d
+            .line(&[(4.2, 8.8), (19.8, 8.8)])
+            .line(&[(4.2, 15.2), (19.8, 15.2)]),
+        IconKind::Sort => d
+            .line(&[(2.8, 6.0), (13.0, 6.0)])
+            .line(&[(2.8, 12.0), (10.4, 12.0)])
+            .line(&[(2.8, 18.0), (7.8, 18.0)])
+            .line(&[(17.4, 4.6), (17.4, 19.2)])
+            .line(&[(13.6, 15.6), (17.4, 19.4), (21.2, 15.6)]),
+        IconKind::PlaylistAdd => d
+            .line(&[(3.0, 4.4), (20.6, 4.4)])
+            .line(&[(3.0, 10.4), (12.4, 10.4)])
+            .line(&[(3.0, 16.4), (9.4, 16.4)])
+            .line(&[(17.0, 10.4), (17.0, 20.2)])
+            .line(&[(12.2, 15.3), (21.8, 15.3)]),
+        IconKind::Album => d
+            .ring(MID, MID, 9.2)
+            .disc(MID, MID, 2.0)
+            .arc(MID, MID, 5.4, -84.0, -6.0)
+            .arc(MID, MID, 5.4, 96.0, 174.0),
+        IconKind::Sound => {
+            for (y, x) in [(5.4, 15.6), (12.0, 8.4), (18.6, 13.8)] {
+                d = d
+                    .line(&[(2.8, y), (21.2, y)])
+                    .cut()
+                    .disc(x, y, 3.9)
+                    .draw()
+                    .disc(x, y, 2.5);
+            }
+            d
+        }
+        IconKind::Speed => d
+            .arc(13.6, 12.0, 8.0, -132.0, 132.0)
+            .line(&[(13.6, 12.0), (16.8, 8.2)])
+            .disc(13.6, 12.0, 1.7)
+            .line(&[(2.6, 7.4), (6.6, 7.4)])
+            .line(&[(2.2, 12.0), (5.4, 12.0)])
+            .line(&[(2.6, 16.6), (6.6, 16.6)]),
+        IconKind::Podcast => d
+            .disc(12.0, 10.4, 2.7)
+            .block(10.0, 14.8, 14.0, 21.8, 1.8)
+            .arc(12.0, 10.6, 5.6, 142.0, 398.0)
+            .arc(12.0, 10.6, 9.4, 128.0, 412.0),
+        IconKind::MinusRing => d
+            .disc(MID, MID, 10.0)
+            .cut()
+            .line(&[(7.4, 12.0), (16.6, 12.0)]),
+        IconKind::Explicit => d
+            .block(1.0, 1.6, 23.0, 22.4, 3.4)
+            .cut()
+            .area(0.2, &[(8.0, 6.4), (16.4, 6.4), (16.4, 8.7), (8.0, 8.7)])
+            .area(0.2, &[(8.0, 10.9), (15.6, 10.9), (15.6, 13.1), (8.0, 13.1)])
+            .area(0.2, &[(8.0, 15.3), (16.4, 15.3), (16.4, 17.6), (8.0, 17.6)])
+            .area(0.2, &[(8.0, 6.4), (10.6, 6.4), (10.6, 17.6), (8.0, 17.6)]),
     }
 }
 
@@ -1818,7 +2011,7 @@ mod tests {
         labels.sort_unstable();
         labels.dedup();
         assert_eq!(labels.len(), total);
-        assert_eq!(total, 62);
+        assert_eq!(total, 80);
     }
 
     /// The apps with a tile of our own drawing.
@@ -1883,7 +2076,7 @@ mod tests {
 
             // Signs as large as on both tiles, and as in a row of a list.
             let ground = [p.background.r(), p.background.g(), p.background.b()];
-            let mut sheet = image::RgbImage::from_pixel(1840, 860, image::Rgb(ground));
+            let mut sheet = image::RgbImage::from_pixel(1840, 1200, image::Rgb(ground));
             for (i, kind) in IconKind::ALL.iter().enumerate() {
                 let (x, y) = (i % 13 * 140 + 24, i / 13 * 170 + 15);
                 for (n, dx, dy) in [(92, 0, 0), (47, 0, 100), (30, 60, 108)] {
