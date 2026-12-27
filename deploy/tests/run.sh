@@ -341,21 +341,22 @@ for s in bluetooth network; do
 done
 
 # --- the AAC codec comes only when it fits, and leaves nothing behind when it does not ---
-aac() { # <version of PipeWire> <sha256sum: 0 or 1> <plugin loads: 0 or 1> <on|off>
+aac() { # <version of PipeWire> <sha256sum: 0 or 1> <plugin loads: 0 or 1> <on|off> [get_throttled]
     (
         . lib/common.sh
         # shellcheck disable=SC2034 # read by the functions below
         DEST=$work/aac STATE=$work/aac/state MANIFEST=$work/aac/state/manifest OPTIONS=$work/aac/state/options
         # shellcheck disable=SC2034
-        DEPLOY=$PWD PREBUILT="" AAC=$4 pipewire=$1 sum=$2 loads=$3
+        DEPLOY=$PWD PREBUILT="" AAC=$4 pipewire=$1 sum=$2 loads=$3 throttled=${5-throttled=0x0}
         pretend() { false; }
         dpkg-query() { echo "$pipewire"; }
+        vcgencmd() { echo "$throttled"; }
         env() { :; }
         curl() { echo "fetched" >&3; }
         sha256sum() { return "$sum"; }
         tar() { :; }
         gcc() { while [ "$1" != -o ]; do shift; done; echo plugin >"$2"; }
-        eval "$(sed -n -e '/^AAC_[A-Z]*=/p' -e '/^pipewire_sha() {/,/^}/p' -e '/^aac_build() {/,/^}/p' -e '/^aac_codec() {/,/^}/p' install.sh)"
+        eval "$(sed -n -e '/^AAC_[A-Z]*=/p' -e '/^pipewire_sha() {/,/^}/p' -e '/^aac_packages() {/,/^}/p' -e '/^aac_build() {/,/^}/p' -e '/^aac_codec() {/,/^}/p' install.sh)"
         aac_loads() { [ -f "$1" ] && return "$loads"; }
         aac_codec
     ) 3>&1 >/dev/null 2>&1
@@ -371,6 +372,10 @@ check "off takes it away" "" "$(aac 1.4.2 0 0 off)"
 check "and it stays away" "" "$(aac 1.4.2 0 0 '')"
 check "a source that is not the one of Debian is not built" fetched "$(aac 1.4.2 1 0 on)"
 check "a plugin that does not load is not installed" fetched "$(aac 1.4.2 0 1 on)"
+check "nothing is built while the voltage is too low" "" "$(aac 1.4.2 0 0 on throttled=0x50005)"
+check "a low voltage of before does not count" $'fetched\n'"$there" "$(aac 1.4.2 0 0 on throttled=0x50000)"
+aac 1.4.2 0 0 off >/dev/null
+check "nor does an answer that is none" $'fetched\n'"$there" "$(aac 1.4.2 0 0 on '')"
 
 # --- the signing key of the location app ---
 helper=$work/new/android/location-helper old=$work/pi/FordPiLink/android/location-helper/signing

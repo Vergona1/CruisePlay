@@ -250,24 +250,50 @@ u-blox receivers with their own USB port are fine.
 ### AAC for the music of the phone
 
 An iPhone streams with AAC when the other side has it, and with SBC when not. PipeWire of Debian comes without AAC, so
-it is SBC: at most 328 kbit/s here, which is decent, but AAC keeps more of the music at 265 kbit/s. AAC does **not**
-cure holes by itself, although its packets take a little less time on the radio.
+it is SBC. **Off by default, and it has never run on a Pi (CODE).**
 
-`sudo bash deploy/install.sh --steps audio --aac on` (at home, with internet, then a restart) installs the library and a
-compiler, fetches the source of PipeWire from Debian, checks its SHA-256, builds the one missing plugin, loads it once as
-a test, and only then puts it into `/usr/local/lib/carlink/spa-0.2`. No file of a package is changed. Whatever goes wrong, the
-phone keeps SBC and the installer says so. It is **off by default**, for two reasons:
+| Question | Answer |
+|---|---|
+| Is it better? | It should be: AAC keeps more of the music at 265 kbit/s than SBC at its 328 kbit/s here. Not compared by ear yet (ASSUMED) |
+| Can a Pi 5 do it? | Decoding one stereo stream is little work for it (ASSUMED, not measured) |
+| Does it cure choppy music? | Probably not, although its packets take a little less time on the radio (ASSUMED). The cushion is there for that: `music_buffer_ms` under `[phone]` (CODE) |
+| What if it does not work? | If it cannot be built or loaded, the phone keeps SBC (CODE). If it runs but sounds worse, switch it off: see "The way back" |
 
-* **Licence.** The library (`libfdk-aac2t64`, from Debian's `non-free`) is the FDK AAC codec of Fraunhofer. Its licence
-  grants no patent rights, and Debian leaves the codec out of PipeWire for that. Whether you may use it where you live is
-  for you to find out. This repository has no part of it, neither source nor binary. Do not pass a built plugin on.
-* **Not tried yet.** The plugin compiles for the Pi; it has never run there. See experiment E23 in
-  [the research file](../docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments).
+**Licence.** The library (`libfdk-aac2t64`, from Debian's `non-free`) is the FDK AAC codec of Fraunhofer. Its licence
+grants no patent rights, and Debian leaves the codec out of PipeWire for that. Whether you may use it where you live is
+for you to find out. This repository has no part of it, neither source nor binary. Do not pass a built plugin on.
 
-It fits only the versions of PipeWire that `install.sh` lists (now 1.4.2). After an update to another one the next run of the
-installer takes it away. Until then PipeWire refuses a plugin with another interface by itself. If the phone still uses
-SBC afterwards, remove the pairing on both sides and pair again. With `--prebuilt DIR` a finished plugin is taken from
-`DIR/aac` when its `pipewire-version` is the installed one.
+**1. First without it.** Install the new version of CruisePlay alone and let it have one good start. Play music from the
+phone for ten minutes and note what `journalctl -b -u carlinkd | grep 'holes in the sound'` says. With both changes at
+once nobody knows which one was to blame. Look before the power goes: `-b` shows only the running start of the Pi. After
+a drive write `-b -1` for the start before this one; `journalctl --list-boots` lists them all.
+
+**2. Switch it on**, at home, on a good supply and with internet:
+
+    sudo bash deploy/install.sh --steps audio --aac on
+    sudo reboot
+
+This refreshes the package lists, installs the library and a compiler, fetches the source of PipeWire from Debian, checks its SHA-256, builds the one
+missing plugin, loads it once as a test, and only then puts it into `/usr/local/lib/carlink/spa-0.2`. No file of a package
+is changed. It stops when the voltage is too low at that moment, when the version of PipeWire is not one that
+`install.sh` lists (now 1.4.2), or when a check fails: then it says `no AAC`. With `--prebuilt DIR` a finished plugin
+comes from `DIR/aac` when its `pipewire-version` is the installed one, and nothing is built on the Pi.
+
+**3. Test.** Play music from the phone, then:
+
+    sudo journalctl -b -u carlinkd | grep 'the phone streams'
+    sudo journalctl -b | grep -iE 'wireplumber.*(aac|codec|incompatible|plugin)'
+
+* `codec="AAC"`: it works. Settings, iPhone shows the same in the row "Music". Play the same music for ten minutes, skip,
+  pause, take a call, let the assistant speak, and compare the holes with those of step 1.
+* `codec="SBC"`: the phone may remember the old list. Remove the pairing on both sides and pair again.
+* `incompatible ABI version`: the plugin does not fit, and SBC goes on.
+
+Please report the result with experiment E23 in [the research file](../docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments).
+
+**The way back:** `sudo bash deploy/install.sh --steps audio --aac off`, then a restart. After an update of PipeWire to a
+version that is not listed, the next run of the installer takes the plugin away. Until then PipeWire refuses a plugin with
+another interface by itself.
 
 ## What the installer changes
 

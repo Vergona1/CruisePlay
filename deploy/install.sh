@@ -37,8 +37,8 @@ Only on request:
   --arm-freq MHZ    cap the CPU clock, for example 1500; "off" removes the cap
   --hdmi on|off     "off" disables both HDMI outputs to save a little power
   --aac on|off      "on" builds the AAC codec for the music of the phone from the
-                    source of PipeWire. Read "Music of the phone" in
-                    deploy/README.md first: licence, and what to test
+                    source of PipeWire. Read "AAC for the music of the
+                    phone" in deploy/README.md first: licence, and what to test
   --wifi-country XX set the Wi-Fi country on the kernel command line
   --start           also start the services now
   --force           skip the check for a Pi 5 with trixie
@@ -338,19 +338,29 @@ pipewire_sha() { # <upstream version>
 # Loads the plugin once, with everything that it needs, without the sound server.
 aac_loads() { python3 -I -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).spa_handle_factory_enum' "$1" 2>/dev/null; }
 
+# Fetches everything first, so that a power cut meets the writing only for a moment.
+aac_packages() { # <package>...
+    run env DEBIAN_FRONTEND=noninteractive apt-get update || true
+    run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends --download-only "$@" &&
+        run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends "$@"
+}
+
 # Debian leaves this codec out because of the licence of its library, so nothing of it is
 # in this repository. Every way out of here with an error leaves the sound as it was.
 aac_build() { # <directory> <upstream version>
-    local dir=$1 version=$2 sha src
+    local dir=$1 version=$2 sha src power
+    # Bit 0: the supply is too low at this moment. Any other text says nothing about it.
+    power=$(vcgencmd get_throttled 2>/dev/null) || power=""
+    if [[ $power =~ ^throttled=(0x[0-9a-fA-F]+)$ ]] && ((BASH_REMATCH[1] & 1)); then say "AAC: the voltage is too low now, nothing was built"; return 1; fi
     sha=$(pipewire_sha "$version") || { say "AAC: not known for PipeWire ${version:-(not installed)}"; return 1; }
     if [ -n "$PREBUILT" ] && [ "$(cat "$PREBUILT/aac/pipewire-version" 2>/dev/null)" = "$version" ]; then
-        run apt-get install -y --no-remove --no-install-recommends libfdk-aac2t64 || return 1
+        aac_packages libfdk-aac2t64 ||
+            { say "AAC: no package. Is there internet, and is the non-free part of Debian in the list of sources?"; return 1; }
         cp "$PREBUILT/aac/libspa-codec-bluez5-aac.so" "$dir/plugin.so" || return 1
         return 0
     fi
-    run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends \
-        gcc libc6-dev curl bzip2 libfdk-aac-dev ||
-        { say "AAC: libfdk-aac-dev comes from the non-free part of Debian; is that in the list of sources?"; return 1; }
+    aac_packages gcc libc6-dev curl bzip2 libfdk-aac-dev ||
+        { say "AAC: no packages. Is there internet, and is the non-free part of Debian in the list of sources?"; return 1; }
     src=pipewire_$version.orig.tar.bz2
     curl -fsSL --proto '=https' -m 300 -o "$dir/$src" "https://deb.debian.org/debian/pool/main/p/pipewire/$src" || return 1
     echo "$sha  $dir/$src" | sha256sum -c --quiet - || { say "AAC: $src is not the file that Debian names"; return 1; }

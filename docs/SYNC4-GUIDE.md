@@ -1067,7 +1067,7 @@ For the phone: `the phone streams codec=...` names the codec, and `holes in the 
 `heard` was. No such line although it sounded choppy: the holes are not in the Bluetooth part.
 
 **Dull sound is another matter.** Without more, the phone streams with SBC and not with AAC, because PipeWire of Debian has no AAC (SEEN on the Pi).
-[How to add it, and why it is off](../deploy/README.md#aac-for-the-music-of-the-phone).
+AAC should keep more of the music, but it does not cure holes (ASSUMED). [How to add it, test it and go back, and why it is off](../deploy/README.md#aac-for-the-music-of-the-phone).
 
 #### P17. Calls vanish or jump to the car's own kit
 
