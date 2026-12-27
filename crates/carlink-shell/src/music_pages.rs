@@ -405,6 +405,25 @@ impl MusicPages {
         }
     }
 
+    /// Gives everything on the pages this name.
+    #[cfg(test)]
+    pub(crate) fn rename_all(&mut self, name: &str) {
+        for page in self.known.iter_mut().filter_map(|k| k.page.as_mut().ok()) {
+            let page = Arc::make_mut(page);
+            page.title = name.to_owned();
+            page.subtitle = page.subtitle.as_ref().map(|_| name.to_owned());
+            for section in &mut page.sections {
+                if !section.title.is_empty() && section.origin.is_some() {
+                    section.title = name.to_owned();
+                }
+                for item in &mut section.items {
+                    item.title = name.to_owned();
+                    item.subtitle = item.subtitle.as_ref().map(|_| name.to_owned());
+                }
+            }
+        }
+    }
+
     // ---- What was just tapped ----
 
     /// Takes in a command that changes something on a page.

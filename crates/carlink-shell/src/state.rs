@@ -21,7 +21,7 @@ use carlink_core::{
 };
 
 use crate::music_pages::{MusicPages, PageKey};
-use crate::wish::{self, Devices, Sleep, Wishes};
+use crate::wish::{self, Devices, Sleep, Sound, Wishes};
 
 /// Toasts stay this long, ms.
 pub const TOAST_TTL_MS: u64 = (crate::sizes::card::MESSAGE_S * 1_000.0) as u64;
@@ -288,6 +288,8 @@ pub struct ShellState {
     pub music: MusicStatus,
     /// The sleep timer of the music.
     pub(crate) sleep: Sleep,
+    /// How the music shall sound, until the settings say so.
+    pub(crate) sound: Sound,
     /// The devices of the music account.
     pub(crate) music_devices: Devices,
     /// The last searches for music.
@@ -389,6 +391,7 @@ impl Default for ShellState {
             pages: MusicPages::default(),
             music: MusicStatus::default(),
             sleep: Sleep::default(),
+            sound: Sound::default(),
             music_devices: Devices::default(),
             music_searches: MusicSearches::default(),
             lyrics: None,
@@ -572,7 +575,7 @@ impl ShellState {
                 self.sleep.tell(status.sleep, now_ms);
                 self.music = status;
             }
-            ShellEvent::MusicSaved { uri, saved } => self.on_music_saved(&uri, saved),
+            ShellEvent::MusicSaved { uri, saved } => self.on_music_saved(&uri, saved, now_ms),
             ShellEvent::MusicDevices { items } => self.music_devices.tell(items),
             ShellEvent::MusicSearches(searches) => self.music_searches = searches,
             ShellEvent::Lyrics { request_id, result } => {
@@ -620,7 +623,10 @@ impl ShellState {
             ShellEvent::Spotify(status) => self.spotify = status,
             ShellEvent::Pairing(state) => self.pairing = state,
             ShellEvent::Wifi(state) => self.wifi = state,
-            ShellEvent::Settings(snapshot) => self.settings = Some(snapshot),
+            ShellEvent::Settings(snapshot) => {
+                self.sound.tell(snapshot.spotify_sound);
+                self.settings = Some(snapshot);
+            }
             ShellEvent::Toast { level, text } => self.push_toast(level, text, now_ms),
             ShellEvent::CommandFailed { command, error } => {
                 self.music_command_failed(&command, &error, now_ms);
@@ -745,7 +751,19 @@ impl ShellState {
     }
 
     /// Something went into the library or out of it: every page and row with it says so.
-    fn on_music_saved(&mut self, uri: &str, saved: Option<bool>) {
+    fn on_music_saved(&mut self, uri: &str, saved: Option<bool>, now_ms: u64) {
+        // Said only of a page: a song shows it on its row and in the player.
+        let page = matches!(
+            uri.split(':').nth(1),
+            Some("album" | "playlist" | "artist" | "show")
+        );
+        if page && saved.is_some() && self.pages.saved(uri, None) == saved {
+            let words = match saved {
+                Some(true) => "Saved to your library",
+                _ => "Removed from your library",
+            };
+            self.push_toast(ToastLevel::Info, words.to_owned(), now_ms);
+        }
         for item in &mut self.music_results {
             if item.uri == uri {
                 item.saved = saved;
@@ -767,6 +785,7 @@ impl ShellState {
             "music.lyrics" if self.expected.lyrics.take().is_some() => {
                 self.lyrics = Some(Err(error.clone()));
             }
+            "set_setting" => self.sound.failed(),
             "music.set_sleep" => self.sleep.failed(),
             "music.play_on" | "music.take_over" => self.music_devices.failed(),
             _ => {}

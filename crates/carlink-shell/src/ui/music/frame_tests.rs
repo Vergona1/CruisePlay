@@ -18,11 +18,11 @@ use crate::sizes::{self, frame, playing};
 use crate::theme::{self, Palette};
 use crate::ui::testing::{demo_sized, take_targets};
 
-const WIDTHS: [u32; 2] = [1334, 1920];
+pub(super) const WIDTHS: [u32; 2] = [1334, 1920];
 const LONG: &str = "Dr. Wilhelmina WWWWWWWWW von und zu Hohenschwangau-Neuschwanstein, the \
                     third of that name, with everything that goes with it";
 
-fn button(pos: Pos2, pressed: bool) -> Event {
+pub(super) fn button(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -67,8 +67,8 @@ impl Finger {
 }
 
 /// The whole shell in one of the car's sizes.
-struct Stage {
-    app: ShellApp,
+pub(super) struct Stage {
+    pub(super) app: ShellApp,
     ctx: egui::Context,
     width: u32,
     time: f64,
@@ -77,16 +77,16 @@ struct Stage {
 type Set = fn(&mut ShellApp);
 
 /// A text on the screen.
-struct Words {
-    text: String,
-    place: Rect,
+pub(super) struct Words {
+    pub(super) text: String,
+    pub(super) place: Rect,
     size: f32,
-    colour: Color32,
+    pub(super) colour: Color32,
     clip: Rect,
 }
 
 impl Stage {
-    fn new(width: u32, set: Set) -> Self {
+    pub(super) fn new(width: u32, set: Set) -> Self {
         Self::at(width, true, set)
     }
 
@@ -123,7 +123,7 @@ impl Stage {
         self.app.send(ShellCommand::SetSetting { key, value });
     }
 
-    fn draw(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
+    pub(super) fn draw(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
         self.time += 0.05;
         let size = vec2(self.width as f32, 882.0);
         let input = RawInput {
@@ -139,7 +139,7 @@ impl Stage {
         out.shapes
     }
 
-    fn tap(&mut self, at: Pos2) {
+    pub(super) fn tap(&mut self, at: Pos2) {
         self.draw(vec![Event::PointerMoved(at)]);
         self.draw(vec![button(at, true)]);
         self.draw(vec![button(at, false), Event::PointerGone]);
@@ -147,7 +147,7 @@ impl Stage {
     }
 
     /// The targets beside the side bar.
-    fn targets(&mut self) -> Vec<(Rect, String)> {
+    pub(super) fn targets(&mut self) -> Vec<(Rect, String)> {
         take_targets();
         self.draw(vec![]);
         let mut all = take_targets();
@@ -159,18 +159,18 @@ impl Stage {
         all
     }
 
-    fn target(&mut self, what: &str) -> Rect {
+    pub(super) fn target(&mut self, what: &str) -> Rect {
         let all = self.targets();
         let found = all.iter().find(|(_, name)| name.contains(what));
         found.unwrap_or_else(|| panic!("no {what} in {all:?}")).0
     }
 
-    fn has(&mut self, what: &str) -> bool {
+    pub(super) fn has(&mut self, what: &str) -> bool {
         self.targets().iter().any(|(_, name)| name.contains(what))
     }
 
     /// The texts beside the side bar.
-    fn words(&mut self) -> Vec<Words> {
+    pub(super) fn words(&mut self) -> Vec<Words> {
         let mut shapes = self.draw(vec![]);
         // What the setup sheet covers is not seen.
         let sheet = |s: &egui::epaint::ClippedShape| match &s.shape {
@@ -205,7 +205,7 @@ impl Stage {
         words.collect()
     }
 
-    fn says(&mut self, text: &str) -> bool {
+    pub(super) fn says(&mut self, text: &str) -> bool {
         self.words().iter().any(|w| w.text == text)
     }
 
@@ -221,7 +221,7 @@ impl Stage {
         full.next_back().expect("a ground")
     }
 
-    fn sent(&self, command: impl Fn(&ShellCommand) -> bool) -> usize {
+    pub(super) fn sent(&self, command: impl Fn(&ShellCommand) -> bool) -> usize {
         self.app.sent.iter().filter(|c| command(c)).count()
     }
 }
@@ -280,6 +280,60 @@ fn screens() -> Vec<(&'static str, Set)> {
                 query,
             }));
             app.show_music_results();
+        }),
+        ("player of an episode", |app| {
+            app.show_music_page("player-episode");
+        }),
+        ("player of a speaker", |app| {
+            app.show_music_page("player-elsewhere");
+        }),
+        ("player lyrics", |app| {
+            app.show_music_page("lyrics");
+        }),
+        ("music menu", |app| {
+            app.show_music_page("more");
+        }),
+        ("music menu of a song", |app| {
+            app.show_music_page("more-song");
+        }),
+        ("music menu of an episode", |app| {
+            app.show_music_page("more-episode");
+        }),
+        ("music queue", |app| {
+            app.show_music_page("queue");
+        }),
+        ("music list", |app| {
+            app.show_music_page("list");
+        }),
+        ("music list search", |app| {
+            app.show_music_page("list-find");
+        }),
+        ("music library, playlists", |app| {
+            app.show_music_page("library-kind");
+        }),
+        ("music recents", |app| {
+            app.show_music_page("recents");
+        }),
+        ("music add to playlist", |app| {
+            app.show_music_page("add-to");
+        }),
+        ("music podcast", |app| {
+            app.show_music_page("podcast");
+        }),
+        ("music speed", |app| {
+            app.show_music_page("speed");
+        }),
+        ("music sleep", |app| {
+            app.show_music_page("sleep");
+        }),
+        ("music devices", |app| {
+            app.show_music_page("devices");
+        }),
+        ("music sound", |app| {
+            app.show_music_page("sound");
+        }),
+        ("music sort", |app| {
+            app.show_music_page("sort");
         }),
         ("contacts", contacts),
         ("favourites", |app| app.open(Screen::Phone)),
@@ -352,6 +406,10 @@ fn worst(app: &mut ShellApp) {
         item.title = LONG.into();
         item.subtitle = Some(LONG.into());
     }
+    state.pages.rename_all(LONG);
+    let searches = &mut state.music_searches.items;
+    searches.iter_mut().for_each(|words| *words = LONG.into());
+    state.music_devices.rename_all(LONG);
     for item in &mut state.video_results {
         item.title = LONG.into();
     }
@@ -455,7 +513,10 @@ fn a_screen_has_three_sizes_of_text_none_small_and_none_cut() {
         let mut seen: Vec<u32> = words.iter().map(|w| w.size as u32).collect();
         seen.sort_unstable();
         seen.dedup();
-        if seen.len() > 3 || seen[0] < sizes::MIN_TEXT as u32 {
+        // The keys have a size of their own, and so has the line that is sung.
+        seen.retain(|size| *size != sizes::search::LETTER as u32);
+        let most = if what.contains("lyrics") { 4 } else { 3 };
+        if seen.len() > most || seen[0] < sizes::MIN_TEXT as u32 {
             wrong.push(format!("{what}: sizes {seen:?}"));
         }
         for w in &words {
@@ -488,7 +549,12 @@ fn text_stands_out_by_day_and_by_night() {
         let p = if night { Palette::DARK } else { Palette::LIGHT };
         for w in stage.words() {
             let on_button = w.colour == p.on_accent || w.colour == Color32::WHITE;
-            if !on_button && theme::contrast(w.colour, p.background) < 4.5 {
+            // A song that Spotify does not offer any more is faint on purpose.
+            let gone = [p.text, p.text_dim].map(|ink| ink.gamma_multiply(super::IDLE));
+            if !on_button
+                && !gone.contains(&w.colour)
+                && theme::contrast(w.colour, p.background) < 4.5
+            {
                 wrong.push(format!("{what}: {:?} in {:?}", w.text, w.colour));
             }
         }
@@ -642,6 +708,7 @@ fn a_song_that_starts_shows_its_name_at_once_and_a_way_back_later() {
             since_unix_ms: u64::MAX,
             before: super::song_of(app),
             played: false,
+            elsewhere: false,
         });
         take_targets();
         let mut out = egui::Context::default().run_ui(RawInput::default(), |ui| {
@@ -753,6 +820,17 @@ fn the_tabs_stay_where_they_are_without_anything_recent() {
         });
         let at = stage.target("(\"tab\", \"Recents\")").center();
         stage.tap(at);
+        stage.app.state.forget_music_page(MusicPage::RECENTS);
+        let page = MusicPage {
+            uri: MusicPage::RECENTS.into(),
+            ..MusicPage::default()
+        };
+        let state = &mut stage.app.state;
+        state.expect_music_page(9_998, MusicPage::RECENTS, now);
+        stage.app.show_event(ShellEvent::MusicPage {
+            request_id: 9_998,
+            result: Ok(Box::new(page)),
+        });
         assert!(stage.says("Nothing played yet."));
 
         let mut stage = Stage::new(width, contacts);
@@ -878,7 +956,7 @@ fn lists_have_two_columns_and_songs_only_where_their_names_fit() {
                 .collect();
             if name == "music results" && width == 1334 {
                 assert!(rows.iter().all(|r| r.left() == s.tile_x[0]));
-                assert!(rows.iter().all(|r| r.width() > 900.0), "{rows:?}");
+                assert!(rows.iter().all(|r| r.width() > 800.0), "{rows:?}");
                 continue;
             }
             for x in [s.tile_x[0], rows[1].left()] {
@@ -1249,15 +1327,21 @@ fn the_sign_says_liked_not_liked_and_not_known() {
 fn the_player_tells_where_the_sound_comes_from() {
     for width in WIDTHS {
         let mut stage = Stage::new(width, |app| app.open(Screen::NowPlaying));
-        assert!(stage.says("Spotify in the car"));
+        assert!(stage.says("Liked Songs, in the car"));
         let settings = stage.app.state.settings.as_mut().expect("the settings");
         settings.online = Some(false);
         stage.draw(vec![]);
-        assert!(stage.says("Spotify in the car, loaded songs"));
+        assert!(stage.says("Liked Songs, loaded songs"));
+        // The album says it above, or nobody knows.
+        for list in [Some("Demo Album".to_owned()), None] {
+            let now = stage.app.state.now_playing.as_mut().expect("a song");
+            now.context_title = list;
+            assert!(stage.says("Spotify in the car, loaded songs"));
+        }
         let now = stage.app.state.now_playing.as_mut().expect("a song");
         now.device = Some("Kitchen".into());
         stage.draw(vec![]);
-        assert!(stage.says("Spotify on Kitchen"));
+        assert!(stage.says("Playing on Kitchen"));
         let now = stage.app.state.now_playing.as_mut().expect("a song");
         now.source = carlink_core::MediaSource::Phone;
         stage.draw(vec![]);

@@ -79,6 +79,19 @@ pub fn failure(error: &ServiceError) -> String {
     format!("{tried}. {}", help(error, reason))
 }
 
+/// Why something did not come, where the page around it says what it was.
+pub(crate) fn reason(error: &ServiceError) -> String {
+    let message = error.message();
+    let reason = match message.split_once(": ") {
+        Some((tried, reason)) if says_what(tried) => reason,
+        _ => message,
+    };
+    if SAID.iter().any(|start| reason.starts_with(start)) {
+        return with_stops(reason);
+    }
+    help(error, reason).to_owned()
+}
+
 /// The second half of a reason as a sentence of its own.
 fn with_stops(reason: &str) -> String {
     let Some((first, second)) = reason.split_once(": ") else {

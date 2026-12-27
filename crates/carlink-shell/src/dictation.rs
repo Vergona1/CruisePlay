@@ -79,7 +79,7 @@ impl ShellApp {
                 .filter(|_| self.sheet_takes_speech()),
             Target::Search => on(Screen::Search).then(|| self.search.text().to_owned()),
             Target::Music => {
-                (on(Screen::NowPlaying) && self.music.typing()).then(|| self.music_query.clone())
+                (on(Screen::NowPlaying) && self.music.searches()).then(|| self.music_query.clone())
             }
             Target::Contacts => {
                 (on(Screen::Phone) && self.contact_filter_open).then(|| self.contact_filter.clone())

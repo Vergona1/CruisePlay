@@ -9,18 +9,14 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use carlink_core::apps::CallStatus;
 use carlink_core::apps::SeekTo;
-use carlink_core::apps::{CallStatus, MediaSource, MusicKind};
 use carlink_core::ipc::DictationCommand;
 use carlink_core::ipc::{
     CallCommand, DestinationInput, MusicCommand, PairingCommand, SpotifyCommand, VideoCommand,
 };
 use carlink_core::ipc::{PairedDevice, PairingState, SettingsSnapshot};
 use carlink_core::media::DisplayInfo;
-use carlink_core::music::{
-    DeviceKind, LyricLine, Lyrics, MusicAbilities, MusicDevice, MusicOrigin, MusicSearches,
-    MusicSort, MusicStatus, PageRequest, SleepLeft, SleepTimer, SoundSettings,
-};
 use carlink_core::nav::{Guidance, GuidanceState, NavAction, Turn, TurnKind};
 use carlink_core::routine::{PlaceCard, PlaceKind, RoutineCommand, Suggested, UsualPlace};
 use carlink_core::vehicle::{
@@ -32,14 +28,16 @@ use carlink_core::wifi::{
 use carlink_core::{
     AppId, AppInfo, AssistantPhase, AssistantSpend, AssistantUiState, CallKind, CallRecord,
     CallState, Contact, ContactsRead, Destination, DestinationSource, GeoPoint, LinkPhase,
-    LinkStatus, MusicItem, MusicPage, MusicSection, NavApp, NavDelivery, NavOutcome, NavStatus,
-    NowPlaying, PhoneLists, PhoneNumber, Place, PlaceSuggestion, ServiceError, ShellCommand,
-    ShellEvent, SignInState, SpotifyAccount, SpotifyStatus, Stamp, ToastLevel, VideoItem,
-    VideoStatus, VideoTarget, WaitingCall,
+    LinkStatus, NavApp, NavDelivery, NavOutcome, NavStatus, PhoneLists, PhoneNumber, Place,
+    PlaceSuggestion, ServiceError, ShellCommand, ShellEvent, SignInState, SpotifyAccount,
+    SpotifyStatus, Stamp, ToastLevel, VideoItem, VideoStatus, VideoTarget, WaitingCall,
 };
 use carlink_core::{DictationPhase, DictationState};
 
 pub(crate) mod dish;
+mod music;
+
+use self::music::Music;
 
 /// Ticks (seconds) after which the demo rings with an incoming call.
 const INCOMING_CALL_TICK: u64 = 15;
@@ -111,17 +109,6 @@ const STATIONS: &[Station] = &[
         detour_m: 5_400.0,
         open: false,
     },
-];
-
-/// Canned music.
-const TRACKS: &[(&str, &str)] = &[
-    ("Open Road", "Demo Artist"),
-    ("Long Drive Home", "Demo Artist"),
-    ("Morning Radio", "Sample Band"),
-    (
-        "The Long Way Home Through the Hill Country (Live at the Lake)",
-        "Sample Band and the Travelling Example Orchestra",
-    ),
 ];
 
 /// Canned contacts.
@@ -291,13 +278,7 @@ pub struct FakeDaemon {
     /// How often a code was asked for: every link is another one.
     pairings: u32,
     recents: Vec<Destination>,
-    track: usize,
-    playing: bool,
-    position_ms: u64,
-    volume: u8,
-    liked: bool,
-    shuffle: bool,
-    repeat: carlink_core::RepeatMode,
+    music: Music,
     video: VideoStatus,
     video_index: usize,
     call: CallState,
@@ -305,8 +286,6 @@ pub struct FakeDaemon {
     /// Seconds the first call has been connected; `None` once the second one rang.
     waiting_in: Option<u8>,
     spotify: SpotifyStatus,
-    music_status: MusicStatus,
-    device: usize,
     places: Vec<UsualPlace>,
     wifi: WifiState,
     /// The network that is being joined, with its password, and the seconds left.
@@ -510,7 +489,7 @@ impl FakeDaemon {
                 pick_up: true,
                 play_at_start: true,
                 shorts_autoplay: false,
-                spotify_sound: Some(sound()),
+                spotify_sound: Some(music::sound()),
                 suggest_places: true,
                 look_up_streets: false,
                 look: Default::default(),
@@ -524,13 +503,7 @@ impl FakeDaemon {
                 GeoPoint::new(30.2600, -97.7500),
                 DestinationSource::Favourite,
             )],
-            track: 0,
-            playing: false,
-            position_ms: 42_000,
-            volume: 40,
-            liked: false,
-            shuffle: false,
-            repeat: carlink_core::RepeatMode::Off,
+            music: Music::new(),
             video: VideoStatus::default(),
             video_index: 0,
             call: CallState {
@@ -545,8 +518,6 @@ impl FakeDaemon {
             },
             call_ticks_left: 0,
             waiting_in: Some(WAITING_CALL_AFTER_S),
-            music_status: music_status(),
-            device: 0,
             spotify: SpotifyStatus {
                 web_api: SignInState::SignedOut,
                 connect_device: SignInState::SignedOut,
@@ -594,8 +565,9 @@ impl FakeDaemon {
         daemon.push_dish();
         daemon.push(ShellEvent::Wifi(daemon.wifi.clone()));
         daemon.push(ShellEvent::Spotify(daemon.spotify.clone()));
-        daemon.push(ShellEvent::MusicStatus(daemon.music_status.clone()));
-        daemon.push(ShellEvent::MusicSearches(music_searches()));
+        for event in daemon.music.hello() {
+            daemon.push(event);
+        }
         daemon.push(ShellEvent::Pairing(daemon.pairing.clone()));
         daemon.push(ShellEvent::Recents {
             items: daemon.recents.clone(),
@@ -655,36 +627,8 @@ impl FakeDaemon {
     }
 
     fn push_now_playing(&mut self) {
-        let now = self.now_playing();
+        let now = self.music.now_playing(self.unix_ms);
         self.push(ShellEvent::NowPlaying { now: Some(now) });
-    }
-
-    fn now_playing(&self) -> NowPlaying {
-        let (title, artist) = TRACKS[self.track % TRACKS.len()];
-        NowPlaying {
-            source: MediaSource::Spotify,
-            title: title.into(),
-            artist: Some(artist.into()),
-            album: Some("Demo Album".into()),
-            uri: Some(format!("spotify:track:demo{}", self.track)),
-            artist_uri: Some("spotify:artist:demo".into()),
-            album_uri: Some("spotify:album:demo".into()),
-            shuffle: Some(self.shuffle),
-            repeat: Some(self.repeat),
-            context_title: Some("Liked Songs".into()),
-            context_uri: Some(MusicPage::LIKED.into()),
-            image_url: Some(format!("demo:{}", self.track % TRACKS.len())),
-            duration_ms: Some(215_000),
-            position_ms: Some(self.position_ms),
-            playing: self.playing,
-            device: None,
-            volume_pct: Some(self.volume),
-            liked: Some(self.liked),
-            origin: Some(MusicOrigin::List),
-            after_uri: None,
-            speed_pct: None,
-            updated_unix_ms: self.unix_ms,
-        }
     }
 
     fn routine_cmd(&mut self, cmd: RoutineCommand) {
@@ -946,150 +890,9 @@ impl FakeDaemon {
     }
 
     fn music(&mut self, cmd: MusicCommand) {
-        match cmd {
-            MusicCommand::Search { request_id, .. } => {
-                // The demo has a fixed catalogue; every search returns it.
-                let mut items = demo_songs(6);
-                items.extend(demo_shelf(MusicKind::Artist, 4));
-                items.extend(demo_shelf(MusicKind::Album, 6));
-                self.push(ShellEvent::MusicResults { request_id, items });
-            }
-            MusicCommand::Play { options, .. } => {
-                // The demo plays the next canned track whatever was asked for.
-                self.shuffle = options.shuffle.unwrap_or(self.shuffle);
-                self.track = self.track.wrapping_add(1);
-                self.playing = true;
-                self.position_ms = 0;
-                self.push_now_playing();
-            }
-            MusicCommand::Queue { .. } => {
-                self.push(ShellEvent::Toast {
-                    level: ToastLevel::Info,
-                    text: "Added to the queue".into(),
-                });
-            }
-            MusicCommand::Pause => {
-                self.playing = false;
-                self.push_now_playing();
-            }
-            MusicCommand::Resume => {
-                self.playing = true;
-                self.push_now_playing();
-            }
-            MusicCommand::Next => {
-                self.track = self.track.wrapping_add(1);
-                self.position_ms = 0;
-                self.push_now_playing();
-            }
-            MusicCommand::Previous => {
-                self.track = self.track.wrapping_sub(1);
-                self.position_ms = 0;
-                self.push_now_playing();
-            }
-            MusicCommand::Seek { to } => {
-                self.position_ms = match to {
-                    SeekTo::Absolute { seconds } => (seconds.max(0.0) * 1000.0) as u64,
-                    SeekTo::Relative { seconds } => {
-                        let delta = (seconds * 1000.0) as i64;
-                        (self.position_ms as i64 + delta).max(0) as u64
-                    }
-                };
-                self.push_now_playing();
-            }
-            MusicCommand::SetVolume { percent } => {
-                self.volume = percent.min(100);
-                self.push_now_playing();
-            }
-            MusicCommand::Browse { request_id, page } => {
-                let result = Ok(Box::new(demo_part(&page)));
-                self.push(ShellEvent::MusicPage { request_id, result });
-            }
-            MusicCommand::SkipTo { .. } | MusicCommand::TakeOver => {
-                self.track = self.track.wrapping_add(1);
-                self.playing = true;
-                self.position_ms = 0;
-                self.push_now_playing();
-                self.next_changed();
-            }
-            MusicCommand::RemoveQueued { .. }
-            | MusicCommand::MoveQueued { .. }
-            | MusicCommand::ClearQueue => self.next_changed(),
-            MusicCommand::SetSaved { uri, on } => self.push(ShellEvent::MusicSaved {
-                uri,
-                saved: Some(on),
-            }),
-            MusicCommand::AddToPlaylist { .. } => self.push(ShellEvent::Toast {
-                level: ToastLevel::Info,
-                text: "Added to Demo playlist".into(),
-            }),
-            MusicCommand::RemoveFromPlaylist { .. } => {
-                self.push(ShellEvent::Toast {
-                    level: ToastLevel::Info,
-                    text: "Removed from Demo playlist".into(),
-                });
-                self.music_status.library_rev += 1;
-                self.push(ShellEvent::MusicStatus(self.music_status.clone()));
-            }
-            MusicCommand::Lyrics { request_id, uri } => {
-                let result = Ok(lyrics(&uri));
-                self.push(ShellEvent::Lyrics { request_id, result });
-            }
-            MusicCommand::Devices => self.push(ShellEvent::MusicDevices {
-                items: music_devices(self.device),
-            }),
-            MusicCommand::PlayOn { device } => {
-                let place = music_devices(0).iter().position(|d| d.id == device);
-                self.device = place.unwrap_or(0);
-                self.push(ShellEvent::MusicDevices {
-                    items: music_devices(self.device),
-                });
-            }
-            MusicCommand::SetSleep { timer } => {
-                self.music_status.sleep = timer.map(|timer| match timer {
-                    SleepTimer::After { minutes } => SleepLeft::After {
-                        seconds: u32::from(minutes) * 60,
-                    },
-                    SleepTimer::EndOfItem => SleepLeft::EndOfItem,
-                });
-                self.push(ShellEvent::MusicStatus(self.music_status.clone()));
-            }
-            // The demo plays songs only.
-            MusicCommand::SetSpeed { .. } => {}
-            MusicCommand::ForgetSearch { query } => {
-                let mut searches = music_searches();
-                searches
-                    .items
-                    .retain(|words| query.as_ref().is_some_and(|gone| gone != words));
-                self.push(ShellEvent::MusicSearches(searches));
-            }
-            MusicCommand::Picture { url } => {
-                let data = Some(demo_cover(&url));
-                self.push(ShellEvent::Picture { url, data });
-            }
-            MusicCommand::Radio { .. } => {
-                self.track = self.track.wrapping_add(1);
-                self.playing = true;
-                self.position_ms = 0;
-                self.push_now_playing();
-            }
-            MusicCommand::SetShuffle { on } => {
-                self.shuffle = on;
-                self.push_now_playing();
-            }
-            MusicCommand::SetRepeat { mode } => {
-                self.repeat = mode;
-                self.push_now_playing();
-            }
-            MusicCommand::SetLiked { liked } => {
-                self.liked = liked;
-                self.push_now_playing();
-            }
+        for event in self.music.handle(cmd, self.unix_ms) {
+            self.push(event);
         }
-    }
-
-    fn next_changed(&mut self) {
-        self.music_status.next_rev += 1;
-        self.push(ShellEvent::MusicStatus(self.music_status.clone()));
     }
 
     fn video(&mut self, cmd: VideoCommand) {
@@ -1454,13 +1257,15 @@ impl FakeDaemon {
             "apps.spotify.bitrate_kbps"
             | "apps.spotify.same_loudness"
             | "apps.spotify.similar_songs" => {
-                let mut set = self.settings.spotify_sound.unwrap_or(sound());
+                let mut set = self.settings.spotify_sound.unwrap_or(music::sound());
                 let done = match key {
                     "apps.spotify.bitrate_kbps" => put(&mut set.quality_kbps, value),
                     "apps.spotify.same_loudness" => put(&mut set.same_loudness, value),
                     _ => put(&mut set.similar_songs, value),
                 };
                 self.settings.spotify_sound = Some(set);
+                let event = self.music.set_sound(set);
+                self.push(event);
                 done
             }
             "phone.play_audio" => put(&mut self.settings.phone_audio, value),
@@ -1565,11 +1370,8 @@ impl FakeDaemon {
         if self.navigating {
             self.push_turn();
         }
-        if self.playing {
-            self.position_ms = self.position_ms.saturating_add(1000);
-            if t.is_multiple_of(5) {
-                self.push_now_playing();
-            }
+        if self.music.second(t) {
+            self.push_now_playing();
         }
         if self.video.open && self.video.playing {
             let next = self.video.position_s.unwrap_or(0.0) + 1.0;
@@ -1775,373 +1577,6 @@ fn vehicle_state_with(speed: f32, moving: bool, unix_ms: u64) -> VehicleState {
         at,
     ));
     state
-}
-
-/// Invented names for the music pages of the demo.
-const ALBUMS: &[&str] = &[
-    "Blue Ridge",
-    "Low Tide",
-    "Paper Maps",
-    "Night Shift",
-    "Copper Sky",
-    "Two Lanes",
-    "Weather Station",
-    "Slow Rivers",
-];
-
-/// A player that can do everything, for the demo and for pictures.
-pub fn music_status() -> MusicStatus {
-    MusicStatus {
-        can: MusicAbilities {
-            up_next: true,
-            edit_queue: true,
-            save: vec![
-                MusicKind::Track,
-                MusicKind::Album,
-                MusicKind::Playlist,
-                MusicKind::Artist,
-                MusicKind::Show,
-            ],
-            add_to_playlist: true,
-            remove_from_playlist: true,
-            radio: true,
-            lyrics: true,
-            devices: true,
-            speed: true,
-            sleep: true,
-        },
-        sleep: None,
-        sound: Some(sound()),
-        next_rev: 0,
-        library_rev: 0,
-    }
-}
-
-const fn sound() -> SoundSettings {
-    SoundSettings {
-        quality_kbps: 320,
-        same_loudness: false,
-        similar_songs: Some(true),
-    }
-}
-
-/// The devices of a made-up account; the music is on that one of them.
-pub fn music_devices(active: usize) -> Vec<MusicDevice> {
-    use DeviceKind::{Car, Computer, Phone, Speaker};
-    [
-        ("Demo car", Car),
-        ("Demo iPhone", Phone),
-        ("Kitchen", Speaker),
-        ("Office", Computer),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (name, kind))| MusicDevice {
-        id: format!("demo{i}"),
-        name: name.into(),
-        kind,
-        active: i == active,
-        here: i == 0,
-    })
-    .collect()
-}
-
-/// Made-up last searches.
-pub fn music_searches() -> MusicSearches {
-    let words = ["slow rivers", "porch light", "road trip", "demo artist"];
-    MusicSearches {
-        items: words.map(str::to_owned).to_vec(),
-    }
-}
-
-/// Made-up words of a song that does not exist, a line every four seconds.
-pub fn lyrics(uri: &str) -> Lyrics {
-    const WORDS: &[&str] = &[
-        "This is the first line of a demo",
-        "The second one is a little longer than the first",
-        "Here is a short one",
-        "",
-        "Line five stands after a pause",
-        "Nobody ever sang line number six",
-        "The seventh runs on until it needs a second row on the screen",
-        "Then comes the last line",
-    ];
-    let lines = (0..48).map(|i| LyricLine {
-        at_ms: Some(8_000 + i as u64 * 4_000),
-        text: WORDS[i % WORDS.len()].into(),
-    });
-    Lyrics {
-        uri: uri.into(),
-        lines: lines.collect(),
-        timed: true,
-        provider: Some("the demo".into()),
-    }
-}
-
-/// The part of a page that was asked for. The demo knows no other order.
-fn demo_part(request: &PageRequest) -> MusicPage {
-    let mut page = demo_page(&request.uri);
-    let words = request.find.to_lowercase();
-    for section in &mut page.sections {
-        section
-            .items
-            .retain(|item| item.title.to_lowercase().contains(&words));
-        if request.from > 0 {
-            section.items.clear();
-        }
-    }
-    page.sections.retain(|section| !section.items.is_empty());
-    (page.from, page.sort) = (request.from, request.sort);
-    page
-}
-
-fn demo_songs(count: usize) -> Vec<MusicItem> {
-    const MORE: &[&str] = &[
-        "Gravel",
-        "Halfway There",
-        "Porch Light",
-        "Mile Marker",
-        "Undertow",
-    ];
-    let names = TRACKS
-        .iter()
-        .map(|(title, _)| *title)
-        .chain(MORE.iter().copied());
-    names
-        .cycle()
-        .take(count)
-        .enumerate()
-        .map(|(i, title)| MusicItem {
-            kind: MusicKind::Track,
-            uri: format!("spotify:track:demo{i}"),
-            title: title.into(),
-            subtitle: Some(TRACKS[i % TRACKS.len()].1.into()),
-            duration_ms: Some(171_000 + i as u64 * 13_000),
-            image_url: Some(format!("demo:{i}")),
-            artist_uri: Some("spotify:artist:demo".into()),
-            album_uri: Some("spotify:album:demo".into()),
-            uid: Some(format!("demo{i}")),
-            saved: Some(i % 3 == 0),
-            explicit: i % 5 == 2,
-            number: Some(i as u32 + 1),
-            ..MusicItem::default()
-        })
-        .collect()
-}
-
-fn demo_shelf(kind: MusicKind, count: usize) -> Vec<MusicItem> {
-    let word = match kind {
-        MusicKind::Artist => "artist",
-        MusicKind::Playlist => "playlist",
-        MusicKind::Show => "show",
-        _ => "album",
-    };
-    (0..count)
-        .map(|i| MusicItem {
-            kind,
-            uri: format!("spotify:{word}:demo{i}"),
-            title: ALBUMS[(i + word.len()) % ALBUMS.len()].into(),
-            subtitle: (kind == MusicKind::Album).then(|| "Demo Artist".into()),
-            image_url: Some(format!("demo:{}", i * 5 + word.len())),
-            ..MusicItem::default()
-        })
-        .collect()
-}
-
-const LIST_SORTS: [MusicSort; 4] = [
-    MusicSort::Own,
-    MusicSort::Title,
-    MusicSort::Artist,
-    MusicSort::Added,
-];
-
-/// Episodes of a made-up podcast: one was begun, one was heard.
-fn demo_episodes(count: usize) -> Vec<MusicItem> {
-    (0..count)
-        .map(|i| MusicItem {
-            kind: MusicKind::Episode,
-            uri: format!("spotify:episode:demo{i}"),
-            title: format!("Episode {}: a made-up talk", count - i),
-            subtitle: Some("Demo podcast".into()),
-            duration_ms: Some(2_520_000 + i as u64 * 60_000),
-            image_url: Some("demo:7".into()),
-            album_uri: Some("spotify:show:demo".into()),
-            released: Some(format!("2026-11-{:02}", 28 - i % 28)),
-            heard_ms: (i == 1).then_some(1_800_000),
-            finished: i == 2,
-            ..MusicItem::default()
-        })
-        .collect()
-}
-
-fn demo_page(uri: &str) -> MusicPage {
-    let section = |title: &str, items| MusicSection {
-        title: title.into(),
-        items,
-        ..MusicSection::default()
-    };
-    let page = |title: &str, subtitle: &str, sections| MusicPage {
-        uri: uri.into(),
-        title: title.into(),
-        subtitle: Some(subtitle.into()),
-        image_url: Some("demo:2".into()),
-        play_uri: Some(uri.into()),
-        sections,
-        ..MusicPage::default()
-    };
-    if uri == MusicPage::LIBRARY {
-        let mut own = demo_shelf(MusicKind::Playlist, 7);
-        own[0].uri = MusicPage::LIKED.into();
-        own[0].title = "Liked Songs".into();
-        MusicPage {
-            title: "Your Library".into(),
-            image_url: None,
-            play_uri: None,
-            sections: vec![
-                section("Playlists", own),
-                section("Artists", demo_shelf(MusicKind::Artist, 6)),
-                section("Albums", demo_shelf(MusicKind::Album, 8)),
-                section("Podcasts", demo_shelf(MusicKind::Show, 3)),
-            ],
-            sorts: vec![MusicSort::Own, MusicSort::Title],
-            ..page("", "", Vec::new())
-        }
-    } else if uri == MusicPage::LIKED {
-        MusicPage {
-            total: Some(24),
-            sorts: LIST_SORTS.to_vec(),
-            ..page("Liked Songs", "24 songs", vec![section("", demo_songs(24))])
-        }
-    } else if uri == MusicPage::QUEUE {
-        let from = |origin, title: &str, items| MusicSection {
-            origin: Some(origin),
-            ..section(title, items)
-        };
-        let mut list = demo_songs(12);
-        let own = list.split_off(9);
-        MusicPage {
-            image_url: None,
-            play_uri: None,
-            sections: vec![
-                from(MusicOrigin::Queue, "Your queue", own),
-                from(MusicOrigin::List, "Next from Liked Songs", list),
-            ],
-            ..page("Up next", "Liked Songs", Vec::new())
-        }
-    } else if uri == MusicPage::RECENTS || uri == MusicPage::ADD_TO {
-        let (title, kind) = if uri == MusicPage::RECENTS {
-            ("Recents", MusicKind::Album)
-        } else {
-            ("Add to playlist", MusicKind::Playlist)
-        };
-        MusicPage {
-            image_url: None,
-            play_uri: None,
-            ..page(title, "", vec![section("", demo_shelf(kind, 14))])
-        }
-    } else if uri.starts_with("spotify:show:") {
-        MusicPage {
-            saved: Some(true),
-            total: Some(12),
-            ..page(
-                "Demo podcast",
-                "12 episodes",
-                vec![section("Episodes", demo_episodes(12))],
-            )
-        }
-    } else if uri == MusicPage::HOME {
-        let mut mixes = demo_shelf(MusicKind::Playlist, 6);
-        for (i, mix) in mixes.iter_mut().enumerate() {
-            mix.title = format!("Daily Mix {}", i + 1);
-            mix.subtitle = Some("Made for you".into());
-        }
-        let mut own = demo_shelf(MusicKind::Playlist, 7);
-        own[0].uri = MusicPage::LIKED.into();
-        own[0].title = "Liked Songs".into();
-        MusicPage {
-            title: "Home".into(),
-            image_url: None,
-            play_uri: None,
-            sections: vec![
-                section("", own[..4].to_vec()),
-                section("Made for you", mixes),
-                section("Your playlists", own),
-                section("Recently played", demo_shelf(MusicKind::Album, 8)),
-            ],
-            ..page("", "", Vec::new())
-        }
-    } else if uri.starts_with("spotify:artist:") {
-        MusicPage {
-            radio: true,
-            ..page(
-                "Demo Artist",
-                "Artist",
-                vec![
-                    section("Popular", demo_songs(5)),
-                    section("Albums", demo_shelf(MusicKind::Album, 6)),
-                    section("Fans also like", demo_shelf(MusicKind::Artist, 6)),
-                ],
-            )
-        }
-    } else if uri.starts_with("spotify:album:") {
-        MusicPage {
-            artist_uri: Some("spotify:artist:demo".into()),
-            saved: Some(false),
-            total: Some(9),
-            ..page(
-                "Demo Album",
-                "Demo Artist, 2026",
-                vec![section("", demo_songs(9))],
-            )
-        }
-    } else {
-        MusicPage {
-            editable: true,
-            saved: Some(true),
-            total: Some(24),
-            sorts: LIST_SORTS.to_vec(),
-            ..page(
-                "Demo playlist",
-                "24 songs",
-                vec![section("", demo_songs(24))],
-            )
-        }
-    }
-}
-
-/// A cover of our own, drawn from the number at the end of `url`.
-fn demo_cover(url: &str) -> String {
-    use base64::Engine as _;
-    let n: f32 = url
-        .rsplit(':')
-        .next()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0.0);
-    let wave = |phase: f32| 0.5 + 0.5 * (n * 1.7 + phase).sin();
-    let sky = [wave(0.0), wave(2.1), wave(4.2)];
-    let land = [wave(3.0), wave(5.1), wave(1.2)];
-    let size = 240_u32;
-    let picture = image::RgbImage::from_fn(size, size, |x, y| {
-        let (u, v) = (x as f32 / size as f32, y as f32 / size as f32);
-        let sun = (u - 0.3 - 0.4 * wave(1.0)).hypot(v - 0.34) < 0.13 + 0.08 * wave(2.0);
-        let hill = v > 0.62 + 0.13 * (u * (4.0 + n % 4.0) + n).sin();
-        let near = v > 0.8 + 0.08 * (u * (6.0 + n % 3.0) + n * 2.0).cos();
-        image::Rgb(std::array::from_fn(|i| {
-            let shade = if near {
-                land[i] * 0.35
-            } else if hill {
-                land[i] * 0.75
-            } else if sun {
-                0.95 - 0.25 * land[i]
-            } else {
-                sky[i] * (0.55 + 0.4 * v)
-            };
-            (shade * 255.0) as u8
-        }))
-    });
-    let mut file = std::io::Cursor::new(Vec::new());
-    let _ = picture.write_to(&mut file, image::ImageFormat::Png);
-    base64::engine::general_purpose::STANDARD.encode(file.into_inner())
 }
 
 #[cfg(test)]
@@ -2458,7 +1893,7 @@ mod tests {
         drain(&mut d);
         d.handle(ShellCommand::Music(MusicCommand::Next));
         match d.pop_event() {
-            Some(ShellEvent::NowPlaying { now: Some(np) }) => assert_eq!(np.title, TRACKS[1].0),
+            Some(ShellEvent::NowPlaying { now: Some(np) }) => assert_eq!(np.title, "Halfway There"),
             other => panic!("unexpected {other:?}"),
         }
     }

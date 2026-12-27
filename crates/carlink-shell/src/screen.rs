@@ -120,6 +120,8 @@ pub enum SettingsPage {
     GreetName,
     /// The two sign-ins.
     Spotify,
+    /// How the music sounds, a step behind.
+    Sound,
     /// What the car reports.
     Vehicle,
     /// Network, assistant and software.
@@ -209,6 +211,7 @@ impl ScreenStack {
                 SettingsPage::PlaceName => SettingsPage::Place,
                 SettingsPage::GreetName => SettingsPage::Startup,
                 SettingsPage::Place => SettingsPage::Places,
+                SettingsPage::Sound => SettingsPage::Spotify,
                 _ => SettingsPage::Main,
             };
             return true;

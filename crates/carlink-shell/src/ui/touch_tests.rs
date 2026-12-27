@@ -416,6 +416,60 @@ fn situations() -> Vec<Situation> {
             b.app.open(Screen::NowPlaying);
             b.app.open_music_page("spotify:album:demo");
         }),
+        ("music page: player of an episode", |b| {
+            b.app.show_music_page("player-episode");
+        }),
+        ("music page: player of a speaker", |b| {
+            b.app.show_music_page("player-elsewhere");
+        }),
+        ("music page: player lyrics", |b| {
+            b.app.show_music_page("lyrics");
+        }),
+        ("music page: menu", |b| {
+            b.app.show_music_page("more");
+        }),
+        ("music page: menu of a song", |b| {
+            b.app.show_music_page("more-song");
+        }),
+        ("music page: menu of an episode", |b| {
+            b.app.show_music_page("more-episode");
+        }),
+        ("music page: queue", |b| {
+            b.app.show_music_page("queue");
+        }),
+        ("music page: list", |b| {
+            b.app.show_music_page("list");
+        }),
+        ("music page: list search", |b| {
+            b.app.show_music_page("list-find");
+        }),
+        ("music page: library, playlists", |b| {
+            b.app.show_music_page("library-kind");
+        }),
+        ("music page: recents", |b| {
+            b.app.show_music_page("recents");
+        }),
+        ("music page: add to playlist", |b| {
+            b.app.show_music_page("add-to");
+        }),
+        ("music page: podcast", |b| {
+            b.app.show_music_page("podcast");
+        }),
+        ("music page: speed", |b| {
+            b.app.show_music_page("speed");
+        }),
+        ("music page: sleep", |b| {
+            b.app.show_music_page("sleep");
+        }),
+        ("music page: devices", |b| {
+            b.app.show_music_page("devices");
+        }),
+        ("music page: sound", |b| {
+            b.app.show_music_page("sound");
+        }),
+        ("music page: sort", |b| {
+            b.app.show_music_page("sort");
+        }),
         ("video", |b| {
             b.app.open(Screen::Video);
             let request_id = b.app.request_id();

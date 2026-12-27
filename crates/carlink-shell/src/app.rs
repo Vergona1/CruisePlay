@@ -655,7 +655,7 @@ impl ShellApp {
         let steps = steps
             + match page {
                 SettingsPage::Main => 0,
-                SettingsPage::Place | SettingsPage::GreetName => 2,
+                SettingsPage::Place | SettingsPage::GreetName | SettingsPage::Sound => 2,
                 SettingsPage::PlaceName => 3,
                 _ => 1,
             };
@@ -890,6 +890,9 @@ impl ShellApp {
     fn note_expected(&mut self, command: &ShellCommand) {
         if let ShellCommand::Music(command) = command {
             self.state.wish(command, self.motion.now());
+        }
+        if let ShellCommand::SetSetting { key, value } = command {
+            self.state.sound.choose(key, value, self.motion.now());
         }
         if matches!(
             command,
@@ -1753,6 +1756,7 @@ impl ShellApp {
             "apps" | "apps-asks" | "apps-route" => Some(SettingsPage::Apps),
             "driving" => Some(SettingsPage::Driving),
             "spotify" => Some(SettingsPage::Spotify),
+            "spotify-sound" => Some(SettingsPage::Sound),
             "vehicle" => Some(SettingsPage::Vehicle),
             "about" => Some(SettingsPage::About),
             "startup" => Some(SettingsPage::Startup),
@@ -1917,15 +1921,7 @@ impl ShellApp {
                 self.open(Screen::Phone);
                 self.contact_filter_open = true;
             }
-            (None, "music-results") => {
-                self.open(Screen::NowPlaying);
-                self.open_music_search();
-                self.music_query = "a".into();
-                let (request_id, query) = (self.request_id(), "a".into());
-                let search = MusicCommand::Search { request_id, query };
-                self.send(ShellCommand::Music(search));
-                self.show_music_results();
-            }
+            (None, name) if name.starts_with("music-") => return self.show_music_page(name),
             _ => return self.show_wifi_page(name),
         }
         true

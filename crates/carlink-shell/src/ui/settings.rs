@@ -8,7 +8,7 @@ use serde_json::json;
 
 use carlink_core::apps::MediaSource;
 use carlink_core::config::{MapQuality, ThemeMode};
-use carlink_core::ipc::{CallCommand, PairingCommand, SpotifyCommand};
+use carlink_core::ipc::{CallCommand, MusicCommand, PairingCommand, SpotifyCommand};
 use carlink_core::{
     AppId, AssistantSpend, ContactsRead, HomeLayout, NavApp, ShellCommand, SignInState,
     SpotifyAccount,
@@ -353,6 +353,7 @@ impl ShellApp {
             SettingsPage::Apps => "Apps",
             SettingsPage::Driving => "Driving",
             SettingsPage::Spotify => "Spotify",
+            SettingsPage::Sound => "Sound",
             SettingsPage::Vehicle => "Vehicle",
             SettingsPage::About => "About",
         };
@@ -376,6 +377,10 @@ impl ShellApp {
                 self.draw_greet_name(pen, l, a, now_ms);
             }
             SettingsPage::Spotify => self.draw_spotify(pen, a),
+            SettingsPage::Sound => {
+                let now_ms = self.now_ms();
+                self.draw_sound(pen, a, now_ms);
+            }
             SettingsPage::Vehicle => self.draw_vehicle(pen),
             SettingsPage::About => self.draw_about(pen),
         }
@@ -613,7 +618,13 @@ impl ShellApp {
         let spotify = self.state.spotify.clone();
         let settings = self.state.settings.as_ref();
         let account = settings.and_then(|s| s.spotify_account.clone());
-        let mut group = Group::new(pen, FIRST, 4);
+        let no_player = spotify.connect_device != SignInState::SignedIn;
+        // Without a player there is nothing to set, and its hint needs the room.
+        let sound = self.state.music.sound.is_some() && !no_player;
+        let searches =
+            !self.state.music_searches.items.is_empty() && spotify.detail.is_none() && !no_player;
+        let count = 4 + usize::from(sound) + usize::from(searches);
+        let mut group = Group::new(pen, FIRST, count);
         for (account, state) in [
             (SpotifyAccount::WebApi, spotify.web_api),
             (SpotifyAccount::ConnectDevice, spotify.connect_device),
@@ -637,14 +648,21 @@ impl ShellApp {
         if group.row(pen, name, Some(hint), End::Switch(on), true) {
             a.push(set("phone.to_spotify", json!(!on)));
         }
+        if sound && group.row(pen, "Sound", None, End::Leads(""), true) {
+            self.stack.open_page(SettingsPage::Sound);
+        }
+        if searches && group.row(pen, "Recent searches", None, End::Action("Clear"), true) {
+            let forget = MusicCommand::ForgetSearch { query: None };
+            a.push(UiAction::Send(ShellCommand::Music(forget)));
+        }
         let r = column(pen);
-        let mut top = FIRST + ROW * 4.0 + frame::TILE_GAP;
+        let mut top = FIRST + ROW * count as f32 + frame::TILE_GAP;
         let words = |top: f32| area(r.left() + INSET, top, r.width() - INSET * 2.0, 110.0);
         if let Some(detail) = &spotify.detail {
             pen.paragraph(words(top), detail, BODY, pen.p.warning);
             top += 120.0;
         }
-        if spotify.connect_device != SignInState::SignedIn {
+        if no_player {
             pen.paragraph(words(top), SPOTIFY_HINT, BODY, pen.p.text_dim);
         }
     }

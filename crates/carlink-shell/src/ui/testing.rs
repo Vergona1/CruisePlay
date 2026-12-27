@@ -165,6 +165,60 @@ mod screens {
                 }));
                 app.show_music_results();
             }),
+            ("player of an episode", |app| {
+                app.show_music_page("player-episode");
+            }),
+            ("player of a speaker", |app| {
+                app.show_music_page("player-elsewhere");
+            }),
+            ("player lyrics", |app| {
+                app.show_music_page("lyrics");
+            }),
+            ("music menu", |app| {
+                app.show_music_page("more");
+            }),
+            ("music menu of a song", |app| {
+                app.show_music_page("more-song");
+            }),
+            ("music menu of an episode", |app| {
+                app.show_music_page("more-episode");
+            }),
+            ("music queue", |app| {
+                app.show_music_page("queue");
+            }),
+            ("music list", |app| {
+                app.show_music_page("list");
+            }),
+            ("music list search", |app| {
+                app.show_music_page("list-find");
+            }),
+            ("music library, playlists", |app| {
+                app.show_music_page("library-kind");
+            }),
+            ("music recents", |app| {
+                app.show_music_page("recents");
+            }),
+            ("music add to playlist", |app| {
+                app.show_music_page("add-to");
+            }),
+            ("music podcast", |app| {
+                app.show_music_page("podcast");
+            }),
+            ("music speed", |app| {
+                app.show_music_page("speed");
+            }),
+            ("music sleep", |app| {
+                app.show_music_page("sleep");
+            }),
+            ("music devices", |app| {
+                app.show_music_page("devices");
+            }),
+            ("music sound", |app| {
+                app.show_music_page("sound");
+            }),
+            ("music sort", |app| {
+                app.show_music_page("sort");
+            }),
             ("contacts", |app| {
                 app.open(Screen::Phone);
                 app.stack.phone = PhoneTab::Contacts;
@@ -221,6 +275,7 @@ mod screens {
                 assert!(app.show_page("startup-name"))
             }),
             ("spotify", |app| page(app, SettingsPage::Spotify)),
+            ("spotify sound", |app| page(app, SettingsPage::Sound)),
             ("vehicle", |app| page(app, SettingsPage::Vehicle)),
             ("about", |app| page(app, SettingsPage::About)),
             ("iphone", |app| app.open(Screen::Bluetooth)),
@@ -325,6 +380,10 @@ mod screens {
             item.title = LONG.into();
             item.image_url = None;
         }
+        state.pages.rename_all(LONG);
+        state.music_devices.rename_all(LONG);
+        let searches = &mut state.music_searches.items;
+        searches.iter_mut().for_each(|words| *words = LONG.into());
         for item in &mut state.video_results {
             item.title = LONG.into();
         }
@@ -421,7 +480,8 @@ mod screens {
             let app = &self.app;
             let field = (&app.music_query, &app.video_query, &app.contact_filter);
             format!(
-                "{:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?} {:?}",
+                "{} {:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?} {:?}",
+                app.state.toasts.len(),
                 app.sent.len(),
                 app.stack,
                 app.music.spot(),
@@ -516,10 +576,12 @@ mod screens {
                     }
                     assert_eq!(behind_bar, beside, "{size:?} {name}");
                     // The player has a colour of its cover instead.
-                    let curves = if name == "player" { 0 } else { 4 };
+                    let player = name.starts_with("player");
+                    let curves = if player { 0 } else { 4 };
                     assert_eq!(beside.len(), curves, "{size:?} {name}");
                     let share = match name {
-                        "player" | "home" => continue,
+                        _ if player => continue,
+                        "home" => continue,
                         "call"
                         | "call with keys"
                         | "two calls"
@@ -715,6 +777,8 @@ mod screens {
             // The field that has the keyboard, and a password without a character.
             "wifi-name",
             "\"Show\"",
+            // It is dragged; `music::page_tests` does that.
+            "\"grip\"",
         ];
         let mut dead = Vec::new();
         for size in [SIZES[0], SIZES[1]] {
@@ -759,9 +823,12 @@ mod screens {
                 track.playing = false;
             }
             // The covers come in on threads of their own, and the colours fade once.
-            for _ in 0..25 {
+            for round in 0..500 {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 stage.draw(vec![]);
+                if round >= 25 && !stage.app.covers.busy() {
+                    break;
+                }
             }
             let mut picture = |after: f64| {
                 stage.time += after;

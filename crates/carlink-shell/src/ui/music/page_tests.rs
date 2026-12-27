@@ -1,0 +1,990 @@
+//! Every control of the music pages: it is there only with its ability, one tap is one
+//! command, it shows the tap at once, and what the daemon says after it.
+
+use carlink_core::ipc::MusicCommand;
+use carlink_core::music::{
+    MusicAbilities, MusicOrigin, MusicSort, PageRequest, PlayOptions, SleepLeft, SleepTimer,
+};
+use carlink_core::{
+    MusicPage, MusicTarget, SeekTo, ServiceError, ShellCommand, ShellEvent, ToastLevel,
+};
+use egui::{Event, Rect, pos2, vec2};
+
+use super::frame_tests::{Stage, WIDTHS, button};
+use super::*;
+
+/// A page of the demo, with nothing sent yet and the clock standing still.
+fn page(width: u32, name: &'static str) -> Stage {
+    let mut stage = Stage::new(width, |_| {});
+    assert!(stage.app.show_music_page(name), "{name}");
+    settle(&mut stage);
+    let now = stage.app.now_ms();
+    stage.app.set_clock(now);
+    stage.app.sent.clear();
+    stage
+}
+
+fn settle(stage: &mut Stage) {
+    for _ in 0..4 {
+        stage.draw(vec![]);
+    }
+    stage.app.guard = crate::ui::guard::Guard::default();
+}
+
+fn later(stage: &mut Stage, ms: u64) {
+    let now = stage.app.now_ms();
+    stage.app.set_clock(now + ms);
+    settle(stage);
+}
+
+fn tap(stage: &mut Stage, what: &str) {
+    let at = stage.target(what).center();
+    stage.tap(at);
+}
+
+/// The music commands since the last look, without questions for pictures.
+fn sent(stage: &mut Stage) -> Vec<MusicCommand> {
+    let music = |command| match command {
+        ShellCommand::Music(MusicCommand::Picture { .. }) => None,
+        ShellCommand::Music(command) => Some(command),
+        _ => None,
+    };
+    stage.app.sent.drain(..).filter_map(music).collect()
+}
+
+fn asked(commands: &[MusicCommand]) -> Vec<PageRequest> {
+    let pages = commands.iter().filter_map(|command| match command {
+        MusicCommand::Browse { page, .. } => Some(page.clone()),
+        _ => None,
+    });
+    pages.collect()
+}
+
+fn fails(stage: &mut Stage, command: &str) {
+    stage.app.show_event(ShellEvent::CommandFailed {
+        command: command.into(),
+        error: ServiceError::unavailable("no internet"),
+    });
+}
+
+fn can(stage: &mut Stage, set: impl FnOnce(&mut MusicAbilities)) {
+    set(&mut stage.app.state.music.can);
+}
+
+fn toast(stage: &Stage) -> Option<String> {
+    stage.app.state.toasts.back().map(|t| t.text.clone())
+}
+
+fn track(n: usize) -> String {
+    format!("spotify:track:demo{n}")
+}
+
+#[test]
+fn a_row_of_a_menu_is_there_only_when_it_works() {
+    type Off = fn(&mut MusicAbilities);
+    let rows: [(&str, &str, Off); 13] = [
+        ("more", "Lyrics", |can| can.lyrics = false),
+        ("more", "Add to playlist", |can| can.add_to_playlist = false),
+        ("more", "Song radio", |can| can.radio = false),
+        ("more", "Sleep timer", |can| can.sleep = false),
+        ("more", "Playing on", |can| can.devices = false),
+        ("more-episode", "Speed", |can| can.speed = false),
+        ("more-episode", "Add to playlist", |can| {
+            can.add_to_playlist = false;
+        }),
+        ("more-episode", "Sleep timer", |can| can.sleep = false),
+        ("more-episode", "Playing on", |can| can.devices = false),
+        ("more-song", "Liked", |can| can.save.clear()),
+        ("more-song", "Add to playlist", |can| {
+            can.add_to_playlist = false;
+        }),
+        ("more-song", "Song radio", |can| can.radio = false),
+        ("more-song", "Remove from this playlist", |can| {
+            can.remove_from_playlist = false;
+        }),
+    ];
+    for (name, label, off) in rows {
+        let mut stage = page(1334, name);
+        assert!(stage.says(label), "{name}: {label}");
+        assert!(stage.has(&format!("(\"menu\", {label:?})")));
+        can(&mut stage, off);
+        assert!(!stage.says(label), "{name}: {label}");
+    }
+    // Nothing of a song on an episode, and the other way round.
+    let mut stage = page(1920, "more-episode");
+    assert!(!stage.says("Lyrics") && !stage.says("Song radio"));
+    assert!(stage.says("Go to podcast"));
+    let mut stage = page(1920, "more");
+    assert!(!stage.says("Speed") && !stage.says("Go to podcast"));
+    stage.app.state.music.sound = None;
+    assert!(!stage.says("Sound"));
+}
+
+#[test]
+fn a_player_that_can_do_nothing_more_has_no_more() {
+    for width in WIDTHS {
+        let mut stage = page(width, "player");
+        assert!(stage.has("more-page") && stage.has("sleep-pill"));
+        stage.app.state.music = Default::default();
+        stage.app.state.sleep = Default::default();
+        settle(&mut stage);
+        assert!(!stage.has("more-page") && !stage.has("sleep-pill"));
+        // The list that plays is still one tap away.
+        tap(&mut stage, "queue-page");
+        assert_eq!(stage.app.music.place().1, MusicPage::LIKED);
+    }
+}
+
+#[test]
+fn a_row_of_the_menu_of_a_song_does_what_it_says() {
+    let uri = track(2);
+    let own = "spotify:playlist:demo";
+    for width in WIDTHS {
+        let target = MusicTarget::Uri { uri: uri.clone() };
+        for (label, command) in [
+            ("Add to queue", MusicCommand::Queue { target }),
+            ("Song radio", MusicCommand::Radio { uri: uri.clone() }),
+            (
+                "Remove from this playlist",
+                MusicCommand::RemoveFromPlaylist {
+                    playlist: own.into(),
+                    uri: uri.clone(),
+                    uid: Some("demo2".into()),
+                },
+            ),
+        ] {
+            let mut stage = page(width, "more-song");
+            tap(&mut stage, label);
+            assert_eq!(sent(&mut stage), [command], "{label}");
+            assert!(
+                !stage.has("\"menu\""),
+                "the menu is done: {:?}",
+                stage.app.music.spots
+            );
+        }
+        for (label, there) in [
+            ("Go to artist", "spotify:artist:demo"),
+            ("Go to album", "spotify:album:demo"),
+            ("Add to playlist", MusicPage::ADD_TO),
+        ] {
+            let mut stage = page(width, "more-song");
+            tap(&mut stage, label);
+            assert_eq!(stage.app.music.place().1, there);
+            assert_eq!(asked(&sent(&mut stage))[0].uri, there);
+        }
+        return_of_a_like(width, &uri);
+    }
+
+    fn return_of_a_like(width: u32, uri: &str) {
+        let mut stage = page(width, "more-song");
+        for on in [false, true] {
+            let label = if on { "\"Like\"" } else { "\"Liked\"" };
+            tap(&mut stage, label);
+            let uri = uri.to_owned();
+            assert_eq!(sent(&mut stage), [MusicCommand::SetSaved { uri, on }]);
+        }
+        // Without the service it falls back, and says why.
+        tap(&mut stage, "\"Liked\"");
+        assert!(stage.says("Like"));
+        fails(&mut stage, "music.set_saved");
+        assert!(toast(&stage).is_some());
+    }
+}
+
+#[test]
+fn the_menu_of_the_player_leads_to_its_pages() {
+    for (name, label, title) in [
+        ("more", "Lyrics", "Lyrics"),
+        ("more", "Add to playlist", "Add to playlist"),
+        ("more", "Sleep timer", "Sleep timer"),
+        ("more", "Playing on", "Playing on"),
+        ("more", "Sound", "Sound"),
+        ("more-episode", "Speed", "Speed"),
+        ("more-episode", "Go to podcast", "Demo podcast"),
+    ] {
+        let mut stage = page(1334, name);
+        tap(&mut stage, &format!("(\"menu\", {label:?})"));
+        settle(&mut stage);
+        assert!(stage.says(title), "{label}");
+        assert!(!stage.has("\"menu\""));
+        assert!(stage.app.music.back());
+        assert!(stage.has("\"menu\""), "back to the menu");
+    }
+    let mut stage = page(1920, "more");
+    tap(&mut stage, "Song radio");
+    let radio = MusicCommand::Radio { uri: track(0) };
+    assert_eq!(sent(&mut stage), [radio]);
+    assert!(stage.app.player_shown());
+    assert!(
+        !stage.has("\"menu\""),
+        "the player is there only once: {:?}",
+        stage.app.music.spots
+    );
+}
+
+#[test]
+fn the_round_buttons_of_the_player_open_the_menu_and_what_comes_next() {
+    for width in WIDTHS {
+        let mut stage = page(width, "player");
+        let more = stage.target("more-page");
+        assert!(more.center().distance(pos2(width as f32 - 215.0, 64.0)) < 0.6);
+        tap(&mut stage, "more-page");
+        assert!(stage.has("\"menu\""));
+        stage.app.music.back();
+        tap(&mut stage, "queue-page");
+        settle(&mut stage);
+        assert!(stage.says("Up next") && stage.says("Your queue"));
+        assert_eq!(asked(&sent(&mut stage))[0].uri, MusicPage::QUEUE);
+    }
+}
+
+#[test]
+fn an_episode_has_steps_and_its_speed_and_nothing_of_a_song() {
+    for width in WIDTHS {
+        let mut stage = page(width, "player-episode");
+        for sign in ["Heart", "Shuffle", "Repeat"] {
+            assert!(!stage.has(sign), "{sign}");
+        }
+        assert!(stage.says("Dec 12") || stage.says("Dec 12, 2026"));
+        for (what, seconds) in [("\"previous\"", -15.0), ("\"next\"", 15.0)] {
+            let before = stage.app.state.now_position_ms(crate::app::unix_ms());
+            tap(&mut stage, what);
+            let to = SeekTo::Relative { seconds };
+            assert_eq!(sent(&mut stage), [MusicCommand::Seek { to }]);
+            let after = stage.app.state.now_position_ms(crate::app::unix_ms());
+            let moved = after.unwrap() as f64 - before.unwrap() as f64;
+            assert!((moved - seconds * 1_000.0).abs() < 4_000.0, "{moved}");
+        }
+        for (icon, command) in [
+            ("Rewind", MusicCommand::Previous),
+            ("Forward", MusicCommand::Next),
+        ] {
+            let mut stage = page(width, "player-episode");
+            tap(&mut stage, &format!("(\"lower\", {icon}"));
+            assert_eq!(sent(&mut stage), [command]);
+        }
+        assert!(stage.says("1.2×"));
+        tap(&mut stage, "(\"lower\", Speed");
+        assert!(stage.says("Speed"));
+        // Without the ability it is gone.
+        stage.app.music.back();
+        can(&mut stage, |can| can.speed = false);
+        assert!(!stage.says("1.2×"));
+    }
+}
+
+#[test]
+fn the_speed_is_chosen_and_falls_back_when_it_does_not_work() {
+    let mut stage = page(1334, "speed");
+    let now = |stage: &Stage| stage.app.song().and_then(|t| t.speed_pct);
+    assert_eq!(now(&stage), Some(120));
+    // What holds already is no command.
+    assert!(!stage.has("(\"choice\", 2)"));
+    let command = MusicCommand::SetSpeed { percent: 150 };
+    stage.app.state.wish(&command, stage.app.now_ms());
+    assert_eq!(now(&stage), Some(150), "at once");
+    fails(&mut stage, "music.set_speed");
+    assert_eq!(now(&stage), Some(120));
+    tap(&mut stage, "(\"choice\", 5)");
+    assert_eq!(sent(&mut stage), [MusicCommand::SetSpeed { percent: 200 }]);
+    assert_eq!(now(&stage), Some(200));
+}
+
+#[test]
+fn a_sleep_timer_is_set_shown_and_turned_off() {
+    for width in WIDTHS {
+        let mut stage = page(width, "player");
+        assert!(stage.says("30 min"));
+        tap(&mut stage, "sleep-pill");
+        assert!(stage.says("Sleep timer"));
+        let after = |minutes| Some(SleepTimer::After { minutes });
+        for (row, timer, pill) in [
+            (1, after(15), Some("15 min")),
+            (4, after(60), Some("60 min")),
+            (5, Some(SleepTimer::EndOfItem), Some("End of song")),
+            (0, None, None),
+        ] {
+            tap(&mut stage, &format!("(\"choice\", {row})"));
+            assert_eq!(sent(&mut stage), [MusicCommand::SetSleep { timer }]);
+            stage.app.music.back();
+            assert_eq!(stage.has("sleep-pill"), pill.is_some(), "{row}");
+            if let Some(pill) = pill {
+                assert!(stage.says(pill), "{pill}: {:?}", said(&mut stage));
+            }
+            stage.app.open_choice(Choice::Sleep);
+            settle(&mut stage);
+        }
+    }
+    // The daemon has the last word.
+    let mut stage = page(1334, "player");
+    let status = carlink_core::music::MusicStatus {
+        sleep: Some(SleepLeft::After { seconds: 61 }),
+        ..stage.app.state.music.clone()
+    };
+    stage.app.show_event(ShellEvent::MusicStatus(status));
+    assert!(stage.says("2 min"), "{:?}", said(&mut stage));
+}
+
+fn said(stage: &mut Stage) -> Vec<String> {
+    stage.words().into_iter().map(|w| w.text).collect()
+}
+
+#[test]
+fn music_on_another_device_is_brought_here_with_one_tap() {
+    for width in WIDTHS {
+        let mut stage = page(width, "player-elsewhere");
+        assert!(stage.says("Playing on Kitchen"));
+        assert!(!stage.has("\"lower\""), "they are for the car");
+        tap(&mut stage, "play-here");
+        assert_eq!(sent(&mut stage), [MusicCommand::TakeOver]);
+        settle(&mut stage);
+        assert!(!stage.has("play-here") && stage.has("\"lower\""));
+
+        // It does not work: the button is back.
+        let mut stage = page(width, "player-elsewhere");
+        let track = stage.app.state.now_playing.clone();
+        tap(&mut stage, "play-here");
+        stage.app.show_event(ShellEvent::NowPlaying { now: track });
+        fails(&mut stage, "music.take_over");
+        settle(&mut stage);
+        assert!(stage.has("play-here") && toast(&stage).is_some());
+    }
+}
+
+#[test]
+fn the_devices_are_asked_for_and_the_music_goes_to_one() {
+    for width in WIDTHS {
+        let mut stage = page(width, "more");
+        tap(&mut stage, "Playing on");
+        assert_eq!(sent(&mut stage), [MusicCommand::Devices]);
+        assert!(stage.says("This car") && stage.says("Playing here"));
+        assert!(!stage.has("(\"device\", 0)"), "it plays here already");
+        tap(&mut stage, "(\"device\", 2)");
+        let device = "demo2".to_owned();
+        let commands = sent(&mut stage);
+        assert_eq!(commands[0], MusicCommand::PlayOn { device });
+        assert!(stage.says("Playing there") && !stage.says("Playing here"));
+        tap(&mut stage, "(\"device\", 0)");
+        assert_eq!(sent(&mut stage)[0], MusicCommand::TakeOver);
+        assert!(stage.says("Playing here"));
+    }
+    // No answer: a sentence, then a button.
+    let mut stage = page(1334, "devices");
+    stage.app.state.music_devices.clear();
+    let now = stage.app.now_ms();
+    stage.app.music.devices_asked = Some((None, now));
+    later(&mut stage, 3_000);
+    assert!(stage.says("Looking for your devices."));
+    later(&mut stage, 20_000);
+    tap(&mut stage, "Try again");
+    assert_eq!(sent(&mut stage), [MusicCommand::Devices]);
+    settle(&mut stage);
+    // None at all.
+    stage.app.state.music_devices.tell(Vec::new());
+    assert!(stage.says("No device was found."));
+    // One that could not take the music.
+    let mut stage = page(1334, "devices");
+    let now = stage.app.now_ms();
+    stage.app.state.music_devices.choose("demo2", now);
+    assert!(stage.says("Playing there"));
+    fails(&mut stage, "music.play_on");
+    assert!(stage.says("Playing here"));
+}
+
+#[test]
+fn the_sound_is_a_setting_that_shows_at_once() {
+    for width in WIDTHS {
+        let mut stage = page(width, "sound");
+        assert!(stage.says("The quality counts from the next song on"));
+        let set = |stage: &mut Stage, what: &str| {
+            stage.app.sent.clear();
+            tap(stage, what);
+            let mut sent = stage.app.sent.drain(..);
+            let found = sent.find_map(|command| match command {
+                ShellCommand::SetSetting { key, value } => Some((key, value)),
+                _ => None,
+            });
+            found.expect("a setting")
+        };
+        let (key, value) = set(&mut stage, "(\"quality\", 320)");
+        assert_eq!(
+            (key.as_str(), value),
+            ("apps.spotify.bitrate_kbps", 320.into())
+        );
+        assert!(!stage.says("The quality counts from the next song on"));
+        let (key, value) = set(&mut stage, "Same loudness");
+        assert_eq!(
+            (key.as_str(), value),
+            ("apps.spotify.same_loudness", true.into())
+        );
+        let (key, value) = set(&mut stage, "Similar songs");
+        assert_eq!(
+            (key.as_str(), value),
+            ("apps.spotify.similar_songs", false.into())
+        );
+        let now = stage.app.now_ms();
+        let shown = stage.app.shown_sound(now).expect("a sound");
+        assert_eq!(shown.quality_kbps, 320);
+        assert!(shown.same_loudness && shown.similar_songs == Some(false));
+    }
+}
+
+#[test]
+fn the_songs_of_the_queue_are_removed_moved_and_cleared() {
+    for width in WIDTHS {
+        let mut stage = page(width, "queue");
+        assert!(stage.says("Your queue") && stage.says("Next from Liked Songs"));
+        // Moved with its grip: the first one below the second.
+        let grip = stage.target("(\"grip\", (0, 0))").center();
+        stage.draw(vec![Event::PointerMoved(grip), button(grip, true)]);
+        for step in 1..=6 {
+            let at = grip + vec2(0.0, 20.0 * step as f32);
+            stage.draw(vec![Event::PointerMoved(at)]);
+        }
+        assert_eq!(sent(&mut stage), [], "not before it is let go");
+        let at = grip + vec2(0.0, 120.0);
+        stage.draw(vec![button(at, false), Event::PointerGone]);
+        let (uid, before) = ("queued1".to_owned(), None);
+        let moved = MusicCommand::MoveQueued { uid, before };
+        assert_eq!(sent(&mut stage)[0], moved);
+        settle(&mut stage);
+        let first = |stage: &mut Stage| {
+            let queue = stage.app.state.pages.any(MusicPage::QUEUE).cloned();
+            queue.expect("a queue").sections[0].items[0].clone()
+        };
+        assert_eq!(first(&mut stage).uid.as_deref(), Some("queued2"));
+
+        // A song of the queue plays when it is tapped.
+        let uri = first(&mut stage).uri;
+        sent(&mut stage);
+        tap(&mut stage, "(\"song\", (0, 0))");
+        let uid = Some("queued2".to_owned());
+        assert_eq!(sent(&mut stage)[0], MusicCommand::SkipTo { uri, uid });
+
+        let mut stage = page(width, "queue");
+        tap(&mut stage, "(\"remove\", (0, 0))");
+        let uid = "queued1".to_owned();
+        assert_eq!(sent(&mut stage)[0], MusicCommand::RemoveQueued { uid });
+        settle(&mut stage);
+        // One alone has no place to go to.
+        assert!(!stage.has("\"grip\"") && stage.has("(\"remove\", (0, 0))"));
+        sent(&mut stage);
+        tap(&mut stage, "heading-clear");
+        assert_eq!(sent(&mut stage)[0], MusicCommand::ClearQueue);
+        settle(&mut stage);
+        assert!(!stage.says("Your queue") && !stage.has("heading-clear"));
+        assert!(stage.says("Next from Liked Songs"));
+    }
+}
+
+#[test]
+fn a_queue_that_cannot_be_changed_has_no_signs_for_it() {
+    let mut stage = page(1920, "queue");
+    can(&mut stage, |can| can.edit_queue = false);
+    for sign in ["\"grip\"", "\"remove\"", "heading-clear"] {
+        assert!(!stage.has(sign), "{sign}");
+    }
+    assert!(stage.has("(\"more\", (0, 0))"));
+    tap(&mut stage, "(\"more\", (1, 0))");
+    assert!(stage.says("Long Drive Home") && stage.has("\"menu\""));
+}
+
+#[test]
+fn up_next_asks_again_when_it_changes_and_says_when_there_is_nothing() {
+    let mut stage = page(1334, "queue");
+    let mut status = stage.app.state.music.clone();
+    status.next_rev += 1;
+    stage
+        .app
+        .show_event(ShellEvent::MusicStatus(status.clone()));
+    settle(&mut stage);
+    let pages = asked(&sent(&mut stage));
+    assert_eq!(pages.len(), 1, "once");
+    assert_eq!(pages[0].uri, MusicPage::QUEUE);
+    // The library is another one.
+    status.library_rev += 1;
+    stage.app.show_event(ShellEvent::MusicStatus(status));
+    settle(&mut stage);
+    assert_eq!(sent(&mut stage), []);
+    tap(&mut stage, "Open list");
+    assert_eq!(stage.app.music.place().1, MusicPage::LIKED);
+
+    let mut stage = page(1334, "queue");
+    answer(&mut stage, &PageRequest::of(MusicPage::QUEUE), |page| {
+        page.sections.clear();
+    });
+    assert!(stage.says("Nothing is queued. Add songs with the plus."));
+}
+
+/// Answers a question of the shell with a changed page of the demo.
+fn answer(stage: &mut Stage, request: &PageRequest, change: impl FnOnce(&mut MusicPage)) {
+    let key = PageKey {
+        uri: request.uri.clone(),
+        sort: request.sort,
+        find: request.find.clone(),
+    };
+    let known = stage.app.state.pages.get(&key).cloned();
+    let mut page = match known {
+        Some(Ok(page)) => (*page).clone(),
+        _ => MusicPage {
+            uri: request.uri.clone(),
+            ..MusicPage::default()
+        },
+    };
+    change(&mut page);
+    let (id, now) = (9_999, stage.app.now_ms());
+    stage.app.state.pages.expect(id, request, now);
+    stage.app.show_event(ShellEvent::MusicPage {
+        request_id: id,
+        result: Ok(Box::new(page)),
+    });
+}
+
+#[test]
+fn a_page_is_saved_and_taken_back_and_says_so() {
+    for width in WIDTHS {
+        for (name, uri) in [
+            ("album", "spotify:album:demo"),
+            ("list", "spotify:playlist:found"),
+            ("podcast", "spotify:show:demo"),
+            ("artist", "spotify:artist:demo"),
+        ] {
+            let mut stage = page(width, name);
+            let was = stage.app.state.pages.any(uri).and_then(|p| p.saved);
+            let on = was != Some(true);
+            tap(&mut stage, "page-save");
+            let uri = uri.to_owned();
+            assert_eq!(sent(&mut stage), [MusicCommand::SetSaved { uri, on }]);
+            settle(&mut stage);
+            let words = match on {
+                true => "Saved to your library",
+                false => "Removed from your library",
+            };
+            assert_eq!(toast(&stage).as_deref(), Some(words), "{name}");
+        }
+        // The own ones cannot be saved, and what Spotify refuses goes away.
+        for name in ["liked", "playlist"] {
+            assert!(!page(width, name).has("page-save"), "{name}");
+        }
+        let mut stage = page(width, "album");
+        can(&mut stage, |can| {
+            can.save.retain(|k| *k != MusicKind::Album);
+        });
+        assert!(!stage.has("page-save"));
+    }
+    // Nothing heard: the truth is back.
+    let mut stage = page(1334, "album");
+    let uri = "spotify:album:demo";
+    let command = MusicCommand::SetSaved {
+        uri: uri.into(),
+        on: false,
+    };
+    let now = stage.app.now_ms();
+    stage.app.state.wish(&command, now);
+    assert_eq!(stage.app.state.pages.saved(uri, Some(true)), Some(false));
+    later(&mut stage, 5_000);
+    assert_eq!(stage.app.state.pages.saved(uri, Some(true)), Some(true));
+}
+
+#[test]
+fn a_list_is_mixed_with_one_command_and_plays_in_the_order_on_the_screen() {
+    let list = "spotify:playlist:found";
+    let play = |target, options| MusicCommand::Play { target, options };
+    let whole = || uri_target(list);
+    let mut stage = page(1920, "list");
+    tap(&mut stage, "(\"page\", Shuffle)");
+    let mixed = PlayOptions {
+        shuffle: Some(true),
+        ..PlayOptions::default()
+    };
+    assert_eq!(sent(&mut stage), [play(whole(), mixed)]);
+
+    let sorted = PlayOptions {
+        sort: MusicSort::Title,
+        ..PlayOptions::default()
+    };
+    let mut stage = page(1920, "list");
+    tap(&mut stage, "\"Play\"");
+    assert_eq!(sent(&mut stage), [play(whole(), sorted)]);
+    let mut stage = page(1920, "list");
+    tap(&mut stage, "(\"song\", (0, 1))");
+    let target = MusicTarget::InContext {
+        context: list.into(),
+        uri: track(5),
+    };
+    assert_eq!(sent(&mut stage), [play(target, sorted)]);
+    // A podcast is not mixed and has no radio.
+    let mut stage = page(1920, "podcast");
+    assert!(!stage.has("(\"page\","));
+    let mut stage = page(1920, "album");
+    for sign in ["Shuffle", "Radio", "More"] {
+        assert!(stage.has(&format!("(\"page\", {sign})")), "{sign}");
+    }
+    can(&mut stage, |can| can.radio = false);
+    assert!(!stage.has("(\"page\", Radio)"));
+    tap(&mut stage, "(\"page\", More)");
+    tap(&mut stage, "Go to artist");
+    assert_eq!(stage.app.music.place().1, "spotify:artist:demo");
+}
+
+#[test]
+fn a_song_is_queued_and_has_a_menu() {
+    for width in WIDTHS {
+        let mut stage = page(width, "playlist");
+        let plus = stage.target("(\"queue\", (0, 0))");
+        let dots = stage.target("(\"more\", (0, 0))");
+        assert!((plus.width(), dots.width()) == (104.0, 104.0));
+        tap(&mut stage, "(\"queue\", (0, 0))");
+        let target = uri_target(&track(0));
+        assert_eq!(sent(&mut stage), [MusicCommand::Queue { target }]);
+        tap(&mut stage, "(\"more\", (0, 1))");
+        assert!(stage.says("Remove from this playlist"));
+        stage.app.music.back();
+        // Nothing but the queue left: the plus says it.
+        let page = stage.app.state.pages.any("spotify:playlist:demo");
+        let mut item = page.expect("a page").sections[0].items[0].clone();
+        (item.artist_uri, item.album_uri) = (None, None);
+        stage.app.state.music.can = MusicAbilities::default();
+        assert!(!stage.app.has_menu(&item, None));
+    }
+}
+
+#[test]
+fn a_song_that_is_not_offered_says_so_and_a_second_tap_tries_it() {
+    let mut stage = page(1334, "album");
+    let gone = "(\"song\", (0, 4))";
+    assert!(!stage.has("(\"queue\", (0, 4))") && stage.has("(\"queue\", (0, 3))"));
+    tap(&mut stage, gone);
+    assert_eq!(sent(&mut stage), []);
+    let words = "Spotify does not offer this song any more";
+    assert_eq!(toast(&stage).as_deref(), Some(words));
+    tap(&mut stage, gone);
+    assert!(matches!(sent(&mut stage)[0], MusicCommand::Play { .. }));
+}
+
+#[test]
+fn a_long_list_comes_in_parts_and_a_missing_one_can_be_asked_for() {
+    let list = "spotify:collection";
+    for width in WIDTHS {
+        let mut stage = page(width, "liked");
+        let end = |stage: &mut Stage| {
+            stage.app.music.scroll().expect("a list").y = 190.0 * ROW;
+            settle(stage);
+        };
+        end(&mut stage);
+        let pages = asked(&sent(&mut stage));
+        assert_eq!(pages.len(), 1, "{pages:?}");
+        assert_eq!((pages[0].uri.as_str(), pages[0].from), (list, 200));
+        stage.app.music.scroll().expect("a list").y = 1e6;
+        settle(&mut stage);
+        assert!(stage.says("Track 214"), "{:?}", said(&mut stage));
+
+        // The second part fails.
+        let mut stage = page(width, "liked");
+        let now = stage.app.now_ms();
+        let part = PageRequest {
+            from: 200,
+            ..PageRequest::of(list)
+        };
+        stage.app.state.pages.expect(9_999, &part, now);
+        stage.app.show_event(ShellEvent::MusicPage {
+            request_id: 9_999,
+            result: Err(ServiceError::unavailable("no internet")),
+        });
+        stage.app.music.scroll().expect("a list").y = 1e6;
+        settle(&mut stage);
+        assert!(stage.says("The rest did not load"));
+        assert_eq!(asked(&sent(&mut stage)), [], "not again and again");
+        tap(&mut stage, "(\"foot\", \"Try again\")");
+        settle(&mut stage);
+        assert_eq!(asked(&sent(&mut stage))[0].from, 200);
+        assert!(!stage.says("The rest did not load"));
+    }
+}
+
+#[test]
+fn a_page_with_gaps_says_so_and_is_asked_for_once_more() {
+    let mut stage = page(1334, "album");
+    let request = PageRequest::of("spotify:album:demo");
+    // One that is whole stays when the new one has gaps.
+    answer(&mut stage, &request, |page| page.incomplete = true);
+    assert!(!stage.says("Not everything loaded"));
+    let whole = stage.app.state.pages.any("spotify:album:demo").cloned();
+    stage.app.state.pages.forget("spotify:album:demo");
+    answer(&mut stage, &request, |page| {
+        *page = whole.map(|page| (*page).clone()).expect("a page");
+        page.incomplete = true;
+    });
+    sent(&mut stage);
+    stage.app.music.scroll().expect("a list").y = 1e6;
+    settle(&mut stage);
+    assert!(stage.says("Not everything loaded"));
+    assert_eq!(sent(&mut stage), []);
+    later(&mut stage, 6_000);
+    let pages = asked(&sent(&mut stage));
+    assert!(pages.len() == 1 && pages[0].fresh, "{pages:?}");
+}
+
+#[test]
+fn an_old_page_is_shown_at_its_place_while_the_new_one_comes() {
+    let mut stage = page(1334, "playlist");
+    let request = PageRequest::of("spotify:playlist:demo");
+    stage.app.music.scroll().expect("a list").y = 300.0;
+    settle(&mut stage);
+    sent(&mut stage);
+    answer(&mut stage, &request, |page| page.stale = true);
+    settle(&mut stage);
+    let pages = asked(&sent(&mut stage));
+    assert!(pages.len() == 1 && pages[0].fresh, "{pages:?}");
+    assert_eq!(stage.app.music.scroll().expect("a list").y, 300.0);
+}
+
+#[test]
+fn a_list_is_searched_while_one_types_and_back_shows_all_of_it() {
+    for width in WIDTHS {
+        let mut stage = page(width, "list");
+        tap(&mut stage, "find-field");
+        assert!(stage.app.music.typing() && !stage.app.music.searches());
+        for key in ["p", "o", "r"] {
+            let keys = stage.words();
+            let key = keys.iter().rfind(|w| w.text == key).expect("a key");
+            stage.tap(key.place.center());
+        }
+        assert_eq!(sent(&mut stage), [], "not with every letter");
+        later(&mut stage, 400);
+        let pages = asked(&sent(&mut stage));
+        assert_eq!(pages.len(), 1, "{pages:?}");
+        assert_eq!((pages[0].find.as_str(), pages[0].from), ("por", 0));
+        assert!(stage.says("Porch Light") && !stage.says("Gravel"));
+        let keys = stage.words();
+        let done = keys.iter().rfind(|w| w.text == "Done").expect("a key");
+        stage.tap(done.place.center());
+        assert!(!stage.app.music.typing());
+        assert!(stage.says("por") && stage.says("Porch Light"));
+        // One step back is the whole list, not another page.
+        assert!(stage.app.music.back());
+        settle(&mut stage);
+        assert!(stage.says("Gravel") && stage.says("Find in this list"));
+        assert_eq!(stage.app.music.place().1, "spotify:playlist:found");
+    }
+}
+
+#[test]
+fn a_list_has_an_order_that_is_kept_on_the_page() {
+    for width in WIDTHS {
+        let mut stage = page(width, "liked");
+        tap(&mut stage, "page-sort");
+        for word in ["Own order", "Title", "Artist", "Added last"] {
+            assert!(stage.says(word), "{word}");
+        }
+        tap(&mut stage, "(\"choice\", 1)");
+        let pages = asked(&sent(&mut stage));
+        assert_eq!((pages[0].sort, pages[0].from), (MusicSort::Title, 0));
+        settle(&mut stage);
+        assert!(stage.says("Gravel"));
+        // A short list needs none of it.
+        assert!(!page(width, "album").has("page-sort"));
+    }
+}
+
+#[test]
+fn the_library_shows_one_kind_or_all_of_them() {
+    for width in WIDTHS {
+        let mut stage = page(width, "library");
+        assert!(stage.has("\"card\""));
+        tap(&mut stage, "(\"kind\", \"Podcasts\")");
+        assert_eq!(sent(&mut stage), [], "it is there already");
+        assert!(!stage.has("\"card\"") && stage.has("\"tile\""));
+        assert!(stage.says("Demo Studio"));
+        tap(&mut stage, "(\"kind\", \"Podcasts\")");
+        assert!(stage.has("\"card\""));
+        // A heading does the same as its chip.
+        tap(&mut stage, "(\"heading\", \"Playlists\")");
+        assert!(stage.says("214 songs") && !stage.has("\"heading\""));
+        assert_eq!(stage.app.music.place().1, MusicPage::LIBRARY);
+        // Only the kinds that are there.
+        let request = PageRequest {
+            sort: MusicSort::Added,
+            ..PageRequest::of(MusicPage::LIBRARY)
+        };
+        answer(&mut stage, &request, |page| page.sections.truncate(2));
+        assert!(stage.has("(\"kind\", \"Artists\")"));
+        assert!(!stage.has("(\"kind\", \"Podcasts\")"));
+    }
+}
+
+#[test]
+fn what_was_played_last_is_a_page_of_its_own() {
+    for width in WIDTHS {
+        let mut stage = page(width, "home");
+        tap(&mut stage, "(\"tab\", \"Recents\")");
+        assert_eq!(asked(&sent(&mut stage))[0].uri, MusicPage::RECENTS);
+        for word in ["Album", "Playlist", "Artist", "Podcast"] {
+            assert!(stage.says(word), "{word}");
+        }
+        // The tab of the page one is on asks for what is new.
+        tap(&mut stage, "(\"tab\", \"Recents\")");
+        let pages = asked(&sent(&mut stage));
+        assert!(pages.len() == 1 && pages[0].fresh);
+    }
+}
+
+#[test]
+fn a_last_search_is_searched_again_or_forgotten() {
+    for width in WIDTHS {
+        let mut stage = page(width, "search");
+        assert!(stage.says("slow rivers") && stage.says("demo artist"));
+        tap(&mut stage, "(\"search-forget\", 0)");
+        let query = Some("slow rivers".to_owned());
+        assert_eq!(sent(&mut stage), [MusicCommand::ForgetSearch { query }]);
+        settle(&mut stage);
+        assert!(!stage.says("slow rivers"));
+        tap(&mut stage, "(\"search-again\", 0)");
+        let commands = sent(&mut stage);
+        let [MusicCommand::Search { query, .. }] = &commands[..] else {
+            panic!("{commands:?}");
+        };
+        assert_eq!(query, "porch light");
+        assert!(!stage.app.music.typing());
+    }
+    // A search that fails can be repeated.
+    let mut stage = page(1334, "results");
+    stage.app.state.music_results.clear();
+    stage.app.state.expected.music = Some(9_999);
+    fails(&mut stage, "music.search");
+    tap(&mut stage, "Try again");
+    assert!(matches!(sent(&mut stage)[0], MusicCommand::Search { .. }));
+}
+
+#[test]
+fn a_song_goes_into_a_playlist_with_one_tap() {
+    for width in WIDTHS {
+        for (tile, playlist) in [(0, NEW_PLAYLIST), (1, "spotify:playlist:demo")] {
+            let mut stage = page(width, "more");
+            tap(&mut stage, "Add to playlist");
+            sent(&mut stage);
+            tap(&mut stage, &format!("(\"tile\", (0, {tile}))"));
+            let (playlist, uri) = (playlist.to_owned(), track(0));
+            let added = MusicCommand::AddToPlaylist { playlist, uri };
+            assert_eq!(sent(&mut stage)[0], added);
+            assert!(stage.has("\"menu\""), "back where it came from");
+            assert!(toast(&stage).expect("a word").starts_with("Added to "));
+        }
+    }
+}
+
+#[test]
+fn the_words_go_with_the_song_and_a_tap_goes_to_a_line() {
+    for width in WIDTHS {
+        let mut stage = page(width, "lyrics");
+        let words = stage.words();
+        let now = words
+            .iter()
+            .find(|w| w.colour == Color32::WHITE && w.text.starts_with("Line"));
+        let now = now.expect("the line of now");
+        assert!(
+            (now.place.center().y - 426.0).abs() < 12.0,
+            "{:?}",
+            now.place
+        );
+        assert!(stage.says("Lyrics from the demo"));
+        // The next one with words.
+        tap(&mut stage, "(\"line\", 4)");
+        let to = SeekTo::Absolute { seconds: 44.0 };
+        assert_eq!(sent(&mut stage), [MusicCommand::Seek { to }]);
+        assert!(stage.app.player_shown(), "on the ground of the player");
+
+        // The next song has other words, and those of this one are dropped.
+        stage.app.send(ShellCommand::Music(MusicCommand::Next));
+        settle(&mut stage);
+        let asks =
+            |c: &MusicCommand| matches!(c, MusicCommand::Lyrics { uri, .. } if *uri == track(5));
+        assert_eq!(sent(&mut stage).iter().filter(|c| asks(c)).count(), 1);
+        // Nothing is kept when the page is closed.
+        stage.app.music.back();
+        settle(&mut stage);
+        let (lyrics, spots) = (&stage.app.state.lyrics, &stage.app.music.spots);
+        assert!(lyrics.is_none(), "{spots:?}");
+    }
+}
+
+#[test]
+fn a_song_without_words_says_so_and_a_failure_can_be_repeated() {
+    let mut stage = page(1334, "lyrics");
+    let none = "There are no words for this song";
+    let empty = Lyrics {
+        uri: track(0),
+        lines: Vec::new(),
+        timed: false,
+        provider: None,
+    };
+    stage.app.state.lyrics = Some(Ok(Arc::new(empty.clone())));
+    assert!(stage.says(none));
+    stage.app.state.lyrics = Some(Err(ServiceError::NotFound("no words".into())));
+    assert!(stage.says(none) && !stage.has("Try again"));
+    stage.app.state.lyrics = Some(Err(ServiceError::unavailable("no internet")));
+    tap(&mut stage, "Try again");
+    assert!(matches!(sent(&mut stage)[0], MusicCommand::Lyrics { .. }));
+    // Without times they are a list, and a line leads nowhere.
+    let line = |n| carlink_core::music::LyricLine {
+        at_ms: None,
+        text: format!("Made-up line {n}"),
+    };
+    stage.app.state.lyrics = Some(Ok(Arc::new(Lyrics {
+        lines: (0..40).map(line).collect(),
+        ..empty
+    })));
+    assert!(stage.says("Made-up line 0") && !stage.has("(\"line\""));
+    assert!(stage.has("list-down"));
+}
+
+#[test]
+fn a_song_from_similar_songs_keeps_the_order_for_the_next_list() {
+    let mut stage = page(1334, "player");
+    let shade = |stage: &mut Stage| {
+        let mark = stage.target("(\"lower\", Shuffle").center();
+        let _ = mark;
+        stage.app.song().and_then(|t| t.origin)
+    };
+    assert_eq!(shade(&mut stage), Some(MusicOrigin::List));
+    let mut now = stage.app.state.now_playing.clone().expect("a song");
+    now.origin = Some(MusicOrigin::Similar);
+    let now = Some(now);
+    stage.app.show_event(ShellEvent::NowPlaying { now });
+    assert!(stage.says("Similar songs"));
+    tap(&mut stage, "(\"lower\", Shuffle");
+    assert_eq!(sent(&mut stage), [MusicCommand::SetShuffle { on: false }]);
+}
+
+#[test]
+fn a_message_of_the_music_is_no_alarm() {
+    let mut stage = page(1334, "album");
+    tap(&mut stage, "(\"song\", (0, 4))");
+    let toast = stage.app.state.toasts.back().expect("a message");
+    assert_eq!(toast.level, ToastLevel::Info);
+}
+
+#[test]
+fn every_page_asks_the_daemon_once_and_stays_quiet() {
+    // No page may ask in every picture.
+    for name in [
+        "home", "library", "liked", "queue", "recents", "add-to", "podcast", "list", "devices",
+        "lyrics",
+    ] {
+        let mut stage = page(1334, name);
+        for _ in 0..5 {
+            later(&mut stage, 1_000);
+        }
+        assert_eq!(sent(&mut stage), [], "{name}");
+    }
+}
+
+#[test]
+fn a_target_of_a_row_ends_where_the_next_begins() {
+    let mut stage = page(1920, "queue");
+    let list = stage.target("(\"song\", (0, 0))");
+    let close = stage.target("(\"remove\", (0, 0))");
+    let grip = stage.target("(\"grip\", (0, 0))");
+    let gap = |a: Rect, b: Rect| (b.left() - a.right()).abs();
+    assert!(gap(list, close) < 0.6 && gap(close, grip) < 0.6);
+}

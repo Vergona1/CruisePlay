@@ -101,6 +101,13 @@ impl Covers {
         }
     }
 
+    /// Some picture is still on its way.
+    #[cfg(test)]
+    pub(crate) fn busy(&self) -> bool {
+        let mut slots = self.entries.values().map(|entry| &entry.slot);
+        slots.any(|slot| matches!(slot, Slot::Wanted | Slot::Asked(_)))
+    }
+
     /// The picture at `url` was asked for and may still come.
     pub fn waiting(&self, url: &str) -> bool {
         let entry = self.entries.get(url);
