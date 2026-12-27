@@ -17,7 +17,7 @@ use crate::icons::{self, IconKind};
 use crate::keyboard::{Key, KeyOutcome, KeyRepeat, Keyboard};
 use crate::layout::Layout;
 use crate::motion::{Motion, STEP};
-use crate::screen::grid::{Pen, area, around};
+use crate::screen::grid::{Pen, TAB_GAP, area, around};
 use crate::sizes::{lists, press as pressing};
 use crate::theme::{self, ANSWER, Palette};
 
@@ -393,11 +393,10 @@ pub(crate) fn tabs(
         lists::TABS_HEIGHT / 2.0,
     );
     if let Some(chosen) = chosen {
-        let each = width / names.len().max(1) as f32;
-        let place = area(min.x, min.y, each, lists::TABS_HEIGHT);
-        let c = place.center() + vec2(each * chosen as f32, 0.0);
+        let place = pen.tab_place(names, chosen, width);
+        let c = place.center();
         let (off, share) = motion.tab(name, pen.g.at(c.x, c.y));
-        let pill = around(c.x, c.y, each - 12.0, lists::TAB.y);
+        let pill = around(c.x, c.y, place.width() - TAB_GAP, lists::TAB.y);
         let pill = pill.translate(off / pen.g.px(1.0));
         let fill = pen.p.surface_hi.gamma_multiply(share);
         pen.fill(pill, lists::TAB.y / 2.0, fill);

@@ -99,6 +99,12 @@ pub(crate) fn letters(l: &Layout) -> Layout {
     l
 }
 
+/// Free at both ends of the tabs, at both sides of a word in its pill, and between the
+/// pills of two of them.
+const TAB_ENDS: f32 = 10.0;
+const TAB_SIDE: f32 = 20.0;
+pub(crate) const TAB_GAP: f32 = 2.0;
+
 /// `x, y, width, height`.
 pub(crate) fn area(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w.max(0.0), h.max(0.0)))
@@ -343,21 +349,52 @@ impl<'a> Pen<'a> {
         self.bold(x, y, align, text, sizes::TITLE, self.p.text, right - x);
     }
 
+    /// The size of the words of the tabs: a step smaller where they would stand too close to
+    /// the ends of the pill.
+    fn tab_size(&self, names: &[&str], width: f32) -> f32 {
+        let words: f32 = names
+            .iter()
+            .map(|name| self.width_bold(name, sizes::CONTROL))
+            .sum();
+        let least = (TAB_SIDE * 2.0 + TAB_GAP) * names.len() as f32;
+        if words + least + TAB_ENDS * 2.0 <= width {
+            sizes::CONTROL
+        } else {
+            sizes::SMALL_TEXT
+        }
+    }
+
+    /// The place of a tab among all of them in `width`. A longer word has a wider one, so
+    /// that the pill leaves the same room at both sides of every word.
+    pub(crate) fn tab_place(&self, names: &[&str], tab: usize, width: f32) -> Rect {
+        let min = lists::TABS_MIN;
+        let size = self.tab_size(names, width);
+        let words: Vec<f32> = names
+            .iter()
+            .map(|name| self.width_bold(name, size))
+            .collect();
+        let inner = width - TAB_ENDS * 2.0;
+        let free = (inner - words.iter().sum::<f32>()) / names.len().max(1) as f32;
+        let before = words.iter().take(tab).sum::<f32>() + free * tab as f32;
+        let own = words.get(tab).copied().unwrap_or(0.0) + free;
+        area(min.x + TAB_ENDS + before, min.y, own, lists::TABS_HEIGHT)
+    }
+
     /// The words of the tabs at the top left in `width`, with the finger on them. Their
     /// ground and the pill are drawn before. Returns the one that was tapped.
     pub(crate) fn tab_words(&self, names: &[&str], width: f32) -> Option<usize> {
-        let min = lists::TABS_MIN;
         let mut tapped = None;
-        let each = width / names.len().max(1) as f32;
+        let size = self.tab_size(names, width);
         for (i, name) in names.iter().enumerate() {
-            let place = area(min.x + each * i as f32, min.y, each, lists::TABS_HEIGHT);
+            let place = self.tab_place(names, i, width);
             let response = self.hit(place, ("tab", *name));
             let c = place.center();
-            let pill = around(c.x, c.y, each - 12.0, lists::TAB.y);
+            let pill = around(c.x, c.y, place.width() - TAB_GAP, lists::TAB.y);
             let radius = lists::TAB.y / 2.0;
             self.press(pill, radius, &response);
             let (align, colour) = (Align2::CENTER_CENTER, self.p.text);
-            self.bold(c.x, c.y, align, name, sizes::CONTROL, colour, each - 16.0);
+            let room = place.width() - TAB_GAP - 4.0;
+            self.bold(c.x, c.y, align, name, size, colour, room);
             if response.clicked() {
                 tapped = Some(i);
             }

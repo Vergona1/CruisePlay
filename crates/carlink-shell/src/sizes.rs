@@ -485,7 +485,7 @@ pub const WIDE: Sizes = Sizes {
     tabs_width: 760.0,
     mini_width: 617.0,
     mini_next: true,
-    shelf_pitch: 218.0,
+    shelf_pitch: 252.0,
     song_columns: 2,
     tile_x: [frame::LEFT, 970.0],
     tile_width: 778.0,
@@ -567,6 +567,8 @@ mod tests {
             assert!(right + sizes.tile_width <= width - lists::ARROW_HIT);
             let mini = width - frame::RIGHT - sizes.mini_width;
             assert!(lists::TABS_MIN.x + sizes.tabs_width + 20.0 <= mini);
+            // The names below them have as much room as in the small picture.
+            assert!(sizes.shelf_pitch >= SMALL.shelf_pitch);
             // The last cover in sight is there in part, so that it says "go on".
             let edge = width - lists::ARROW_HIT - left;
             let last = edge % sizes.shelf_pitch;
