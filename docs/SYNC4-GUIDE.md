@@ -1032,10 +1032,16 @@ moves: commits [7a2779f](https://github.com/Vergona1/CruisePlay/commit/7a2779f) 
 |---|---|---|---|
 | Words missing in spoken answers | Answers arrive faster than they are spoken, and the full buffer dropped the oldest | Never drop speech; stop reading while the buffer is full. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
 | Short holes in music | Only 20 ms of cushion | 120 ms, filled again after a hole. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
+| The phone's music over Bluetooth is choppy now and then | Heard by the driver (SEEN). Packets come late, and PipeWire plays silence until they are there (read in its [source](https://gitlab.freedesktop.org/pipewire/pipewire/-/blob/1.4.2/spa/plugins/bluez5/media-source.c)). Why they are late is ASSUMED: Wi-Fi on the same antenna, or other Bluetooth work | A cushion of 200 ms that mends what comes late and grows after a hole; no paging of absent phones while music streams. Wi-Fi on 5 GHz | CODE |
 | Music stops for 5 s without a sound | A silent ringtone player took the main stream | Open the ringtone only for real sound. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | Fault SEEN, fix CODE |
 | No spoken turns while the radio plays | Waze plays into the music stream, which is closed then | Send sound after a silence as a prompt on stream 101. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | CODE |
 
 **Check.** `speech played ... received_ms played_ms dropped_ms`: the last number must be 0. `audio playout underruns=` appears only when something went wrong.
+For the phone: `the phone streams codec=...` names the codec, and `holes in the sound of the phone` appears in each minute with trouble. `mended` was not heard,
+`heard` was. No such line although it sounded choppy: the holes are not in the Bluetooth part.
+
+**Dull sound is another matter.** Without more, the phone streams with SBC and not with AAC, because PipeWire of Debian has no AAC (SEEN on the Pi).
+[How to add it, and why it is off](../deploy/README.md#aac-for-the-music-of-the-phone).
 
 #### P17. Calls vanish or jump to the car's own kit
 

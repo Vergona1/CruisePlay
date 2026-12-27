@@ -179,7 +179,10 @@ it steers Spotify on this device it names the same song and may stream silence. 
 Spotify and YouTube. An app that starts here takes over at once: the phone is muted, and paused
 (AVRCP) only if it still sounds after 2 s, because a pause could stop the song it steers. While the
 phone is the player, now playing and the play and skip keys are those of the phone. The assistant
-pauses it; for a call it pauses itself.
+pauses it; for a call it pauses itself. Its music goes through a cushion of 200 ms (`phone.music_buffer_ms`,
+[how it works](../crates/carlink-media/README.md#the-cushion-for-the-music-of-the-phone)), because packets
+come late when the antenna is busy. Pause, a call, the assistant and an app that takes over drop what
+waits there. Only this path is delayed. In a minute with holes the log has `holes in the sound of the phone`.
 
 ### 3.4 Voice button to assistant
 
@@ -1109,6 +1112,7 @@ impl AudioGraph {
 }
 #[async_trait] impl LocalAudio for AudioGraph { /* capture, playback, find_nodes, find_nodes_by_property */ }
 
+pub mod cushion;        // Cushion: holds the music of the phone back and mends its holes (pure)
 pub struct Resampler;   // new(from: AudioFormat, to: AudioFormat); process(&PcmChunk) -> PcmChunk
 pub mod convert;        // xrgb_to_i420, channel up/down-mix (pure, unit tested)
 pub mod capture;        // trait FrameSource; wlr-screencopy, ext-image-copy-capture, TestPattern
@@ -1708,7 +1712,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 | `[apps.starlink]` | apps, daemon | `account_url`, `profile_dir`, `dish_addr = "192.168.100.1:9200"`, `page_scale_pct`, `dark`, `close_after_min = 10` |
 | `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules; `.control`: operating the apps by voice (`enabled`), corrected Waze labels (`waze_labels`), `diagnostic` |
 | `[http]` | apps | interface / bind address, port 8787, hostname, pairing code TTL and lockout, token store, rate limits, body limits |
-| `[phone]` | phone | backend (`auto`, `pipewire_telephony`, `ofono`), adapter, `alias = "CruisePlay"`, pairing timeout, `bluetooth`, `auto_connect`, `play_audio` and `to_spotify` (switches in Settings), PBAP and its refresh, ringtone, `bridge_audio`, `hfp_input_node_pattern` / `hfp_output_node_pattern` |
+| `[phone]` | phone | backend (`auto`, `pipewire_telephony`, `ofono`), adapter, `alias = "CruisePlay"`, pairing timeout, `bluetooth`, `auto_connect`, `play_audio` and `to_spotify` (switches in Settings), `music_buffer_ms`, PBAP and its refresh, ringtone, `bridge_audio`, `hfp_input_node_pattern` / `hfp_output_node_pattern` |
 | `[vehicle]`, `.obd`, `.gpsd` | vehicle | staleness, tank size, default consumption, range estimate, low-range threshold, iAP2 unit knobs (`iap2_range_unit`, `iap2_temperature_divisor`, `iap2_temperature_unit`), NMEA FIFO, ELM327 device / baud / protocol / intervals (`engine_off_interval_ms`) / extra PIDs, gpsd address |
 | `[assistant]`, `.pricing`, `.transcription`, `.vad`, `.responses`, `.tts`, `.live`, `.realtime`, `.tools` | assistant | `backend = "live"` (or `pipeline`), `daily_budget_usd`, `usage_path` and the prices behind the estimate, `.live`: URL, model, voice, `speech_eagerness`, `start_timeout_ms`, `fallback_to_pipeline`, `hold_reply_until_quiet`; `api_key_file`, `allowed_hosts`, sample rate, half duplex, timers; transcription model `gpt-live-transcribe` and its WebSocket URL, delay, languages, keywords; local VAD (`end_silence_ms = 2000`); Responses model `gpt-6-luna`, URL, reasoning effort, web search, tool rounds, instructions; TTS mode, voice, models and URLs; Realtime back end (not implemented); tool timeouts, call confirmation, disabled tools |
 | `[mcp]` | assistant | optional loopback HTTP transport for the tool server |

@@ -30,7 +30,7 @@ It also has a light look, and fits both sizes of the SYNC 4 picture:
 
 ```mermaid
 flowchart LR
-    phone["iPhone"] -- "Bluetooth: calls, contacts" --> pi
+    phone["iPhone"] -- "Bluetooth: calls, contacts, music" --> pi
     net["Wi-Fi in the car"] -- "internet" --> pi
     pi["Raspberry Pi 5<br/>apps, music, assistant"] -- "USB: picture and sound" --> car["Ford SYNC 4<br/>screen and speakers"]
     car -- "USB: power, touch, voice button,<br/>microphone, speed, position" --> pi

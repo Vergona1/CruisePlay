@@ -104,6 +104,10 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
   the link down, disconnect it from the truck's own Bluetooth.
 * **Phone audio:** what the iPhone plays comes out of the car, and it connects by itself when the car
   starts. Settings, Bluetooth has a switch for each, and one for Bluetooth itself.
+* **Music of the phone:** it is held back by 0.2 s so that short trouble on the radio is not heard. Set
+  `music_buffer_ms` under `[phone]` to change that (`0` switches it off). `journalctl -u carlinkd | grep
+  'the phone streams'` names the codec, and `grep 'holes in the sound'` each minute with trouble. For
+  better quality see [AAC](#aac-for-the-music-of-the-phone).
 * **Wi-Fi:** Settings, Wi-Fi on the car screen, or `sudo nmcli device wifi connect "NAME" --ask`.
   NetworkManager alone keeps the password. A network that cannot be joined is not kept, and the car
   goes back to the one before. When the router goes away and comes back, the car joins it again, for
@@ -114,7 +118,7 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
   the settings is on again after the next start, because the Wi-Fi is the way into the Pi
   (`carlink-wifi-on.service`, which does not need `carlinkd`). Networks that
   ask for a user name, or show a page to sign in, do not work.
-  Use a 5 GHz network: 2.4 GHz disturbs Bluetooth calls. To keep a network on 5 GHz:
+  Use a 5 GHz network: 2.4 GHz disturbs Bluetooth, calls and music. To keep a network on 5 GHz:
   `sudo nmcli connection modify "NAME" wifi.band a`.
 * **Send to car:** the address is `http://<name of the Pi>.local:8787`, normally
   `http://cruiseplay.local:8787`. It is answered on Wi-Fi and, when the Pi is in your
@@ -231,6 +235,7 @@ After the change to the 4 KiB kernel, repeat the USB role check of `cruiseplay s
 | `--with eeprom` | Bootloader: no wait for a USB-PD supply at start, SD card only. Saves some seconds per start. Do the next boot on a good supply |
 | `--arm-freq 1500` | Less power, slower. `off` undoes it |
 | `--hdmi off` | Switches off HDMI. You then have SSH only |
+| `--aac on` | AAC for the [music of the phone](#aac-for-the-music-of-the-phone). `off` removes it |
 | `--dock-width PX` | Space for the dock beside Waze and YouTube. 148 fits a screen 882 px high; use about 72 for 800x480. Set `dock_px` under `[apps.waydroid]` to the same number |
 
 **OBD-II adapter:** an ELM327 on a common USB chip appears as `/dev/carlink-obd`. Set
@@ -240,6 +245,28 @@ u-blox receivers with their own USB port are fine.
 
 **Kernel network mode:** after setting `ncm = "kernel"` under `[usb]`, run
 `install.sh --steps modules` and reboot. The step removes the block on `cdc_ncm`.
+
+### AAC for the music of the phone
+
+An iPhone streams with AAC when the other side has it, and with SBC when not. PipeWire of Debian comes without AAC, so
+it is SBC: at most 328 kbit/s here, which is decent, but AAC keeps more of the music at 265 kbit/s. AAC does **not**
+cure holes by itself, although its packets take a little less time on the radio.
+
+`sudo bash deploy/install.sh --steps audio --aac on` (at home, with internet, then a restart) installs the library and a
+compiler, fetches the source of PipeWire from Debian, checks its SHA-256, builds the one missing plugin, loads it once as
+a test, and only then puts it into `/usr/local/lib/carlink/spa-0.2`. No file of a package is changed. Whatever goes wrong, the
+phone keeps SBC and the installer says so. It is **off by default**, for two reasons:
+
+* **Licence.** The library (`libfdk-aac2t64`, from Debian's `non-free`) is the FDK AAC codec of Fraunhofer. Its licence
+  grants no patent rights, and Debian leaves the codec out of PipeWire for that. Whether you may use it where you live is
+  for you to find out. This repository has no part of it, neither source nor binary. Do not pass a built plugin on.
+* **Not tried yet.** The plugin compiles for the Pi; it has never run there. See experiment E23 in
+  [the research file](../docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments).
+
+It fits only the versions of PipeWire that `install.sh` lists (now 1.4.2). After an update to another one the next run of the
+installer takes it away. Until then PipeWire refuses a plugin with another interface by itself. If the phone still uses
+SBC afterwards, remove the pairing on both sides and pair again. With `--prebuilt DIR` a finished plugin is taken from
+`DIR/aac` when its `pipewire-version` is the installed one.
 
 ## What the installer changes
 
@@ -255,6 +282,7 @@ u-blox receivers with their own USB port are fine.
 | Network | NetworkManager keeps off the car link; `carlink-wifi-on.service` turns the Wi-Fi on at every start; Wi-Fi power saving off; once a minute it asks `network-test.debian.org` whether the internet is there; mDNS on `wlan0` and `eth0` only |
 | polkit | One rule: `carlink` may look for Wi-Fi networks, start and stop known connections of any kind, and use the Wi-Fi switch (`/etc/polkit-1/rules.d/50-carlink-wifi.rules`). It may not change or read connections: `carlink-intent` saves a Wi-Fi network, removes one, and never gives out a password. `carlinkd` itself holds file rights near those of root (see `setcap` in `install.sh`), so this protects the passwords from the other programs of `carlink`, not from a broken `carlinkd` |
 | Bluetooth, sound | Hands-free unit and loudspeaker for the phone; `carlinkd` passes both on to the car. The sound server of every other user (`/etc/wireplumber`) keeps off Bluetooth |
+| Only with `--aac on` | The AAC plugin in `/usr/local/lib/carlink`, and a drop-in for WirePlumber that names this folder (`60-carlink-aac.conf`) |
 | Power cuts | Changed data is written to the card after 10 s instead of 30 s, and less of it waits in memory (`/etc/sysctl.d/90-carlink.conf`). `/var/lib/carlink-keep` (only root) holds good copies of the small files with sign-ins, keys and settings: Waze, every app that you install in Android, Android's accounts, the browser profiles, Bluetooth, Wi-Fi networks and CruisePlay's own. They are made in gear P and now and then on the road, never leave the Pi, and a file that a power cut has ruined comes back at the next start (`carlink-mend`, `carlink-mend-later`). See section 3.10 of `docs/ARCHITECTURE.md`, also for what this cannot do |
 | Logs | Kept on the SD card (200 MB at most), so a drive that ends in a power cut can be read later |
 
@@ -309,6 +337,8 @@ sudo cruiseplay logs        # live log
   testing.
 * **No music from the phone:** after an update of these files reboot once, so that every sound server
   reads them. On the iPhone, choose CruisePlay in the list of loudspeakers.
+* **Choppy music from the phone:** put the Wi-Fi on 5 GHz, and see
+  [P16](../docs/SYNC4-GUIDE.md#p16-sound-with-holes-or-missing-words).
 * **No picture from the screen session:** `journalctl -u carlink-compositor`.
 
 ## What happens when something fails
