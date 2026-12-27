@@ -56,7 +56,14 @@ pub(super) enum Missing {
     SentNone,
     /// The phone did not answer.
     NoAnswer,
+    /// The phone turns the link down, also while it is unlocked. Another car kit, like
+    /// the Bluetooth of the truck itself, may have its lists.
+    Taken,
 }
+
+/// What helps when the phone turns the link down.
+pub(super) const TAKEN: &str =
+    "The truck's own Bluetooth may be using it. Disconnect that on your iPhone.";
 
 /// What a list without entries means.
 pub(super) fn missing(read: ContactsRead) -> Option<Missing> {
@@ -68,9 +75,8 @@ pub(super) fn missing(read: ContactsRead) -> Option<Missing> {
             Missing::NotShared
         }
         ContactsRead::Empty => Missing::SentNone,
-        ContactsRead::NotReady | ContactsRead::LinkTaken | ContactsRead::Timeout => {
-            Missing::NoAnswer
-        }
+        ContactsRead::NotReady | ContactsRead::Timeout => Missing::NoAnswer,
+        ContactsRead::LinkTaken => Missing::Taken,
     })
 }
 
@@ -192,6 +198,7 @@ impl Empty {
                 },
                 ask,
             ),
+            Some(Missing::Taken) => blank("Your iPhone turned this down", TAKEN, None),
             // It is asked every few seconds: nobody has to press a button.
             Some(Missing::NoAnswer | Missing::Waiting) => blank(
                 "Waiting for your iPhone",
@@ -606,6 +613,9 @@ mod tests {
             page.app.state.phone_lists.calls_read = ContactsRead::Timeout;
             assert!(page.says("Waiting for your iPhone") && page.says("Unlock it"));
             assert!(page.target("Ask again").is_none(), "it is asked by itself");
+            page.app.state.phone_lists.calls_read = ContactsRead::LinkTaken;
+            assert!(page.says("turned this down") && page.says("own Bluetooth"));
+            assert!(!page.says("Unlock it"), "it also happens unlocked");
             page.app.state.phone_lists.calls_read = ContactsRead::Read;
             assert!(page.says("No recent calls") && page.target("Ask again").is_none());
             page.app.state.call.phone_connected = false;

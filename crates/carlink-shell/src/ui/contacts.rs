@@ -65,9 +65,8 @@ fn contacts_trouble(read: ContactsRead) -> Option<&'static str> {
         ContactsRead::Refused | ContactsRead::SwitchOff => {
             "Your iPhone does not share its contacts with the car."
         }
-        ContactsRead::LinkTaken | ContactsRead::Timeout => {
-            "Unlock your iPhone and your contacts will appear."
-        }
+        ContactsRead::LinkTaken => super::calls::TAKEN,
+        ContactsRead::Timeout => "Unlock your iPhone and your contacts will appear.",
         ContactsRead::NotReady | ContactsRead::Failed => "Your contacts could not be read.",
     })
 }

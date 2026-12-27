@@ -1080,8 +1080,8 @@ AAC should keep more of the music, but it does not cure holes (ASSUMED). [How to
 #### P22. The iPhone does not give its contacts and calls
 
 - **Symptom.** Calls work, but the phone book, the favourites or the recent calls stay empty. The iPhone refuses the lists (SEEN).
-- **Cause.** ASSUMED, one of two: the iPhone is still locked, or another car kit, such as the truck's own Bluetooth, uses the lists. Which one is not proven ([E26](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments)). "Sync Contacts" may also be off for the Pi.
-- **Fix.** Unlock the iPhone once. Nobody has to press a button in the car: the Pi asks again every few seconds, later every minute, as long as the phone is connected. Before, it gave up after three more tries.
+- **Cause.** Not the lock alone: one iPhone, reported as unlocked, turned the link down (errno 111, `LinkTaken`) at every try for 18 minutes (SEEN). In four of five starts with a picture it did so, in one it sent all three lists at once (SEEN). ASSUMED: another car kit, such as the truck's own Bluetooth, has the lists ([E26](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments)). For the other reasons in the log "Sync Contacts" may be off for the Pi.
+- **Fix.** With `LinkTaken`: disconnect the iPhone from the truck's own Bluetooth, or remove that pairing (ASSUMED, not tried yet). Nobody has to press a button in the car: the Pi asks again every few seconds, later every minute, as long as the phone is connected. Before, it gave up after three more tries.
 - **Check.** The `reason` in the log. What each one means, and all pauses: [README of carlink-phone](../crates/carlink-phone/README.md).
 - **Where.** [pbap.rs](../crates/carlink-phone/src/pbap.rs), commit [3dfac93](https://github.com/Vergona1/CruisePlay/commit/3dfac93). CODE.
 
