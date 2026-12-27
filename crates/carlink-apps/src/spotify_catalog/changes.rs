@@ -206,16 +206,31 @@ fn removal(found: &SelectedListContent, uri: &str, uid: Option<&str>) -> Option<
     Some(remove(rem))
 }
 
+/// What to send for a change; `None` when it is so already.
+fn op_for(
+    found: &SelectedListContent,
+    whole: bool,
+    change: &ListChange,
+) -> Result<Option<Op>, Error> {
+    match change {
+        ListChange::Add(uris) => {
+            let lines = uris.iter().map(|uri| added(uri)).collect();
+            Ok(Some(add(lines, true)))
+        }
+        ListChange::Remove { uri, uid } => match removal(found, uri, uid.as_deref()) {
+            // It may stand in the part that did not come.
+            None if !whole => Err(Error::unavailable("only a part of the playlist came")),
+            // Somebody else took it out already.
+            op => Ok(op),
+        },
+    }
+}
+
 /// Changes a playlist of the owner.
 pub(super) async fn change(session: &Session, uri: &str, change: &ListChange) -> Result<(), Error> {
-    let (found, _) = read(session, uri).await?;
-    let op = match change {
-        ListChange::Add(uris) => add(uris.iter().map(|uri| added(uri)).collect(), true),
-        // Somebody else took it out already.
-        ListChange::Remove { uri, uid } => match removal(&found, uri, uid.as_deref()) {
-            Some(op) => op,
-            None => return Ok(()),
-        },
+    let (found, whole) = read(session, uri).await?;
+    let Some(op) = op_for(&found, whole, change)? else {
+        return Ok(());
     };
     let revision = found.revision().to_vec();
     let revision = Some(revision).filter(|revision| !revision.is_empty());
@@ -288,6 +303,19 @@ mod tests {
         let op = removal(&found, "spotify:track:b", None).unwrap();
         assert_eq!((op.rem.from_index(), op.rem.length()), (1, 1));
         assert!(removal(&found, "spotify:track:a", Some("09")).is_none());
+    }
+
+    #[test]
+    fn a_line_that_did_not_come_is_not_taken_for_gone() {
+        let mut found = SelectedListContent::new();
+        found.contents.mut_or_insert_default().items = vec![line("spotify:track:a", &[1])];
+        let remove = |uid: &str| ListChange::Remove {
+            uri: "spotify:track:b".into(),
+            uid: Some(uid.into()),
+        };
+        assert!(op_for(&found, true, &remove("02")).unwrap().is_none());
+        assert!(op_for(&found, false, &remove("02")).is_err());
+        assert!(op_for(&found, false, &remove("01")).unwrap().is_some());
     }
 
     #[test]
