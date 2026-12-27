@@ -10,7 +10,11 @@ publish.workspace = true
 [features]
 default = []
 # OpenH264 encoder (C++ source build). Needs a C++ toolchain: built on the Pi only.
-openh264 = ["dep:openh264"]
+openh264 = ["dep:openh264", "openh264?/source"]
+# The same encoder, but loaded at run time from the library that Cisco provides. For
+# programs that are passed on: `deploy/install.sh` fetches the library from Cisco.
+# With "?": without it cargo would turn on the feature `openh264` above as well.
+openh264-library = ["dep:openh264", "openh264?/libloading"]
 
 [dependencies]
 carlink-core.workspace = true
@@ -29,6 +33,7 @@ wayland-protocols = { workspace = true, features = ["client", "staging"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros", "time", "test-util"] }
 
 [lints]

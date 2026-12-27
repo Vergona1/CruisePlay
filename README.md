@@ -54,6 +54,8 @@ cargo run -p carlink-shell -- --demo
 - a USB-C data cable to the CarPlay port of the car
 - a Ford with SYNC 4, and some patience
 
+**Install:** [the installer](deploy/README.md#1-install) builds the programs on the Pi and makes all settings, also for the start. Finished programs that install with one command are prepared, but not released yet.
+
 Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). It says what you should see at each step, and what to check if you do not.
 
 ## Does it work?

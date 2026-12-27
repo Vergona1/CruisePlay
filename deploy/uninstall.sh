@@ -93,9 +93,9 @@ run udevadm control --reload
 run systemctl reload NetworkManager || true
 run systemctl restart avahi-daemon bluetooth systemd-journald || true
 run loginctl disable-linger "$CARLINK_USER" || true
-if [ -f "$STATE/original/eeprom.conf" ]; then
-    warn "bootloader settings were not changed back; the old ones are in $STATE/original/eeprom.conf"
-fi
+# Out of the folder that goes in a moment.
+eeprom=/var/lib/cruiseplay-bootloader-before.conf
+if [ -f "$STATE/original/eeprom.conf" ]; then run cp "$STATE/original/eeprom.conf" "$eeprom"; else eeprom=""; fi
 
 if [ "$PURGE" = 1 ]; then
     step "settings, keys and data"
@@ -111,5 +111,8 @@ else
     fi
     say "kept: /etc/carlink (settings and keys), /var/lib/carlink and the carlink user"
     say "kept: /var/lib/carlink-keep (copies of small files with sign-ins, keys, pairings and Wi-Fi networks)"
+fi
+if [ -n "$eeprom" ]; then
+    warn "the bootloader settings were not changed back. On a good power supply: sudo rpi-eeprom-config --apply $eeprom"
 fi
 say "Done. Reboot to finish: sudo reboot"

@@ -1,5 +1,7 @@
-//! OpenH264 back end. Compiled only with `--features openh264`, which builds Cisco's
-//! C++ source and therefore needs a C++ toolchain (built on the Pi, not on Windows).
+//! OpenH264 back end. Compiled with `--features openh264`, which builds Cisco's
+//! C++ source and therefore needs a C++ toolchain (built on the Pi, not on Windows), or with
+//! `--features openh264-library`, which loads Cisco's own library at run time. The second is
+//! for programs that are passed on. With both, the source wins.
 //!
 //! Constrained Baseline, one thread and therefore one slice per picture (OpenH264 chooses its
 //! slicing); IDR frames are requested with `force_intra_frame`, and a periodic IDR comes
@@ -48,8 +50,39 @@ fn build(s: &EncoderSettings) -> Result<Encoder, MediaError> {
     start(config(s))
 }
 
+/// Where `deploy/install.sh` puts the library of Cisco.
+#[cfg(not(feature = "openh264"))]
+const LIBRARY: &str = "/usr/local/lib/carlink/libopenh264.so";
+
+#[cfg(feature = "openh264")]
+fn api() -> Result<OpenH264API, MediaError> {
+    Ok(OpenH264API::from_source())
+}
+
+/// Loads the library only when its SHA-256 is one that Cisco published.
+#[cfg(not(feature = "openh264"))]
+fn api() -> Result<OpenH264API, MediaError> {
+    // Tests on a PC: a library of Cisco for that PC.
+    let path = if cfg!(test) {
+        std::env::var_os("CARLINK_TEST_OPENH264")
+    } else {
+        None
+    };
+    load(&path.unwrap_or_else(|| LIBRARY.into()))
+}
+
+#[cfg(not(feature = "openh264"))]
+fn load(path: &std::ffi::OsStr) -> Result<OpenH264API, MediaError> {
+    OpenH264API::from_blob_path(path).map_err(|e| {
+        MediaError::NoEncoder(format!(
+            "the OpenH264 library of Cisco at {} cannot be used: {e}",
+            path.display()
+        ))
+    })
+}
+
 fn start(config: EncoderConfig) -> Result<Encoder, MediaError> {
-    Encoder::with_api_config(OpenH264API::from_source(), config)
+    Encoder::with_api_config(api()?, config)
         .map_err(|e| MediaError::NoEncoder(format!("OpenH264 start failed: {e:?}")))
 }
 
@@ -270,6 +303,22 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "openh264"))]
+    #[test]
+    fn a_library_that_is_missing_or_not_of_cisco_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("libopenh264.so");
+        assert!(matches!(
+            load(path.as_os_str()),
+            Err(MediaError::NoEncoder(_))
+        ));
+        std::fs::write(&path, b"something else").unwrap();
+        assert!(matches!(
+            load(path.as_os_str()),
+            Err(MediaError::NoEncoder(_))
+        ));
+    }
+
     /// A made-up map: roads, blocks and small text, seen from a slowly turning car, with a
     /// still side bar. Every `scene` but the first shows
     /// another part in reversed brightness.
@@ -321,7 +370,7 @@ mod tests {
     #[test]
     #[ignore = "bench, run in release mode"]
     fn encoder_tools_bench() {
-        use openh264::decoder::Decoder;
+        use openh264::decoder::{Decoder, DecoderConfig};
         use openh264::formats::YUVSource;
 
         const FRAMES: usize = 90;
@@ -364,7 +413,8 @@ mod tests {
             for round in 0..5 {
                 for (at, (name, change)) in variants.iter().enumerate() {
                     let mut encoder = start(change(config(&settings))).unwrap();
-                    let mut decoder = Decoder::new().unwrap();
+                    let mut decoder =
+                        Decoder::with_api_config(api().unwrap(), DecoderConfig::new()).unwrap();
                     let (mut spent, mut bytes, mut squares, mut idrs) =
                         (std::time::Duration::ZERO, 0, 0f64, 0);
                     for picture in &pictures {

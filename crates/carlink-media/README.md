@@ -42,8 +42,8 @@ let audio = carlink_media::AudioGraph::start(cfg.clone(), shutdown.listener()).a
 let pcm = audio.capture("carlink_media", AudioFormat::MEDIA).await?; // or playback(...)
 ```
 
-Encoder choice (`media.encoder`): `auto` (OpenH264 if compiled in, else ffmpeg), `openh264`
-(feature only, else `NoEncoder`), `external` (ffmpeg child, `media.ffmpeg_path`).
+Encoder choice (`media.encoder`): `auto` (OpenH264 if it is compiled in, or if the library of Cisco can be loaded
+with the feature `openh264-library`; else ffmpeg), `openh264` (the same with one of the two features, else `NoEncoder`), `external` (ffmpeg child, `media.ffmpeg_path`).
 
 ## Configuration used (`[media]` and `[carplay.video]`)
 
@@ -139,7 +139,8 @@ Encoder choice (`media.encoder`): `auto` (OpenH264 if compiled in, else ffmpeg),
 
 ## Tests
 
-`cargo test -p carlink-media` runs 127 tests, 2 ignored; with `--features openh264` 130. The
+`cargo test -p carlink-media` runs its tests without an encoder; `--features openh264` adds those of OpenH264, and so does
+`--features openh264-library` with a library of Cisco for this PC in `CARLINK_TEST_OPENH264`. The
 ignored ones are run with `cargo test --release -p carlink-media -- --ignored --nocapture`:
 `convert_timing_1920x720` (a timing probe) and
 `real_ffmpeg_makes_single_slice_pictures_and_quick_idrs`, which drives the real ffmpeg on `PATH`

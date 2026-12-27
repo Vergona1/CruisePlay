@@ -16,7 +16,7 @@ use crate::avc;
 use crate::error::MediaError;
 
 pub mod external;
-#[cfg(feature = "openh264")]
+#[cfg(any(feature = "openh264", feature = "openh264-library"))]
 pub mod openh264_backend;
 
 /// An H.264 encoder: I420 pictures in, Annex-B access units out.
@@ -149,10 +149,19 @@ pub fn make_encoder(
     validate_settings(&settings)?;
     match cfg.media.encoder {
         EncoderBackend::External => external_encoder(&settings, &cfg.media),
-        EncoderBackend::Openh264 => openh264_encoder(&settings),
-        EncoderBackend::Auto => {
-            if cfg!(feature = "openh264") {
+        EncoderBackend::Openh264 | EncoderBackend::Auto => {
+            if cfg!(feature = "openh264")
+                || (cfg.media.encoder == EncoderBackend::Openh264
+                    && !cfg!(feature = "openh264-library"))
+            {
                 openh264_encoder(&settings)
+            } else if cfg!(feature = "openh264-library") {
+                // The library comes from the internet, so it can be missing. A picture that
+                // costs more is better than none.
+                openh264_encoder(&settings).or_else(|e| {
+                    tracing::warn!("{e}; ffmpeg makes the picture instead, which costs more");
+                    external_encoder(&settings, &cfg.media)
+                })
             } else {
                 external_encoder(&settings, &cfg.media)
             }
@@ -182,12 +191,12 @@ fn external_encoder(
     external::FfmpegEncoder::start(*settings, media).map(|e| Box::new(e) as Box<dyn H264Encoder>)
 }
 
-#[cfg(feature = "openh264")]
+#[cfg(any(feature = "openh264", feature = "openh264-library"))]
 fn openh264_encoder(settings: &EncoderSettings) -> Result<Box<dyn H264Encoder>, MediaError> {
     openh264_backend::OpenH264Encoder::new(*settings).map(|e| Box::new(e) as Box<dyn H264Encoder>)
 }
 
-#[cfg(not(feature = "openh264"))]
+#[cfg(not(any(feature = "openh264", feature = "openh264-library")))]
 fn openh264_encoder(_settings: &EncoderSettings) -> Result<Box<dyn H264Encoder>, MediaError> {
     Err(MediaError::NoEncoder(
         "this build has no OpenH264 support; rebuild with --features openh264 or use media.encoder = \"external\""

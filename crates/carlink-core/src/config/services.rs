@@ -122,9 +122,9 @@ pub enum CaptureBackend {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EncoderBackend {
-    /// The best one compiled in.
+    /// OpenH264 when it is compiled in or can be loaded, else `External`.
     Auto,
-    /// OpenH264 (cargo feature `openh264`).
+    /// OpenH264 (cargo feature `openh264` or `openh264-library` of `carlink-media`).
     Openh264,
     /// An external encoder process fed over pipes (`encoder_command`-style
     /// fallbacks are owned by `carlink-media`).

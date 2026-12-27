@@ -47,5 +47,10 @@ zbus = { workspace = true, features = ["proxy"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
+# With its tests: `cargo test` only builds examples otherwise.
+[[example]]
+name = "licenses"
+test = true
+
 [lints]
 workspace = true

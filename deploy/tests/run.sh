@@ -19,7 +19,7 @@ check_ok() { local n=$1; shift; if "$@"; then echo "ok    $n"; else echo "FAIL  
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-for f in install.sh uninstall.sh waydroid-setup.sh lib/*.sh bin/* tests/run.sh wifi/firstrun.sh; do
+for f in install.sh uninstall.sh waydroid-setup.sh lib/*.sh bin/* tests/run.sh release/*.sh wifi/firstrun.sh; do
     check_ok "bash -n $f" bash -n "$f"
 done
 for f in $(git ls-files -co --exclude-standard . 2>/dev/null | grep -vE '\.ps1$|^carlink.example.toml$'); do
@@ -304,11 +304,56 @@ done
     pretend() { false; }
     put_ready() { echo "${4##*/}${5:+ $5}"; }
     setcap() { echo "setcap: too late"; }
-    eval "$(sed -n '/^step_build() {/,/^}/p' install.sh)"
+    eval "$(sed -n -e '/^OPENH264=/p' -e '/^step_build() {/,/^}/p' install.sh)"
     step_build
 ) >"$work/build" 2>&1 || true
 check "it is the last of the programs and comes with its rights" \
     "carlink-shell carlink-probe carlink-intent carlinkd cap_sys_admin,cap_dac_override,cap_net_admin,cap_net_raw,cap_sys_time,cap_sys_rawio=ep " "$(tr '\n' ' ' <"$work/build")"
+
+# --- programs that are passed on have no encoder inside: it comes from Cisco ---
+cisco() { # <sha256sum of the installed file: 0 or 1> <curl: 0 or 1> <of the fetched file: 0 or 1>
+    (
+        . lib/common.sh
+        # shellcheck disable=SC2034 # read by the functions below
+        PREBUILT=$work/ready REPO=$work old=$1 net=$2 new=$3
+        pretend() { false; }
+        put_ready() { echo "put ${4##*/}"; }
+        curl() { return "$net"; }
+        bunzip2() { :; }
+        sha256sum() { case $(cat) in *" /usr/"*) return "$old" ;; *) return "$new" ;; esac; }
+        eval "$(sed -n -e '/^OPENH264=/p' -e '/^cisco_openh264() {/,/^}/p' -e '/^step_build() {/,/^}/p' install.sh)"
+        step_build
+    ) 2>&1 | grep -cE '^put (libopenh264.so|carlinkd)$|^warning' || true
+}
+: >"$work/ready/needs-openh264"
+check "the encoder of Cisco comes with the programs" 2 "$(cisco 1 0 0)"
+check "it is not fetched again" 1 "$(cisco 0 1 1)"
+check "without internet the programs come, with a warning" 2 "$(cisco 1 1 1)"
+check "a changed library is not installed" 2 "$(cisco 1 0 1)"
+
+# --- a release: packed, checked and unpacked ---
+rel=$work/rel
+mkdir -p "$rel/repo/deploy/release" "$rel/repo/crates/carlinkd" "$rel/repo/android/location-helper" "$rel/bins"
+cp release/*.sh release/*.txt "$rel/repo/deploy/release/"
+cp install.sh "$rel/repo/deploy/"
+echo licence | tee "$rel/repo/LICENSE.md" "$rel/repo/android/location-helper/README.md" "$rel/repo/crates/carlinkd/Cargo.toml" >"$rel/others.txt"
+(cd "$rel/repo" && git init -q . && git -c core.autocrlf=false add . 2>/dev/null &&
+    git -c user.name=t -c user.email=t@example.invalid commit -qm t)
+for b in carlinkd carlink-shell carlink-probe carlink-intent; do echo program >"$rel/bins/$b"; done
+pack() { bash "$rel/repo/deploy/release/pack.sh" "$1" "$rel/bins" "$rel/others.txt" "$rel/out" 2>&1; }
+check "a version has the usual form" "error: the version must look like v0.1.0" "$(pack 0.1)"
+check_ok "a release is packed" eval 'pack v0.1.0 >/dev/null'
+(cd "$rel/out" && tar -xzf cruiseplay-pi5.tar.gz)
+check_ok "with its licences, its installer and the mark for the encoder" eval \
+    '(cd "$rel/out/cruiseplay-v0.1.0" && test -s THIRD-PARTY-LICENSES.txt -a -s LICENSE.md -a -s deploy/install.sh -a -f bin/needs-openh264 -a -f android/location-helper/README.md)'
+check_ok "its checksum fits" eval '(cd "$rel/out" && sha256sum -c --quiet cruiseplay-pi5.tar.gz.sha256)'
+echo damaged >>"$rel/out/cruiseplay-v0.1.0/bin/carlinkd"
+check "a damaged copy is not installed" "error: this copy is damaged. Copy or download it again" \
+    "$(bash "$rel/out/cruiseplay-v0.1.0/setup.sh" 2>&1 | tail -1)"
+echo 'C:\Users\somebody\.cargo' >>"$rel/bins/carlinkd"
+check "a path of somebody's PC is refused" "error: carlinkd holds a path of the PC that built it. Build it with --remap-path-prefix" "$(pack v0.1.0)"
+echo '[OpenH264]' >"$rel/bins/carlinkd"
+check "an encoder inside is refused" "error: carlinkd has the OpenH264 encoder inside" "$(pack v0.1.0)"
 
 # --- services that need no restart ---
 restarts() { # <step> <active or not>: the services that it restarts
@@ -356,7 +401,7 @@ aac() { # <version of PipeWire> <sha256sum: 0 or 1> <plugin loads: 0 or 1> <on|o
         sha256sum() { return "$sum"; }
         tar() { :; }
         gcc() { while [ "$1" != -o ]; do shift; done; echo plugin >"$2"; }
-        eval "$(sed -n -e '/^AAC_[A-Z]*=/p' -e '/^pipewire_sha() {/,/^}/p' -e '/^aac_packages() {/,/^}/p' -e '/^aac_build() {/,/^}/p' -e '/^aac_codec() {/,/^}/p' install.sh)"
+        eval "$(sed -n -e '/^A[AP][CT]_[A-Z]*=/p' -e '/^pipewire_sha() {/,/^}/p' -e '/^aac_packages() {/,/^}/p' -e '/^aac_build() {/,/^}/p' -e '/^aac_codec() {/,/^}/p' install.sh)"
         aac_loads() { [ -f "$1" ] && return "$loads"; }
         aac_codec
     ) 3>&1 >/dev/null 2>&1

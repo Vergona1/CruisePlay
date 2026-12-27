@@ -1,0 +1,101 @@
+# Builds the programs for the Pi and puts them, with the installer, into a DRAFT release
+# that only the owner sees. The owner looks at it and publishes it by hand.
+#   Actions > Release > Run workflow, with a version such as v0.1.0
+# Without "draft" it only builds and tests, and keeps nothing.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, for example v0.1.0
+        required: true
+      draft:
+        description: Put the file into a draft release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  pi5:
+    runs-on: ubuntu-24.04-arm
+    # The same Debian as Raspberry Pi OS trixie, so the programs fit its libraries.
+    container: debian:trixie
+    timeout-minutes: 120
+    permissions:
+      contents: write # the draft; only the last step gets the token
+    env:
+      FEATURES: carlink-media/openh264-library,carlink-apps/librespot,carlinkd/tls-native
+      DEBIAN_FRONTEND: noninteractive
+      VERSION: ${{ inputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git curl bzip2 gh rustup \
+            build-essential pkg-config cmake clang libcap2-bin ffmpeg sudo procps
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$PWD"
+          cargo build --release --locked --features "$FEATURES" \
+            -p carlinkd -p carlink-shell -p carlink-usb -p carlink-apps -p carlink-media
+
+      - name: Licences
+        run: |
+          cargo metadata --format-version 1 --locked --features "$FEATURES" \
+            --filter-platform aarch64-unknown-linux-gnu >/tmp/meta.json
+          cargo run -q --release --locked --features "$FEATURES" -p carlinkd --example licenses \
+            </tmp/meta.json >/tmp/licenses.txt
+          wc /tmp/licenses.txt
+
+      - name: Pack
+        run: bash deploy/release/pack.sh "$VERSION" target/release /tmp/licenses.txt /tmp/out
+
+      - name: Install and try the file
+        run: |
+          mkdir /tmp/try && tar -xzf /tmp/out/cruiseplay-pi5.tar.gz -C /tmp/try --strip-components=1
+          cd /tmp/try
+          # There is no systemd in a container. The other steps change a real Pi.
+          printf '#!/bin/sh\n' >/usr/local/bin/loginctl && chmod +x /usr/local/bin/loginctl
+          bash setup.sh --force --steps user,config,build
+          test -s /usr/local/lib/carlink/libopenh264.so
+          getcap /usr/local/bin/carlinkd | grep cap_sys_rawio
+          for b in /usr/local/bin/carlink{d,-shell,-probe} /usr/libexec/carlink-intent; do
+            libs=$(ldd "$b")
+            if grep 'not found' <<<"$libs"; then echo "error: $b lacks a library"; exit 1; fi
+          done
+          # A copy has no capabilities; a container would refuse to start it with them.
+          cp /usr/local/bin/carlinkd /tmp/carlinkd
+          chmod 755 /tmp/carlinkd
+          /tmp/carlinkd --config /etc/carlink/carlink.toml --check-config
+          /tmp/carlinkd --config /etc/carlink/carlink.toml --simulate-for 20 >/tmp/drive.log 2>&1 || { cat /tmp/drive.log; exit 1; }
+          grep 'video pipeline started' /tmp/drive.log
+          grep 'video pipeline started' /tmp/drive.log | grep -q 'encoder="openh264"'
+
+      - name: Test the encoder with the library of Cisco
+        run: cargo test --locked -p carlink-media --features openh264-library openh264
+
+      - name: Draft release
+        if: inputs.draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          gh release create "$VERSION" --repo "$REPO" --target "$COMMIT" --draft --title "CruisePlay $VERSION" \
+            --notes-file deploy/release/NOTES.md /tmp/out/cruiseplay-pi5.tar.gz /tmp/out/cruiseplay-pi5.tar.gz.sha256

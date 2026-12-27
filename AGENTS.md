@@ -74,11 +74,11 @@ Every library crate depends on `carlink-core` only, and `carlinkd` joins them. T
 | When is everything written to the card? | `carlinkd/src/flush.rs` |
 | What does each setting do? | [carlink.example.toml](deploy/carlink.example.toml), `carlink-core/src/config/` |
 
-Outside the crates: `deploy/` (installer, services, USB overlay), `android/location-helper` (Java app that passes the position on), `vendor/` (changed copies of other projects).
+Outside the crates: `deploy/` (installer, services, USB overlay, `release/` for finished programs), `android/location-helper` (Java app that passes the position on), `vendor/` (changed copies of other projects).
 
 ## Build and test
 
-Rust 1.90 or newer, edition 2024. **There is no automatic build in the repository, so run the checks yourself.** For one crate use `-p <crate>` in place of `--workspace`.
+Rust 1.90 or newer, edition 2024. **No check runs by itself, so run them yourself.** Only a release is built on GitHub, when the owner starts it ([how](deploy/README.md#making-a-release)). For one crate use `-p <crate>` in place of `--workspace`.
 
 | Check | Windows PC | Linux PC | Pi (at home) |
 |---|---|---|---|
@@ -92,6 +92,7 @@ Rust 1.90 or newer, edition 2024. **There is no automatic build in the repositor
 | `node --test crates/carlink-apps/tests/web/*.mjs` | needs Node | the same | the same |
 | `sh android/location-helper/test.sh` | needs a JDK, 17 or newer; in Git Bash | the same | the same |
 | OpenH264 (`--features carlink-media/openh264`) | needs a C++ compiler | the same | the installer builds it |
+| OpenH264 of Cisco (`--features carlink-media/openh264-library`), in releases | tests need `CARLINK_TEST_OPENH264=` a library of Cisco for the PC | the same | the installer fetches it |
 | Phone on the bus, role switch, `carlink-probe` | no | no proof | yes |
 | Capture, touch, sound server, Bluetooth | no | partly | yes |
 

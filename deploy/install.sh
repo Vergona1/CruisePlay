@@ -76,6 +76,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 DOCK_WIDTH=${DOCK_WIDTH:-148}
+# An unpacked release brings its programs, so nothing is built there.
+if [ -z "$PREBUILT" ] && [ -f "$REPO/VERSION" ] && [ -f "$REPO/bin/carlinkd" ]; then PREBUILT=$REPO/bin; fi
 
 [[ $JOBS =~ ^[1-9][0-9]?$ ]] || die "--jobs must be 1 to 99"
 [[ $DOCK_WIDTH =~ ^[0-9]{1,3}$ ]] || die "--dock-width must be 0 to 999"
@@ -97,6 +99,9 @@ preflight() {
     tr -d '\0' </proc/device-tree/model 2>/dev/null | grep -q 'Raspberry Pi 5' || die "this is not a Raspberry Pi 5 (--force to try anyway)"
 }
 
+# Also answers the question of dpkg about system files that we have changed: keep them.
+APT_YES=(-y --no-remove --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
 step_packages() {
     local pkgs=(
         # screen
@@ -111,10 +116,12 @@ step_packages() {
         network-manager avahi-daemon sudo kmod libcap2-bin device-tree-compiler
         raspi-utils rpi-eeprom ca-certificates
     )
-    if [ -z "$PREBUILT" ]; then pkgs+=(build-essential pkg-config cmake clang); fi
+    if [ -z "$PREBUILT" ]; then pkgs+=(build-essential pkg-config cmake clang); else pkgs+=(curl bzip2); fi
+    # A power cut may have stopped an earlier run: apt refuses everything until this is done.
+    run env DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a
     run apt-get update
     # --no-remove: stop instead of taking something of yours away.
-    run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends "${pkgs[@]}"
+    run env DEBIAN_FRONTEND=noninteractive apt-get install "${APT_YES[@]}" "${pkgs[@]}"
 }
 
 step_user() {
@@ -141,6 +148,9 @@ step_config() {
     put 0644 root:root "$DEPLOY/carlink.example.toml" /usr/share/doc/cruiseplay/carlink.example.toml
     if [ -e "$DEST$conf" ]; then
         say "kept: $conf"
+        if [ -n "$PREBUILT" ] && [ -f "$PREBUILT/needs-openh264" ]; then
+            say "OpenH264 Video Codec provided by Cisco Systems, Inc. To switch it off: encoder = \"external\" under [media] in that file"
+        fi
         [ "$(toml_get shell spawn <"$DEST$conf")" = false ] ||
             warn "$conf: set spawn = false under [shell]; carlink-shell.service starts the UI"
         case $(toml_get general log_level <"$DEST$conf") in
@@ -162,6 +172,12 @@ spawn = false
 [http]
 # Address for "send to car" from the phone: http://<hostname>.local:8787
 hostname = "$(hostname)"
+
+[media]
+# In the programs of a release: OpenH264 Video Codec provided by Cisco Systems, Inc.
+# "external" switches it off, and ffmpeg makes the picture for the car, which needs more
+# of the processor. "auto" switches it on again.
+encoder = "auto"
 EOF
     # Not in the manifest: from now on this file is the owner's.
     run install -D -m 0644 -o root -g root "$tmp" "$conf"
@@ -182,6 +198,27 @@ find_cargo() {
         if [ "$(printf '1.90.0\n%s\n' "$v" | sort -V | head -1)" = 1.90.0 ]; then echo "$c"; return 0; fi
     done
     return 1
+}
+
+OPENH264=/usr/local/lib/carlink/libopenh264.so
+
+# The encoder of finished programs: they are passed on without it, because Cisco pays the
+# fee for the H.264 patents only for its own library, and only when every device fetches
+# that from Cisco. The version is the one whose source the programs would have inside.
+cisco_openh264() {
+    local file=libopenh264-2.7.0-linux-arm64.8.so dir
+    local sum=9ac664b0154fd0868491c2a904397b8a05779874c0603b8b1f16ad15de1ffd82
+    if pretend; then say "would fetch from Cisco: $OPENH264"; return 0; fi
+    if echo "$sum  $OPENH264" | sha256sum -c --status 2>/dev/null; then return 0; fi
+    dir=$(mktemp -d)
+    if curl -fsSL --proto '=https' --retry 3 -m 120 -o "$dir/$file.bz2" "https://ciscobinary.openh264.org/$file.bz2" &&
+        bunzip2 "$dir/$file.bz2" && echo "$sum  $dir/$file" | sha256sum -c --status; then
+        put_ready 0644 root:root "$dir/$file" "$OPENH264"
+        say "OpenH264 Video Codec provided by Cisco Systems, Inc."
+    else
+        warn "the picture encoder of Cisco did not come: ffmpeg does the work and needs more of the processor. Run the build step again with internet"
+    fi
+    rm -rf "$dir"
 }
 
 step_build() {
@@ -221,6 +258,7 @@ step_build() {
     fi
     if pretend; then
         say "would install: carlinkd, carlink-shell, carlink-probe, carlink-intent from $dir"
+        [ ! -f "$dir/needs-openh264" ] || cisco_openh264
         return 0
     fi
     for b in carlinkd carlink-shell carlink-probe carlink-intent; do
@@ -229,6 +267,7 @@ step_build() {
         [ "$(od -An -tx1 -N20 "$dir/$b" | tr -d ' \n' | sed -E 's/^7f454c4602.{26}(b700)$/\1/')" = b700 ] ||
             die "$dir/$b is not a 64-bit ARM program"
     done
+    if [ -f "$dir/needs-openh264" ]; then cisco_openh264; else unput "$OPENH264"; fi
     put_ready 0755 root:root "$dir/carlink-shell" /usr/local/bin/carlink-shell
     put_ready 0755 root:root "$dir/carlink-probe" /usr/local/bin/carlink-probe
     put_ready 0755 root:root "$dir/carlink-intent" /usr/libexec/carlink-intent
@@ -341,8 +380,8 @@ aac_loads() { python3 -I -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).spa_ha
 # Fetches everything first, so that a power cut meets the writing only for a moment.
 aac_packages() { # <package>...
     run env DEBIAN_FRONTEND=noninteractive apt-get update || true
-    run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends --download-only "$@" &&
-        run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends "$@"
+    run env DEBIAN_FRONTEND=noninteractive apt-get install "${APT_YES[@]}" --download-only "$@" &&
+        run env DEBIAN_FRONTEND=noninteractive apt-get install "${APT_YES[@]}" "$@"
 }
 
 # Debian leaves this codec out because of the licence of its library, so nothing of it is
@@ -547,7 +586,7 @@ step_boot_tuning() {
 }
 
 step_gpsd() {
-    run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends gpsd
+    run env DEBIAN_FRONTEND=noninteractive apt-get install "${APT_YES[@]}" gpsd
     # USB receivers are added by gpsd's own udev rules. OBD adapters are not:
     # udev/70-carlink.rules takes them out.
     run systemctl enable --now gpsd.socket
@@ -557,8 +596,13 @@ step_gpsd() {
 }
 
 step_eeprom() {
-    local tmp root
+    local tmp root power
     if pretend; then say "would change the bootloader settings (PSU_MAX_CURRENT and others)"; return 0; fi
+    power=$(vcgencmd get_throttled 2>/dev/null) || power=""
+    if [[ $power =~ ^throttled=(0x[0-9a-fA-F]+)$ ]] && ((BASH_REMATCH[1] & 1)); then
+        warn "the voltage is too low now: the bootloader stays as it is. Run this step again on a good power supply"
+        return 0
+    fi
     tmp=$(mktemp -d)
     rpi-eeprom-config >"$tmp/old"
     mkdir -p "$STATE/original"
@@ -621,5 +665,8 @@ if wants build && old_version_runs; then
     say "  sudo systemctl restart carlink-compositor carlink-shell carlinkd"
     say "Not in the truck: it cuts the power of the Pi when carlinkd restarts. There the next start does it."
 elif wants enable; then
+    if pretend || systemctl is-enabled --quiet carlinkd 2>/dev/null; then
+        say "After the restart CruisePlay starts by itself, always."
+    fi
     say "Next: sudo cruiseplay key openai, then the truck power test in deploy/README.md."
 fi

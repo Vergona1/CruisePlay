@@ -12,6 +12,40 @@ file has the details of the installation.
 Do this at home on a proper 5 V / 5 A supply, with internet. Never build or run `apt` on the
 truck's USB port: the load can pull the voltage down.
 
+There are two ways. Both change all settings of the Pi that CruisePlay needs, also so that it starts by
+itself with the truck ([what changes](#what-the-installer-changes)).
+
+### The finished programs (nothing is compiled)
+
+Needs a file on the [page of the releases](https://github.com/Vergona1/CruisePlay/releases). While that page is empty, take
+the other way. **Not yet tried on a Pi that is new (CODE).** On the Pi:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Vergona1/CruisePlay/main/deploy/release/get.sh | sudo bash
+sudo reboot                               # at home: this start also updates the bootloader
+sudo cruiseplay status
+```
+
+It fetches the newest release, checks its checksum, puts it into `/opt/cruiseplay` and runs `setup.sh` from there. Whoever
+wants to look first downloads `cruiseplay-pi5.tar.gz`, copies it to the Pi, and runs these in place of the first line:
+
+```sh
+tar -xzf cruiseplay-pi5.tar.gz && cd cruiseplay-v*/
+sudo bash setup.sh --dry-run              # shows what would change
+sudo bash setup.sh
+```
+
+`setup.sh` runs the installer with the bootloader step (`eeprom`), because the Pi then starts some seconds sooner. All
+[options](#options) can follow it, for example `--skip eeprom`. For a newer release do the same again; your settings
+and keys stay. Commands on this page that begin with `deploy/` are run in `/opt/cruiseplay`, or in the unpacked folder.
+
+The encoder for the picture is not in the file. The installer fetches it from Cisco, because Cisco pays the fee for the
+H.264 patents only when each device does that. Without it `ffmpeg` makes the picture, which needs more of the processor, and
+the installer says so. **OpenH264 Video Codec provided by Cisco Systems, Inc.** To switch it off, set `encoder = "external"`
+under `[media]` in `/etc/carlink/carlink.toml`.
+
+### Build it on the Pi
+
 Copy the project to the Pi. In PowerShell on the PC, in the project folder (leave out your
 `target` folder, it is large and useless there):
 
@@ -406,7 +440,17 @@ sample boot files and runs the installer and uninstaller in a scratch folder.
 * In one truck: the role switch with the forced host mode, picture in both sizes, sound, touch, the
   voice button, one bridged call, Waze. The guide marks what was [seen](../docs/SYNC4-GUIDE.md#how-sure-each-statement-is) and what was not.
 * **Not confirmed:** the repair of files after real power cuts; everything that the guide marks as CODE.
+* **Not confirmed either:** the finished programs of a release on a new Pi, and the encoder library of Cisco in a truck.
 * **Not run:** `shellcheck`. `tests/run.sh` uses it when it is installed.
+
+### Making a release
+
+On GitHub: Actions, Release, Run workflow, with a version such as `v0.1.0`. It builds the programs in Debian trixie on an ARM
+machine, lists the licences of the libraries (`crates/carlinkd/examples/licenses.rs`), packs everything with
+`release/pack.sh`, installs the packed file in the container, and drives it with the made-up car. With "draft" it also makes a
+draft of the release, which nobody but the owner sees. **Read the draft, install its file on a Pi, drive with it, and only then
+publish it by hand.** `pack.sh` refuses programs with a path of somebody's own PC inside, and programs that have the encoder
+inside.
 
 ### Known gaps
 

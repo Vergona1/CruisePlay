@@ -1130,6 +1130,9 @@ pub mod capture;        // trait FrameSource; wlr-screencopy, ext-image-copy-cap
 Cargo features: `openh264` (off by default; needs a C++ compiler, so it cannot be built on the
 Windows development machine and is built natively on the Pi). With no encoder feature the crate
 still compiles and `make_encoder` falls back to `media.encoder = "external"` or `NoEncoder`.
+`openh264-library` is the same encoder for programs that are passed on: it loads
+`/usr/local/lib/carlink/libopenh264.so`, the library that the installer fetches from Cisco, and only when its SHA-256 is
+one that Cisco published. When it is missing, `"auto"` takes `ffmpeg`. With both features the compiled one is used.
 
 ### 5.5 `carlink-apps`
 
@@ -1858,7 +1861,7 @@ Still to do for our own functions:
   started again. Its UUID is in `<data_dir>/wifi.json` until it works or is really gone, also over a power cut.
   Pages to sign in (captive portals) and networks with a user name are not supported. **The D-Bus
   part is only type-checked, it has not met the real NetworkManager yet.**
-* **Encoder**: no pure-Rust H.264 encoder exists; `openh264` is compiled on the Pi. On the
+* **Encoder**: no pure-Rust H.264 encoder exists; `openh264` is compiled on the Pi, or loaded in a release. On the
   Windows machine the video path is exercised with the test pattern and a stub encoder only.
 * "Looks like CarPlay" means the design language (icon grid, dock, large targets, light/dark),
   with original artwork and an open font. Apple's icons, fonts and CarPlay assets are not used.

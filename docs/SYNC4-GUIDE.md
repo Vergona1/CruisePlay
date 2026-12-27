@@ -1133,6 +1133,8 @@ uname -m && . /etc/os-release && echo "$VERSION_CODENAME"
 
 **Goal:** all programs, services and the USB overlay are in place. Never build on the truck's power.
 
+When the [page of the releases](https://github.com/Vergona1/CruisePlay/releases) has a file, [one command on the Pi](../deploy/README.md#the-finished-programs-nothing-is-compiled) does this stage without compiling. Otherwise, and always for your own changes:
+
 On the PC, in PowerShell, in the project folder:
 
 ```powershell
