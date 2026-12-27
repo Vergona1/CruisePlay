@@ -8,7 +8,9 @@
 //! more than one attempt and always a pause after it.
 //!
 //! A phone that its owner disconnected is left alone until the car starts
-//! again, unless it comes back by itself.
+//! again, unless it comes back by itself. That needs the word of BlueZ: a link that only
+//! ends again soon after our call back may be a bad radio link as well. Such a phone is
+//! called back with growing pauses, but never given up.
 //!
 //! A phone that is near and turns the link down again and again is asked less and
 //! less often: something else may have its calls, and may have one right now. Its owner
@@ -41,8 +43,8 @@ const REFUSED_PAUSE: Duration = Duration::from_secs(300);
 /// Turned down this often, with no other failure in between, a phone is asked less often, and its owner is
 /// told once.
 const TURNED_DOWN: u32 = 5;
-/// The pauses from then on; the last one stays.
-const TURNED_DOWN_PAUSES: [Duration; 4] = [
+/// The pauses from then on, and after each link that dropped again; the last one stays.
+const PAUSES: [Duration; 4] = [
     Duration::from_secs(30),
     Duration::from_secs(60),
     Duration::from_secs(120),
@@ -81,6 +83,14 @@ pub enum Tell {
     PairAgain,
     /// The phone keeps turning the link down.
     TurnedDown,
+    /// The link ends again and again soon after it came up.
+    KeepsDropping,
+}
+
+/// The pause after `times` earlier ones.
+fn pause_after(times: u32) -> Duration {
+    let place = usize::try_from(times).unwrap_or(usize::MAX);
+    PAUSES[place.min(PAUSES.len() - 1)]
 }
 
 /// Reads the answer of BlueZ to a failed connect request.
@@ -118,6 +128,10 @@ pub struct Reconnect {
     told: BTreeSet<String>,
     /// Phones that were disconnected on purpose.
     held: BTreeSet<String>,
+    /// Phones whose link drops again and again: how often, and when to call them back.
+    dropping: BTreeMap<String, (u32, Instant)>,
+    /// The owner was told about that in this drive.
+    told_dropping: bool,
 }
 
 impl Reconnect {
@@ -135,6 +149,8 @@ impl Reconnect {
             turned_down: BTreeMap::new(),
             told: BTreeSet::new(),
             held: BTreeSet::new(),
+            dropping: BTreeMap::new(),
+            told_dropping: false,
         }
     }
 
@@ -151,6 +167,8 @@ impl Reconnect {
     pub fn start_over(&mut self) {
         self.held.clear();
         self.turned_down.clear();
+        self.dropping.clear();
+        self.told_dropping = false;
         self.restart();
     }
 
@@ -161,6 +179,9 @@ impl Reconnect {
         for (times, again) in self.turned_down.values_mut() {
             // The pauses begin again at the shortest one.
             *times = (*times).min(TURNED_DOWN);
+            *again = now;
+        }
+        for (_, again) in self.dropping.values_mut() {
             *again = now;
         }
         self.restart();
@@ -179,6 +200,15 @@ impl Reconnect {
     /// The owner disconnected this phone; it is not called back.
     pub fn hold(&mut self, address: &str) {
         self.held.insert(address.to_owned());
+    }
+
+    /// The link of this phone dropped again soon after it was called back. Returns what the
+    /// owner is to be told; that is said once in a drive.
+    fn dropped(&mut self, address: &str, now: Instant) -> Option<Tell> {
+        let entry = self.dropping.entry(address.to_owned()).or_insert((0, now));
+        entry.1 = now + pause_after(entry.0);
+        entry.0 = entry.0.saturating_add(1);
+        (!std::mem::replace(&mut self.told_dropping, true)).then_some(Tell::KeepsDropping)
     }
 
     /// Hands-free is up. `true` when this is another phone than the last time,
@@ -205,6 +235,7 @@ impl Reconnect {
         self.told.remove(address);
         self.refused.remove(address);
         self.held.remove(address);
+        self.dropping.remove(address);
         self.last.take_if(|last| last == address).is_some()
     }
 
@@ -251,6 +282,8 @@ impl Reconnect {
             .retain(|address, _| phones.iter().any(|p| p.address == *address));
         self.turned_down
             .retain(|address, _| phones.iter().any(|p| p.address == *address));
+        self.dropping
+            .retain(|address, _| phones.iter().any(|p| p.address == *address));
         let mut turn: Vec<&KnownPhone> = phones
             .iter()
             .filter(|p| may(p))
@@ -262,6 +295,11 @@ impl Reconnect {
             })
             .filter(|p| {
                 self.turned_down
+                    .get(&p.address)
+                    .is_none_or(|(_, again)| now >= *again)
+            })
+            .filter(|p| {
+                self.dropping
                     .get(&p.address)
                     .is_none_or(|(_, again)| now >= *again)
             })
@@ -310,8 +348,7 @@ impl Reconnect {
                     .or_insert((0, now));
                 *times = times.saturating_add(1);
                 if let Some(more) = times.checked_sub(TURNED_DOWN) {
-                    let pause = usize::try_from(more).unwrap_or(usize::MAX);
-                    *again = now + TURNED_DOWN_PAUSES[pause.min(TURNED_DOWN_PAUSES.len() - 1)];
+                    *again = now + pause_after(more);
                 }
                 let often = *times >= TURNED_DOWN;
                 (often && self.told.insert(address.to_owned())).then_some(Tell::TurnedDown)
@@ -324,6 +361,96 @@ impl Reconnect {
                 (entry.0 == REFUSALS).then_some(Tell::PairAgain)
             }
         }
+    }
+}
+
+/// A link that ends sooner than this failed; nobody disconnected it.
+const SETTLED: Duration = Duration::from_secs(10);
+/// The end of hands-free and that of the connection are reported this close
+/// together.
+const SAME_END: Duration = Duration::from_secs(5);
+/// A link that came back this soon was called back by us, with the phone near.
+const CALLED_BACK: Duration = Duration::from_secs(30);
+/// Ended again within this time, the link does not hold, or somebody does not want it.
+const SHORT: Duration = Duration::from_secs(60);
+
+/// The hands-free link at one look.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Seen<'a> {
+    /// The phone that is up.
+    pub up: Option<&'a str>,
+    /// A call is there, or was a moment ago.
+    pub in_call: bool,
+    /// The telephony service is down, and the link only with it.
+    pub service_gone: bool,
+}
+
+/// The last hands-free link: whose it was, and when it began and ended.
+#[derive(Debug)]
+pub struct LastLink {
+    address: String,
+    since: Instant,
+    ended: Option<Instant>,
+    /// When the working link of the same phone before this one ended.
+    before: Option<Instant>,
+    /// It ended with the telephony service, which says nothing about the phone.
+    by_service: bool,
+}
+
+impl LastLink {
+    /// The link of `address` that follows `last`.
+    fn new(address: &str, now: Instant, last: Option<&Self>) -> Self {
+        let before = last
+            .filter(|last| last.address == address && !last.by_service)
+            .filter(|last| last.ends_with(address, last.ended.unwrap_or(now)))
+            .and_then(|last| last.ended);
+        Self {
+            address: address.to_owned(),
+            since: now,
+            ended: None,
+            before,
+            by_service: false,
+        }
+    }
+
+    /// Notes one look at the link, and in `reconnect` when it drops again and again.
+    /// Returns what the owner is to be told.
+    pub fn follow(
+        last: &mut Option<Self>,
+        seen: &Seen<'_>,
+        reconnect: &mut Reconnect,
+        now: Instant,
+    ) -> Option<Tell> {
+        if let Some(address) = seen.up {
+            let same = |l: &Self| l.address == address && l.ended.is_none();
+            if !last.as_ref().is_some_and(same) {
+                *last = Some(Self::new(address, now, last.as_ref()));
+            }
+            return None;
+        }
+        let last = last.as_mut().filter(|last| last.ended.is_none())?;
+        last.ended = Some(now);
+        last.by_service = seen.service_gone;
+        if last.by_service || seen.in_call {
+            return None;
+        }
+        if now.saturating_duration_since(last.since) > SHORT {
+            // It was in use.
+            reconnect.dropping.remove(&last.address);
+            return None;
+        }
+        let called_back = |before| last.since.saturating_duration_since(before) <= CALLED_BACK;
+        let again =
+            last.before.is_some_and(called_back) || reconnect.dropping.contains_key(&last.address);
+        again.then(|| reconnect.dropped(&last.address, now))?
+    }
+
+    /// `true` when `address` going away now ends a link that worked.
+    pub fn ends_with(&self, address: &str, now: Instant) -> bool {
+        let end = self.ended.unwrap_or(now);
+        self.address == address
+            && end.saturating_duration_since(self.since) >= SETTLED
+            && now.saturating_duration_since(end) <= SAME_END
     }
 }
 
@@ -664,6 +791,85 @@ mod tests {
         r.hold(A);
         r.link_up(Some(A));
         assert_eq!(r.pick(now, &phones(&[A])).as_deref(), Some(A));
+    }
+
+    #[test]
+    fn only_a_link_that_worked_can_be_disconnected_on_purpose() {
+        let start = Instant::now();
+        let at = |seconds| start + s(seconds);
+        let mut link = LastLink::new(A, at(0), None);
+        assert!(!link.ends_with(A, at(3)), "it just came up");
+        assert!(link.ends_with(A, at(60)));
+        assert!(!link.ends_with(B, at(60)));
+        link.ended = Some(at(60));
+        assert!(link.ends_with(A, at(62)));
+        assert!(!link.ends_with(A, at(90)), "another end");
+    }
+
+    /// The phone is up from `.0` to `.1`, again and again. Returns when the owner was told.
+    fn links(
+        r: &mut Reconnect,
+        start: Instant,
+        times: &[(u64, u64)],
+        service_gone: bool,
+    ) -> Vec<u64> {
+        let mut last = None;
+        let mut told = Vec::new();
+        for (from, to) in times {
+            let up = Seen {
+                up: Some(A),
+                ..Seen::default()
+            };
+            let down = Seen {
+                service_gone,
+                ..Seen::default()
+            };
+            assert_eq!(LastLink::follow(&mut last, &up, r, start + s(*from)), None);
+            r.link_up(Some(A));
+            for at in [*to, *to + 1] {
+                let tell = LastLink::follow(&mut last, &down, r, start + s(at));
+                told.extend(tell.map(|_| at));
+            }
+        }
+        told
+    }
+
+    #[test]
+    fn a_phone_whose_link_keeps_dropping_is_called_back_later_but_not_given_up() {
+        let start = Instant::now();
+        let calls = |r: &mut Reconnect, at| r.pick(start + s(at), &phones(&[A])).is_some();
+        let mut r = Reconnect::new(10, Some(A.into()));
+        // The first loss is an ordinary outage.
+        assert!(links(&mut r, start, &[(0, 100)], false).is_empty());
+        assert!(calls(&mut r, 100));
+        // Lost again right after the call back, and after each later one.
+        let mut r = Reconnect::new(10, Some(A.into()));
+        let bad = [(0, 100), (105, 120), (152, 155)];
+        assert_eq!(links(&mut r, start, &bad[..2], false), [120], "told once");
+        assert!(!calls(&mut r, 149));
+        assert!(calls(&mut r, 150), "it is not left alone for the drive");
+        let mut r = Reconnect::new(10, Some(A.into()));
+        assert_eq!(links(&mut r, start, &bad, false), [120], "told once");
+        assert!(!calls(&mut r, 214));
+        assert!(calls(&mut r, 215), "a longer pause");
+        // Asked for by hand, there is no pause.
+        r.ask_now(start + s(160));
+        assert!(calls(&mut r, 160));
+        // A link that held ends it.
+        let mut r = Reconnect::new(10, Some(A.into()));
+        let good = [(0, 100), (105, 120), (152, 600)];
+        assert_eq!(links(&mut r, start, &good, false), [120]);
+        assert!(calls(&mut r, 600));
+    }
+
+    #[test]
+    fn a_telephony_service_that_restarts_twice_costs_no_phone() {
+        let start = Instant::now();
+        let mut r = Reconnect::new(10, Some(A.into()));
+        let twice = [(0, 100), (105, 120), (125, 140)];
+        assert!(links(&mut r, start, &twice, true).is_empty());
+        let asked = r.pick(start + s(140), &phones(&[A]));
+        assert_eq!(asked.as_deref(), Some(A));
     }
 
     #[test]
