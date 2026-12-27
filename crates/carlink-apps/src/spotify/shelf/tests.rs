@@ -383,9 +383,7 @@ async fn a_podcast_goes_on_where_it_was_left() {
     };
     assert_eq!(car.last_sent(), newest);
     car.local.load(&episode(2), true);
-    let mut state = car.local.state.lock().unwrap();
-    state.moved(90_000, false);
-    drop(state);
+    car.local.state.lock().unwrap().moved(90_000, false);
     car.player.now_playing().await.unwrap();
     let left = LocalCommand::PlayFrom {
         context: Some(show.clone()),

@@ -5,12 +5,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::apps::{MusicItem, MusicKind, MusicPage, NowPlaying};
 use carlink_core::fsutil;
 use carlink_core::music::MusicSearches;
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 use crate::spotify::parse_spotify_uri;
 
@@ -58,6 +59,8 @@ async fn write<T: Serialize>(file: &Path, value: &T) -> bool {
 pub(super) struct Searches {
     file: PathBuf,
     state: Mutex<(MusicSearches, Option<Instant>)>,
+    /// One writes after the other, so that nothing that was forgotten comes back.
+    writing: tokio::sync::Mutex<()>,
 }
 
 impl Searches {
@@ -67,11 +70,17 @@ impl Searches {
         Self {
             file,
             state: Mutex::new((found, None)),
+            writing: tokio::sync::Mutex::default(),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, (MusicSearches, Option<Instant>)> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn store(&self) -> bool {
+        let _turn = self.writing.lock().await;
+        write(&self.file, &self.all()).await
     }
 
     pub(super) fn all(&self) -> MusicSearches {
@@ -102,7 +111,7 @@ impl Searches {
             *last = Some(Instant::now());
             (*searches != before).then(|| searches.clone())
         }?;
-        write(&self.file, &now).await;
+        self.store().await;
         Some(now)
     }
 
@@ -116,8 +125,7 @@ impl Searches {
             }
             state.0.clone()
         };
-        let written = write(&self.file, &now).await;
-        (now, written)
+        (now, self.store().await)
     }
 }
 
@@ -176,7 +184,7 @@ impl Places {
         let episode = now.and_then(|now| {
             let uri = now.uri.as_deref()?;
             let is_episode = matches!(parse_spotify_uri(uri), Some((MusicKind::Episode, _)));
-            Some((uri, now.position_ms?, now)).filter(|_| is_episode)
+            is_episode.then_some((uri, now.position_ms?, now))
         });
         let playing = episode.is_some_and(|(.., now)| now.playing);
         // It stopped, or something else plays.
@@ -239,7 +247,7 @@ impl Places {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn searches_are_kept_without_doubles_and_can_be_forgotten() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("spotify").join("searches.json");

@@ -311,9 +311,10 @@ impl SpotifyPlayer {
         };
         loaded(player)?;
         let song = match target {
-            MusicTarget::Search { query, kind }
-                if matches!(kind, None | Some(MusicKind::Track)) =>
-            {
+            MusicTarget::Search {
+                query,
+                kind: None | Some(MusicKind::Track),
+            } => {
                 let found = self.find(query, &[MusicKind::Track], 1).await?;
                 let first = found.into_iter().next();
                 first.ok_or_else(|| ServiceError::not_found("Spotify found no such song"))?
