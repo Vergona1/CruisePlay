@@ -159,7 +159,7 @@ fn calm_map(s: &Snapshot) -> bool {
         || android.fitting.is_some();
     s.call.status == CallStatus::Idle
         && s.assistant.phase == AssistantPhase::Idle
-        && s.arrival.is_none()
+        && s.card().is_none()
         && !routed(s)
         && !opens
 }

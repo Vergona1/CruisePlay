@@ -1129,7 +1129,7 @@ pub struct Apps {
 }
 /// Starts the actors (lazy: Waydroid and Chromium start on first use unless configured
 /// otherwise) and, when http.enabled, the phone-facing HTTP server.
-pub async fn start(cfg: Arc<Config>, deps: AppsDeps, shutdown: Shutdown) -> Result<Apps, AppsError>;
+pub async fn start(cfg: impl Into<CurrentConfig>, deps: AppsDeps, shutdown: Shutdown) -> Result<Apps, AppsError>;
 
 #[derive(Clone)] pub struct SpotifyAccounts;
 impl SpotifyAccounts {
@@ -1373,7 +1373,7 @@ Linux only behind `cfg`; elsewhere `start` returns a `Phone` whose telephony ans
 ```rust
 #[derive(Clone)] pub struct VehicleHub;
 impl VehicleHub {
-    pub fn new(cfg: Arc<Config>, bus: VehicleBus, events: EventBus) -> Self;
+    pub fn new(cfg: impl Into<CurrentConfig>, bus: VehicleBus, events: EventBus) -> Self;
     /// One NMEA sentence (iAP2 or any other feed). Bad checksums are counted and dropped.
     pub fn ingest_nmea(&self, sentence: &str, source: DataSource);
     pub fn ingest_iap2_status(&self, status: &Iap2VehicleStatus);
@@ -1566,7 +1566,7 @@ trigger `Activate` / `Cancel`). `CoreEvent`s map onto `ShellEvent`s; `VehicleSta
 at most once per second plus on every `MotionState` change, together with `Gates`. Failures
 without a dedicated answer become `ShellEvent::CommandFailed`. After `Hello` the daemon replays every
 state event (including `Spotify` and, within 500 ms, `Foreground`). `Arrival.timeout_s` is
-`shell.arrival_banner_s`.
+`shell.arrival_banner_s`. The shell takes a card away after its `timeout_s` and sends nothing; the daemon counts the same time (`Snapshot::card`).
 
 Button policy in the daemon: `PlayPause` / `Next` / `Previous` go to the foreground media owner
 (Spotify or YouTube); `PhoneAccept` / `PhoneEnd` go to `Telephony`; `Home` -> `AppLauncher::go_home`.

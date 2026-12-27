@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use carlink_core::EventBus;
-use carlink_core::config::{Config, Units};
+use carlink_core::config::{Config, CurrentConfig, Units};
 use carlink_core::event::ToastLevel;
 use carlink_core::services::VehicleDataSource;
 use carlink_core::shutdown::Shutdown;
@@ -129,6 +129,8 @@ pub struct HubStats {
 
 struct Inner {
     cfg: Arc<Config>,
+    /// The same with what the driver changed since the start.
+    current: CurrentConfig,
     bus: VehicleBus,
     events: EventBus,
     counters: Counters,
@@ -251,7 +253,9 @@ fn same_slot(a: &VehicleSample, b: &VehicleSample) -> bool {
 
 impl VehicleHub {
     /// Builds the hub. Nothing runs until [`VehicleHub::run`].
-    pub fn new(cfg: Arc<Config>, bus: VehicleBus, events: EventBus) -> Self {
+    pub fn new(cfg: impl Into<CurrentConfig>, bus: VehicleBus, events: EventBus) -> Self {
+        let current = cfg.into();
+        let cfg = current.get();
         let fifo_path_set = cfg
             .vehicle
             .nmea_fifo
@@ -267,6 +271,7 @@ impl VehicleHub {
         Self {
             inner: Arc::new(Inner {
                 cfg,
+                current,
                 bus,
                 events,
                 counters: Counters::default(),
@@ -786,7 +791,7 @@ impl VehicleHub {
         if let Some(effective) = car_range.or(estimate) {
             let edge = lock(&self.inner.low_range).update(effective, vcfg.low_range_km);
             if edge == Some(true) {
-                let imp = matches!(self.inner.cfg.general.units, Units::Imperial);
+                let imp = matches!(self.inner.current.get().general.units, Units::Imperial);
                 let (value, unit) = if imp {
                     (effective * 0.621_371, "miles")
                 } else {
@@ -1616,6 +1621,30 @@ mod tests {
         // only the car's own sentences are forwarded
         hub.ingest_nmea(&clean, Src::Mock);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_fuel_message_uses_the_units_as_they_are_now() {
+        let mut cfg = test_config();
+        cfg.general.units = Units::Imperial;
+        let settings = tokio::sync::watch::Sender::new(Arc::new(cfg.clone()));
+        let events = EventBus::new(16);
+        let bus = VehicleBus::new(cfg.vehicle.stale_after_ms);
+        let hub = VehicleHub::new(settings.subscribe(), bus, events.clone());
+        let mut rx = events.subscribe();
+        cfg.general.units = Units::Metric;
+        settings.send_replace(Arc::new(cfg));
+        hub.ingest(VehicleReading::now(
+            Src::Iap2VehicleStatus,
+            VehicleSample::RangeKm(20.0),
+        ));
+        hub.derive(Stamp::now());
+        match rx.try_recv() {
+            Ok(carlink_core::CoreEvent::Toast { text, .. }) => {
+                assert!(text.contains("20 km"), "{text}");
+            }
+            other => panic!("expected toast, got {other:?}"),
+        }
     }
 
     #[test]

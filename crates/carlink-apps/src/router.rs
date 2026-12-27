@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use carlink_core::config::Config;
+use carlink_core::config::{Config, CurrentConfig};
 use carlink_core::event::EventBus;
 use carlink_core::nav::{
     Destination, DestinationSource, GeoPoint, NavAction, NavApp, NavDelivery, NavOutcome,
@@ -49,6 +49,8 @@ pub struct Submission {
 #[derive(Clone)]
 pub struct DestinationRouter {
     cfg: Arc<Config>,
+    /// The same with what the driver changed since the start.
+    current: CurrentConfig,
     nav: Arc<NavigationService>,
     events: EventBus,
     host: Arc<dyn AndroidHost>,
@@ -64,14 +66,16 @@ impl std::fmt::Debug for DestinationRouter {
 impl DestinationRouter {
     /// Creates the router.
     pub fn new(
-        cfg: Arc<Config>,
+        cfg: impl Into<CurrentConfig>,
         nav: Arc<NavigationService>,
         events: EventBus,
         host: Arc<dyn AndroidHost>,
         http: reqwest::Client,
     ) -> Self {
+        let current = cfg.into();
         Self {
-            cfg,
+            cfg: current.get(),
+            current,
             nav,
             events,
             host,
@@ -86,7 +90,9 @@ impl DestinationRouter {
             return Err(ServiceError::invalid("input is too long"));
         }
         let mut dest = self.build_destination(&submission).await?;
-        let app = submission.app.unwrap_or(self.cfg.nav.default_app);
+        let app = submission
+            .app
+            .unwrap_or_else(|| self.current.get().nav.default_app);
 
         if submission.action == NavAction::Save || self.is_stale(&submission) {
             self.nav.remember(&dest)?;

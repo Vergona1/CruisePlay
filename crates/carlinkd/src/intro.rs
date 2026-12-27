@@ -158,7 +158,7 @@ fn is_quiet(now: &Snapshot) -> bool {
             now.assistant.phase,
             AssistantPhase::Idle | AssistantPhase::Error
         )
-        && now.arrival.is_none()
+        && now.card().is_none()
 }
 
 /// See the module documentation.

@@ -212,7 +212,9 @@ app is compiled against API 23 and uses no lambdas.
 
 **Signing key.** The first build makes a key in `signing/`, which git ignores.
 Keep a private copy: Android accepts an update only with the same key. Without it,
-uninstall the app first and repeat the grant below. Never commit it.
+uninstall the app first and repeat the grant below. Never commit it. A new project
+folder needs the `signing/` of the old one; the script stops when it finds one in
+`~/FordPiLink` and none here.
 
 ## Install
 
