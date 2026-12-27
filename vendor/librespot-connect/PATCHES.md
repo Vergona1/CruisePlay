@@ -46,7 +46,8 @@ What plays, and what comes next:
   the music back.
 - `spirc.rs`, `handle_load`: when the new list does not come within 6 s, everything stays
   as it was: list, options, next songs and queue. The old list was thrown away first.
-  `SpircView::loads_failed` counts it.
+  `SpircView::loads_failed` counts it. A device that is not the active one becomes it with
+  the load, and only when the list is there: the music of the phone does not stop for nothing.
 - `spirc.rs`, `show_state`: tells the player shuffle and repeat after the work and only
   when they changed. They were told before it, or not at all for a new list, a transfer
   and a skip while one song repeats.
@@ -67,6 +68,7 @@ What plays, and what comes next:
   `stop_after_track`, `set_autoplay` (instead of what the account says) and
   `set_episode_speed` (the position of a faster episode).
 - `SpircView`: 50 next songs with their uid and origin, the options, the devices of the account.
+  `Spirc::changes` tells every change of it.
 
 `spirc/tests.rs` runs the real event loop without a network. The crate is not a member of the
 workspace, so its tests need `carlink-apps` beside it:

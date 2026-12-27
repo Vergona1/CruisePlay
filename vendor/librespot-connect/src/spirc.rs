@@ -37,12 +37,12 @@ use protobuf::MessageField;
 use std::{
     future::Future,
     sync::atomic::{AtomicUsize, Ordering},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{Instant, sleep, timeout_at},
 };
 
@@ -96,7 +96,7 @@ pub struct ConnectedDevice {
 }
 
 /// What the event loop knows, for those outside it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpircView {
     /// What plays on another device, if one is the active device. May be old while `active`.
     pub elsewhere: Option<Elsewhere>,
@@ -129,7 +129,7 @@ pub struct SpircView {
 }
 
 struct SpircTask {
-    view: Arc<Mutex<SpircView>>,
+    view: watch::Sender<SpircView>,
     wait_for_command: bool,
 
     player: Arc<Player>,
@@ -234,7 +234,7 @@ const VIEW_NEXT_TRACKS: usize = 50;
 /// The spotify connect handle
 pub struct Spirc {
     commands: mpsc::UnboundedSender<SpircCommand>,
-    view: Arc<Mutex<SpircView>>,
+    view: watch::Sender<SpircView>,
 }
 
 impl Spirc {
@@ -264,7 +264,7 @@ impl Spirc {
 
         let wait_for_command = config.wait_for_command;
         let connect_state = ConnectState::new(config, &session);
-        let view = Arc::new(Mutex::new(SpircView::default()));
+        let view = watch::Sender::new(SpircView::default());
 
         let connection_id_update = session
             .dealer()
@@ -378,7 +378,12 @@ impl Spirc {
 
     /// What the event loop knows now.
     pub fn view(&self) -> SpircView {
-        self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.view.borrow().clone()
+    }
+
+    /// Says when that is something else.
+    pub fn changes(&self) -> watch::Receiver<SpircView> {
+        self.view.subscribe()
     }
 
     /// Safely shutdowns the spirc.
@@ -485,9 +490,9 @@ impl Spirc {
         Ok(self.commands.send(SpircCommand::SetPosition(position_ms))?)
     }
 
-    /// Load a new context and replace the current.
+    /// Load a new context and replace the current. This device becomes the active one.
     ///
-    /// Does nothing if we are not the active device.
+    /// When the context cannot be had, nothing changes but [SpircView::loads_failed].
     ///
     /// Does not overwrite the queue.
     pub fn load(&self, command: LoadRequest) -> Result<(), Error> {
@@ -846,7 +851,8 @@ impl SpircTask {
             }
             // the playback is here already
             SpircCommand::Transfer(..) => self.handle_play()?,
-            _ if !self.connect_state.is_active() => {
+            // a load makes this the active device, once it has what it is to play
+            _ if !self.connect_state.is_active() && !matches!(cmd, SpircCommand::Load(_)) => {
                 warn!("SpircCommand::{cmd:?} will be ignored while Not Active")
             }
             SpircCommand::Disconnect { pause } => {
@@ -880,7 +886,7 @@ impl SpircTask {
             SpircCommand::Load(command) => {
                 let loaded = self.handle_load(command, None, None).await;
                 if loaded.is_err() {
-                    self.lock_view().loads_failed += 1;
+                    self.view.send_modify(|view| view.loads_failed += 1);
                 }
                 loaded?
             }
@@ -902,7 +908,8 @@ impl SpircTask {
             // of such a track we would stop the player, or skip the track we just loaded
             if !matches!(self.play_status, SpircPlayStatus::Stopped) {
                 self.play_request_id = Some(play_request_id);
-                self.lock_view().play_request_id = Some(play_request_id);
+                self.view
+                    .send_modify(|view| view.play_request_id = Some(play_request_id));
             }
             return Ok(());
         }
@@ -1199,13 +1206,19 @@ impl SpircTask {
             .collect();
         devices.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
 
-        let mut view = self.lock_view();
-        view.elsewhere = elsewhere;
-        view.devices = devices;
+        self.change_view(|view| {
+            view.elsewhere = elsewhere;
+            view.devices = devices;
+        });
     }
 
-    fn lock_view(&self) -> MutexGuard<'_, SpircView> {
-        self.view.lock().unwrap_or_else(|e| e.into_inner())
+    /// Wakes those outside only for something else.
+    fn change_view(&self, change: impl FnOnce(&mut SpircView)) {
+        self.view.send_if_modified(|view| {
+            let before = view.clone();
+            change(view);
+            *view != before
+        });
     }
 
     /// Keeps what plays here, and what comes after it. The player is told the options as
@@ -1226,18 +1239,18 @@ impl SpircTask {
         let from = state.current_track(|t| t.as_ref().map(TrackOrigin::of).unwrap_or_default());
         let last_of_list = state.last_of_list().map(|t| t.uri.clone());
 
-        let mut view = self.lock_view();
-        view.active = state.is_active();
-        view.context_uri = context_uri;
-        view.next = next;
-        view.current = current;
-        view.from = from;
-        view.last_of_list = last_of_list;
-        view.shuffle = shuffle;
-        view.repeat_context = repeat_context;
-        view.repeat_track = repeat_track;
-        view.stops_after_track = self.stop_after_track;
-        drop(view);
+        self.change_view(|view| {
+            view.active = state.is_active();
+            view.context_uri = context_uri;
+            view.next = next;
+            view.current = current;
+            view.from = from;
+            view.last_of_list = last_of_list;
+            view.shuffle = shuffle;
+            view.repeat_context = repeat_context;
+            view.repeat_track = repeat_track;
+            view.stops_after_track = self.stop_after_track;
+        });
 
         if self.connect_state.is_active() && self.told_options != Some(options) {
             self.told_options = Some(options);

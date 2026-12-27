@@ -93,7 +93,7 @@ fn task() -> (SpircTask, Spirc, PlayerEventChannel) {
     let told = player.get_player_event_channel();
     let mixer: Arc<dyn Mixer> = Arc::new(SoftMixer::open(MixerConfig::default()).unwrap());
 
-    let view = Arc::new(Mutex::new(SpircView::default()));
+    let view = watch::Sender::new(SpircView::default());
     let (commands, rx) = mpsc::unbounded_channel();
 
     let mut context_resolver = ContextResolver::new(session.clone());
@@ -189,7 +189,6 @@ impl Bench {
         let here = task.session.device_id().to_string();
         let real_player = task.player.clone();
         tokio::spawn(async move { task.serve().await });
-        spirc.activate().unwrap();
         let bench = Self {
             spirc,
             real_player,
@@ -383,6 +382,23 @@ async fn a_list_that_does_not_come_changes_nothing() {
         bench.settle().await;
         assert_eq!(bench.now(), 5);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_list_that_comes_makes_this_the_active_device() {
+    let mut bench = Bench::new().await;
+    let mut changes = bench.spirc.changes();
+    let request = LoadRequest::from_context_uri(LOST.into(), plain());
+    bench.spirc.load(request).unwrap();
+    let failed = changes.wait_for(|view| view.loads_failed == 1);
+    tokio::time::timeout(Duration::from_secs(8), failed)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!bench.view().active, "the phone keeps the music");
+    bench.plays(LIST, plain()).await;
+    assert!(bench.view().active);
+    assert_eq!(bench.now(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -753,6 +769,8 @@ async fn similar_songs_can_be_switched_while_the_list_plays() {
         task.load_track(true, 0).unwrap();
     })
     .await;
+    bench.spirc.activate().unwrap();
+    bench.settle().await;
     bench.sounds().await;
     assert_eq!(bench.next()[..5], [1, 2, 3, 100, 101]);
     bench.spirc.set_autoplay(Some(false)).unwrap();
@@ -822,6 +840,7 @@ async fn a_faster_episode_has_the_right_place() {
 #[tokio::test(start_paused = true)]
 async fn the_devices_of_the_account_are_known() {
     let bench = Bench::new().await;
+    bench.spirc.activate().unwrap();
     let device = |name: &str, can_play| DeviceInfo {
         name: name.into(),
         can_play,
