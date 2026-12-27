@@ -182,7 +182,9 @@ phone is the player, now playing and the play and skip keys are those of the pho
 pauses it; for a call it pauses itself. Its music goes through a cushion of 200 ms (`phone.music_buffer_ms`,
 [how it works](../crates/carlink-media/README.md#the-cushion-for-the-music-of-the-phone)), because packets
 come late when the antenna is busy. Pause, a call, the assistant and an app that takes over drop what
-waits there. Only this path is delayed. In a minute with holes the log has `holes in the sound of the phone`.
+waits there; after a pause on the phone this happens once its sound has ended too, because an app that never tells
+what it does may play on. Only this path is delayed. In a minute with holes the log has `holes in the sound of the
+phone`, and `the player of the phone's music fell behind` when `pw-cat` took less than it should.
 
 ### 3.4 Voice button to assistant
 
@@ -784,7 +786,7 @@ module; the summary below is what other crates may rely on.
 | `patience` | `Patience`, `Say`: a failure that is tried again is info at first and a warning only when it lasts |
 | `apps` | `AppId`, `AppInfo`, `MusicKind`, `MusicItem`, `MusicTarget`, `NowPlaying`, `MediaSource`, `VideoItem`, `VideoTarget`, `VideoStatus`, `SeekTo`, `CallState` (+ `waiting: Option<WaitingCall>`), `CallStatus`, `ContactsRead`, `Contact`, `PhoneNumber`, `PhoneLists`, `CallRecord`, `CallKind`, `SpotifyAccount`, `SignInState`, `SpotifyStatus`, `AssistantPhase`, `AssistantUiState`, `AssistantSpend` |
 | `music` | `MusicStatus { can: MusicAbilities, sleep, sound, next_rev, library_rev }`, `SleepTimer`, `SleepLeft`, `SoundSettings`, `SPEEDS`, `PlayOptions { shuffle, sort }`, `MusicSort`, `PageRequest { uri, from, sort, find, fresh }`, `MusicOrigin { List, Queue, Similar }`, `Lyrics`, `LyricLine`, `MusicDevice`, `DeviceKind`, `MusicSearches`. See "What the music screen may offer" in 5.5 |
-| `services` | traits `Navigator`, `MusicPlayer`, `VideoPlayer`, `Telephony`, `AppLauncher`, `VehicleDataSource`, `SpeechAudio`, `SpeechControl`, `LocalAudio`; `SpeechStream`, `SpeechRequest`, `SpeechKind`, `SpeechDirection`, `SpeechCloseReason`, `AudioNode`. Methods with a `NotSupported` default body: `Telephony::{reject_waiting, swap_calls, hang_up_all, read_lists}`, `AppLauncher::open_sign_in_page`, `LocalAudio::find_nodes_by_property`, `Navigator::{add_stop, remove_stops, route_options, choose_route, set_route_preferences, turn_map_with_car, report, progress}`, `AppLauncher::restart_all`, `MusicPlayer::restart` and everything of `MusicPlayer` that is not needed to play |
+| `services` | traits `Navigator`, `MusicPlayer`, `VideoPlayer`, `Telephony`, `AppLauncher`, `VehicleDataSource`, `SpeechAudio`, `SpeechControl`, `LocalAudio`; `SpeechStream`, `SpeechRequest`, `SpeechKind`, `SpeechDirection`, `SpeechCloseReason`, `AudioNode`. Methods with a `NotSupported` default body: `Telephony::{reject_waiting, swap_calls, hang_up_all, read_lists}`, `AppLauncher::open_sign_in_page`, `LocalAudio::find_nodes_by_property`, `Navigator::{add_stop, remove_stops, route_options, choose_route, set_route_preferences, turn_map_with_car, report, progress}`, `AppLauncher::restart_all`, `MusicPlayer::restart` and everything of `MusicPlayer` that is not needed to play. `LocalAudio::playback_short` falls back to `playback` |
 | `ipc` | `ShellCommand`, `ShellEvent`, `MusicCommand`, `VideoCommand`, `CallCommand`, `SpotifyCommand`, `PairingCommand`, `DestinationInput`, `PairingState`, `PairedDevice`, `SettingsSnapshot`; `encode_line`, `decode_line`, `LineBuffer`, `IPC_VERSION`, `MAX_LINE_BYTES` |
 | `event` | `CoreEvent`, `EventBus` (broadcast), `LinkPhase`, `LinkStatus`, `ToastLevel` |
 | `intro` | `IntroStep`, `GreetName`, the times that daemon and shell share; `SHOWN_NAME` in the root |
@@ -1110,7 +1112,7 @@ impl AudioGraph {
     pub async fn start(cfg: Arc<Config>, shutdown: Shutdown) -> Result<Arc<AudioGraph>, MediaError>;
     pub async fn link(&self, output_node: &str, input_node: &str) -> Result<(), MediaError>;
 }
-#[async_trait] impl LocalAudio for AudioGraph { /* capture, playback, find_nodes, find_nodes_by_property */ }
+#[async_trait] impl LocalAudio for AudioGraph { /* capture, playback, playback_short, find_nodes, find_nodes_by_property */ }
 
 pub mod cushion;        // Cushion: holds the music of the phone back and mends its holes (pure)
 pub struct Resampler;   // new(from: AudioFormat, to: AudioFormat); process(&PcmChunk) -> PcmChunk

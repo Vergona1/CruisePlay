@@ -210,9 +210,11 @@ and in, so that it does not click. The daemon plays from it by the clock (`carli
 | Grows | after a hole that was heard, by its length and 40 ms, up to 500 ms |
 | Shrinks | 10 ms every 30 s, once nothing has happened for 5 minutes |
 | Speed | at most 0.3 % faster or slower, for clocks that differ and for changes of the length |
-| Too much | more than 600 ms is cut to the wanted length, with a cross-fade |
+| Too much | more than 600 ms in the cushion is cut to the wanted length, with a cross-fade |
+| Behind it | normally 40 to 50 ms, at most about 170 ms (`LocalAudio::playback_short`; a pipe alone would hold 340 ms or more). When `pw-cat` falls behind, the sound waits in the cushion, where the speed evens it out |
 | Silence | silence in the music is used to correct the length at once |
-| Pause, another player, a call, the assistant | what waits is dropped with a fade of 5 ms |
+| Pause here, another player, a call, the assistant | what waits is dropped with a fade of 5 ms |
+| Pause on the phone | the same, as soon as its sound has ended too (60 ms without any). For a second after that, sound that comes late is not played, unless the phone says that it plays |
 
 **Limits.** A zero run counts as a hole only when the music on both sides breaks off hard. On made-up music that went
 through SBC and AAC, about 98 % of the holes were found and no hard stop of the music itself was taken for one. Real music and real

@@ -106,8 +106,8 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
   starts. Settings, Bluetooth has a switch for each, and one for Bluetooth itself.
 * **Music of the phone:** it is held back by 0.2 s so that short trouble on the radio is not heard. Set
   `music_buffer_ms` under `[phone]` to change that (`0` switches it off). `journalctl -u carlinkd | grep
-  'the phone streams'` names the codec, and `grep 'holes in the sound'` each minute with trouble. For
-  better quality see [AAC](#aac-for-the-music-of-the-phone).
+  'the phone streams'` names the codec, and `grep 'holes in the sound'` each minute with trouble. `grep
+  'fell behind'` finds trouble of the Pi itself. For better quality see [AAC](#aac-for-the-music-of-the-phone).
 * **Wi-Fi:** Settings, Wi-Fi on the car screen, or `sudo nmcli device wifi connect "NAME" --ask`.
   NetworkManager alone keeps the password. A network that cannot be joined is not kept, and the car
   goes back to the one before. When the router goes away and comes back, the car joins it again, for
