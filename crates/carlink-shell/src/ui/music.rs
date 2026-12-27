@@ -661,6 +661,10 @@ impl ShellApp {
             Spot::Choice(choice, _) => self.draw_choice(pen, l, a, choice, now_ms),
             Spot::Lyrics(_) => self.draw_lyrics(pen, l, a, now_ms),
         }
+        if !pen.ui.input(|i| i.pointer.primary_down()) {
+            // Whatever became of the song: without a finger nothing is held.
+            self.music.drag = None;
+        }
         self.motion.enter(ui, mark);
     }
 
