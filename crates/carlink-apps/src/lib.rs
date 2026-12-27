@@ -1244,6 +1244,10 @@ const PAUSE_BUDGET: Duration = Duration::from_secs(2);
 /// Pause between the end of an interruption and the music.
 const RESUME_DELAY: Duration = Duration::from_secs(1);
 
+/// How often it is looked whether something the driver asked for has started. When it
+/// fails, what was paused before goes on.
+const UNDECIDED_LOOK: Duration = Duration::from_millis(500);
+
 /// How long the players may take to go on after an interruption.
 const RESUME_BUDGET: Duration = Duration::from_secs(10);
 
@@ -1406,6 +1410,10 @@ async fn android_guard(
         }
         next = None;
         let pause = holders.any();
+        if !pause && ours && wishes.is_undecided() {
+            next = Some(tokio::time::Instant::now() + UNDECIDED_LOOK);
+            continue;
+        }
         if !pause && wishes.count() != asked {
             tracing::info!("Android's music stays paused: the driver chose something else");
             ours = false;
@@ -1443,7 +1451,7 @@ async fn android_guard(
 /// (spec 06 section 5). A player that does not answer, or is just starting something, is asked
 /// again until it is silent; after that the user may start it again. A new
 /// interruption cancels a pending resume, and so does what the driver asks a
-/// player for meanwhile. A dropped link to the car counts like an interruption for
+/// player for meanwhile, once it has started: what fails is no choice. A dropped link to the car counts like an interruption for
 /// [`LINK_BACK`]; after that the players stay paused. Calls are followed directly:
 /// [`CoreEvent::MediaInterrupted`] speaks for the car's audio stream and the
 /// assistant, which may both be done while a call goes on.
@@ -1494,6 +1502,10 @@ async fn media_guard(
             }
             _ = tokio::time::sleep_until(pause_at.unwrap_or(far)), if pause_at.is_some() => {}
             _ = tokio::time::sleep_until(resume_at.unwrap_or(far)), if resume_at.is_some() => {
+                if wishes.is_undecided() {
+                    resume_at = Some(tokio::time::Instant::now() + UNDECIDED_LOOK);
+                    continue;
+                }
                 resume_at = None;
                 let same = wishes.count() == asked;
                 let go_video = std::mem::take(&mut paused_video) && same;
@@ -2017,6 +2029,69 @@ mod tests {
         assert!(!g.step(link(LinkPhase::Backoff), 5).await);
         g.wishes.note();
         assert!(!g.step(link(LinkPhase::Streaming), 60).await);
+    }
+
+    /// Work for the players that takes 20 s.
+    async fn slow(works: bool) -> ServiceResult<()> {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        works
+            .then_some(())
+            .ok_or_else(|| ServiceError::not_found("no video matched"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn music_goes_on_when_what_was_asked_for_instead_fails() {
+        for works in [false, true] {
+            let g = Guarded::new().await;
+            assert!(!g.step(CoreEvent::MediaInterrupted(true), 5).await);
+            // The reply is over, and the video is looked for.
+            g.events.publish(CoreEvent::MediaInterrupted(false));
+            let wishes = g.wishes.clone();
+            let video = tokio::spawn(async move { wishes.unless_failed(slow(works)).await });
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let plays = || g.tape.plays.load(std::sync::atomic::Ordering::SeqCst);
+            assert!(!plays(), "nobody knows yet");
+            assert_eq!(video.await.unwrap().is_ok(), works);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(plays(), !works);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn music_goes_on_when_what_was_asked_for_instead_is_given_up() {
+        let g = Guarded::new().await;
+        assert!(!g.step(CoreEvent::MediaInterrupted(true), 5).await);
+        g.events.publish(CoreEvent::MediaInterrupted(false));
+        let work = g.wishes.unless_failed(slow(true));
+        let limit = Duration::from_secs(5);
+        assert!(tokio::time::timeout(limit, work).await.is_err());
+        assert_eq!(g.wishes.count(), 0);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(g.tape.plays.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_music_of_android_goes_on_when_the_video_fails() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let android = Arc::new(testkit::RecordingHost::ready());
+        let events = EventBus::new(16);
+        let (_handle, stop) = ShutdownHandle::new();
+        let wishes = Wishes::default();
+        tokio::spawn(android_guard(
+            events.clone(),
+            android.clone(),
+            wishes.clone(),
+            stop,
+        ));
+        tokio::task::yield_now().await;
+        android.music_plays.store(true, SeqCst);
+        events.publish(CoreEvent::MediaInterrupted(true));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!android.music_plays.load(SeqCst));
+        events.publish(CoreEvent::MediaInterrupted(false));
+        assert!(wishes.unless_failed(slow(false)).await.is_err());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(android.music_plays.load(SeqCst));
     }
 
     #[tokio::test(start_paused = true)]

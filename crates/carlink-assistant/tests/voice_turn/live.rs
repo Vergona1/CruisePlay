@@ -831,11 +831,34 @@ async fn requested_media_starts_after_the_car_stream_is_closed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_time_limit_ends_an_endless_reply_and_closes_the_car_first() {
+async fn the_time_limit_lets_the_reply_end_and_begins_no_new_turn() {
     let mut car = car(Start::Accept, &[(200, false), (500, true)], |cfg| {
-        cfg.assistant.max_session_s = 3;
+        cfg.assistant.max_session_s = 2;
     })
     .await;
+    let started = Instant::now();
+    let events = car
+        .drive(|service, _| async move {
+            service.until_voice(440).await;
+            while started.elapsed() < Duration::from_secs(4) {
+                assert!(service.all("session.close").is_empty(), "cut off");
+                service.say("and", 100);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            // Another turn would be waited for 20 s.
+            service.until_count("session.close", 1).await;
+        })
+        .await;
+    assert!(!events.iter().any(|e| is_error_with(e, "time limit")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_endless_reply_is_stopped_after_the_time_limit_and_closes_the_car_first() {
+    let mut car = car(Start::Accept, &[(200, false), (500, true)], |cfg| {
+        cfg.assistant.max_session_s = 2;
+    })
+    .await;
+    car.rt = car.rt.with_last_turn(Duration::from_secs(1));
     let started = Instant::now();
     let closes = Arc::clone(&car.h.closes);
     let events = car
