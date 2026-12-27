@@ -121,6 +121,8 @@ pub struct Coast {
     pub dry: bool,
     /// The driver wanted silence while nothing played. It does not go on by itself.
     pub paused: bool,
+    /// The song that did not come, and where in it to go on.
+    pub late: Option<(String, u32)>,
 }
 
 impl Coast {
@@ -153,6 +155,20 @@ impl Coast {
         self.next.push_front(song);
     }
 
+    /// This song did not come: another one plays first. It is put off once only, so that one
+    /// that never comes does not hold up the others.
+    pub fn put_off(&mut self, song: NextSong, position_ms: u32) {
+        if self.late.as_ref().is_some_and(|(uri, _)| *uri == song.uri) {
+            return;
+        }
+        self.late = Some((song.uri.clone(), position_ms));
+        // As a song of the queue it is not passed over by what is loaded.
+        self.next.push_front(NextSong {
+            origin: MusicOrigin::Queue,
+            ..song
+        });
+    }
+
     /// Goes to the next song that is there to its end. Without one the player is dry, and
     /// the next song stays the next.
     pub fn advance(&mut self, stock: &Stock) -> Option<NextSong> {
@@ -167,7 +183,8 @@ impl Coast {
     pub fn load_next(&self) -> Option<Load> {
         let mut then = self.clone();
         let song = then.take(0)?;
-        Some(then.load(&song, 0))
+        let late = self.late.as_ref().filter(|(uri, _)| *uri == song.uri);
+        Some(then.load(&song, late.map_or(0, |(_, at)| *at)))
     }
 
     /// Goes to one of the next songs. `false` when it is not among them.

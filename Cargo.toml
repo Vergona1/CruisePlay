@@ -115,6 +115,7 @@ librespot = { version = "0.8", default-features = false }
 
 # See the PATCHES.md in each.
 [patch.crates-io]
+librespot-audio = { path = "vendor/librespot-audio" }
 librespot-connect = { path = "vendor/librespot-connect" }
 librespot-playback = { path = "vendor/librespot-playback" }
 

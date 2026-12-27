@@ -38,6 +38,8 @@ struct Here {
     ahead: usize,
     prepared: Option<usize>,
     dry: bool,
+    /// The next song does not come since then, ms.
+    stuck_at: Option<u64>,
 }
 
 struct World {
@@ -47,6 +49,8 @@ struct World {
     look: Look,
     phone: Phone,
     here: Here,
+    /// Nothing can be loaded since then, ms.
+    fails_at: Option<u64>,
     /// The phone is the player of the car.
     phone_plays: bool,
     /// Spotify answers; the other song it plays when it was asked to move this one.
@@ -90,7 +94,9 @@ impl World {
                 ahead: 0,
                 prepared: None,
                 dry: false,
+                stuck_at: None,
             },
+            fails_at: None,
             phone_plays: true,
             answers: true,
             moves: true,
@@ -165,6 +171,8 @@ impl World {
                 .map(loaded)
                 .collect(),
             dry: here.dry,
+            silent: here.stuck_at.map(|at| Duration::from_millis(self.ms - at)),
+            failing: self.fails_at.map(|at| Duration::from_millis(self.ms - at)),
         };
         look
     }
@@ -196,7 +204,8 @@ impl World {
                 self.begin(song, *position_ms);
             }
             Act::TakeOver | Act::Say(_) => {}
-            Act::Hush => self.here.plays = false,
+            Act::Hush => (self.here.plays, self.here.stuck_at) = (false, None),
+            Act::GoOn if self.fails_at.is_some() => self.here.stuck_at = Some(self.ms),
             Act::GoOn if !self.here.dry => self.here.plays = true,
             Act::GoOn => {
                 self.here.dry = false;
@@ -248,6 +257,9 @@ impl World {
                         self.here.ahead -= 1;
                         self.here.song = self.here.song.map(|song| song + 1);
                         self.here.at_ms = 0;
+                    } else if self.fails_at.is_some() {
+                        // The connection does not know yet that it is gone.
+                        (self.here.plays, self.here.stuck_at) = (false, Some(self.ms));
                     } else {
                         // A silence that was chosen is none for want of songs.
                         let chosen = std::mem::take(&mut self.look.ends_here);
@@ -946,4 +958,50 @@ fn patchy_cover_does_not_send_the_music_to_and_fro() {
         world.done.clear();
     }
     assert!(moves <= 2, "{moves} moves in half an hour of patchy cover");
+}
+
+/// The Wi-Fi is there and the connection still counts as one, but nothing comes any more.
+#[test]
+fn a_loss_that_nobody_tells_still_ends_at_the_phone() {
+    for cued in [true, false] {
+        let mut world = World::moved();
+        let left = if cued { 90_000 } else { 20_000 };
+        world.here.at_ms = LENGTH - left;
+        world.fails_at = Some(world.ms);
+        world.run(120);
+        assert!(world.phone_plays && world.phone.plays, "{:?}", world.done);
+        assert_eq!(
+            world.count(&Act::Press(PhoneKey::Play)),
+            1 + usize::from(cued)
+        );
+        assert!(!world.here.plays && world.here.stuck_at.is_none());
+        assert_eq!(world.double, 0);
+        // The phone was ready at the end of the song, or came a moment after it.
+        let most = if cued { 2_000 } else { 12_000 };
+        assert!(world.silent <= most, "{cued}: {}", world.silent);
+    }
+}
+
+#[test]
+fn a_song_that_is_a_little_late_calls_nobody() {
+    let mut world = World::moved();
+    world.here.plays = false;
+    world.here.stuck_at = Some(world.ms);
+    world.run(8);
+    (world.here.plays, world.here.stuck_at) = (true, None);
+    world.run(30);
+    assert!(world.done.is_empty(), "{:?}", world.done);
+}
+
+/// It stays silent when the driver paused while nothing came.
+#[test]
+fn a_pause_in_the_silence_holds() {
+    let mut world = World::moved();
+    (world.here.plays, world.fails_at) = (false, Some(world.ms));
+    world.here.stuck_at = Some(world.ms);
+    world.run(5);
+    world.here.stuck_at = None;
+    world.look.wishes += 1;
+    world.run(120);
+    assert!(world.done.is_empty(), "{:?}", world.done);
 }

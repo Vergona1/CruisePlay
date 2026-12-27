@@ -495,3 +495,241 @@ async fn the_sound_that_is_told_is_one_that_spotify_has() {
         assert_eq!(similar(), known);
     }
 }
+
+/// A FLAC file of silence with a title, as small as one can be.
+fn silence(title: &str, seconds: u32) -> Vec<u8> {
+    const BLOCK: u32 = 4096;
+    let crc = |bytes: &[u8], width: u32, poly: u32| {
+        let mut crc = 0;
+        for byte in bytes {
+            crc ^= u32::from(*byte) << (width - 8);
+            for _ in 0..8 {
+                let carry = crc >> (width - 1) & 1;
+                crc = ((crc << 1) ^ (carry * poly)) & ((1 << width) - 1);
+            }
+        }
+        crc
+    };
+    let blocks = seconds * 44_100 / BLOCK + 1;
+    let mut flac = b"fLaC\0\0\0\x22".to_vec();
+    flac.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+    let about = 44_100_u64 << 44 | 1 << 41 | 15 << 36 | u64::from(blocks * BLOCK);
+    flac.extend(about.to_be_bytes());
+    flac.extend([0; 16]);
+    let tag = format!("TITLE={title}");
+    flac.extend([0x84, 0, 0, (tag.len() + 12) as u8, 0, 0, 0, 0, 1, 0, 0, 0]);
+    flac.extend((tag.len() as u32).to_le_bytes());
+    flac.extend(tag.as_bytes());
+    for number in 0..blocks {
+        let mut frame = vec![0xff, 0xf8, 0xc9, 0x18];
+        match number {
+            0..0x80 => frame.push(number as u8),
+            _ => frame.extend([0xc0 | (number >> 6) as u8, 0x80 | (number & 0x3f) as u8]),
+        }
+        frame.push(crc(&frame, 8, 0x07) as u8);
+        // Two channels that are always zero.
+        frame.extend([0; 6]);
+        let end = crc(&frame, 16, 0x8005) as u16;
+        frame.extend(end.to_be_bytes());
+        flac.extend(frame);
+    }
+    flac
+}
+
+/// Takes its time for the sound, 10 times faster than it would be heard.
+struct Paced;
+
+impl Sink for Paced {
+    fn write(&mut self, _: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+        std::thread::sleep(Duration::from_millis(9));
+        Ok(())
+    }
+}
+
+const SECONDS: u32 = 15;
+
+fn local(n: u32) -> String {
+    format!("spotify:local:::s{n}:{SECONDS}")
+}
+
+/// A device with a real player, and a network that takes everything and never answers.
+struct Outage {
+    device: ConnectDevice,
+    events: PlayerEventChannel,
+    _songs: tempfile::TempDir,
+    ticks: u32,
+    /// The titles that played.
+    played: Vec<String>,
+}
+
+impl Outage {
+    /// Song 1 plays, these are loaded after it, and `next` is the queue that was left.
+    async fn new(loaded: &[u32], next: &[String]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=5 {
+            let file = dir.path().join(format!("{n}.flac"));
+            std::fs::write(file, silence(&format!("s{n}"), SECONDS)).unwrap();
+        }
+        let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", deaf.local_addr().unwrap());
+        std::thread::spawn(move || deaf.incoming().collect::<Vec<_>>());
+        let session = SessionConfig {
+            proxy: Some(proxy.parse().unwrap()),
+            ..SessionConfig::default()
+        };
+        let config = PlayerConfig {
+            local_file_directories: vec![dir.path().into()],
+            ..PlayerConfig::default()
+        };
+        let session = Session::new(session, None);
+        let player = Player::new(config, session, Box::new(NoOpVolume), || {
+            Box::new(Paced) as Box<dyn Sink>
+        });
+        let bench = Bench::new();
+        let events = player.get_player_event_channel();
+        let ahead = loaded.iter().map(|n| SpotifyUri::from_uri(&local(*n)));
+        player.load(SpotifyUri::from_uri(&local(1)).unwrap(), true, 0);
+        player.preload_ahead(ahead.map(Result::unwrap).collect());
+        *lock(&bench.device.player) = Some(player);
+        let next = next.iter().map(|uri| NextSong {
+            uri: uri.clone(),
+            uid: None,
+            origin: MusicOrigin::List,
+        });
+        *lock(&bench.device.coast) = Some(Coast::new(Some(LIST.into()), next.collect()));
+        let mut outage = Self {
+            device: bench.device,
+            events,
+            _songs: dir,
+            ticks: 0,
+            played: Vec::new(),
+        };
+        outage.run(400).await;
+        assert_eq!(outage.played, ["s1"]);
+        assert_eq!(outage.device.stock().ahead.len(), loaded.len());
+        outage
+    }
+
+    /// What `follow_player` does.
+    async fn run(&mut self, ms: u32) {
+        for _ in 0..ms / 50 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            while let Ok(event) = self.events.try_recv() {
+                let begins = matches!(event, PlayerEvent::Playing { .. });
+                self.device.on_player(event);
+                if begins {
+                    self.played.push(self.device.now().unwrap().title);
+                }
+            }
+            self.ticks += 1;
+            if self.ticks.is_multiple_of(20) {
+                self.device.listen();
+            }
+            if self.ticks.is_multiple_of(100) {
+                self.device.look_after();
+            }
+        }
+    }
+
+    fn load(&self, uri: &str) {
+        let player = lock(&self.device.player).clone().unwrap();
+        player.load(SpotifyUri::from_uri(uri).unwrap(), true, 0);
+    }
+}
+
+/// Before, the music stood still until the driver did something about it.
+#[tokio::test]
+async fn a_loaded_song_plays_when_the_next_one_does_not_come() {
+    let mut outage = Outage::new(&[2, 3], &[uri(9), local(2), local(3)]).await;
+    // The song is over before anybody knows that the connection is.
+    outage.device.ended.store(true, Ordering::SeqCst);
+    outage.load(&uri(9));
+    outage.run(2_000).await;
+    assert!(!outage.device.gives_up(true), "it may still come");
+    assert_eq!(outage.played, ["s1"]);
+    outage.run(4_000).await;
+    assert_eq!(outage.played[..2], ["s1", "s2"]);
+    let coast = lock(&outage.device.coast).clone().unwrap();
+    assert_eq!(coast.following().unwrap().uri, uri(9), "it is not lost");
+    outage.run(2_500).await;
+    assert_eq!(outage.played, ["s1", "s2", "s3"]);
+    // Nothing more is loaded: the phone may take over, and nothing begins by itself.
+    outage.run(2_500).await;
+    assert!(outage.device.stock().dry && !outage.device.now().unwrap().playing);
+    assert!(outage.device.awaited().is_none());
+    // The end of it does not wait for what is still asked for.
+    let begin = Instant::now();
+    drop(lock(&outage.device.player).take());
+    assert!(begin.elapsed() < Duration::from_secs(3));
+}
+
+/// The connection still says that it is there.
+#[tokio::test]
+async fn a_connection_that_brings_no_song_is_given_up_only_for_a_loaded_one() {
+    for loaded in [&[2][..], &[]] {
+        let outage = &mut Outage::new(loaded, &[local(2)]).await;
+        *lock(&outage.device.coast) = None;
+        outage.load(&uri(9));
+        outage.run(5_500).await;
+        assert!(
+            outage.device.now().unwrap().playing,
+            "it was chosen, so it gets longer"
+        );
+        assert!(!outage.device.gives_up(true));
+        outage.run(6_000).await;
+        assert_eq!(outage.device.gives_up(true), !loaded.is_empty());
+        assert!(!outage.device.now().unwrap().playing, "nothing sounds");
+        let silent = outage.device.stock().silent.unwrap();
+        assert!(silent >= Duration::from_secs(10));
+    }
+}
+
+#[tokio::test]
+async fn back_and_forward_work_with_what_is_loaded() {
+    let mut outage = Outage::new(&[2, 3], &[local(2), local(3), uri(9)]).await;
+    let send = |outage: &Outage, command| outage.device.send(command);
+    send(&outage, LocalCommand::Next).unwrap();
+    outage.run(200).await;
+    assert_eq!(outage.played, ["s1", "s2"]);
+    send(&outage, LocalCommand::Previous).unwrap();
+    outage.run(200).await;
+    assert_eq!(outage.played, ["s1", "s2", "s1"]);
+    let next = |outage: &Outage| {
+        let state = outage.device.state.borrow();
+        state.next.iter().map(|n| n.uri.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(next(&outage), [local(2), local(3), uri(9)]);
+    // Further on in a song it goes back to its start.
+    outage.run(400).await;
+    let mut now = outage.device.now().unwrap();
+    now.position_ms = Some(5_000);
+    lock(&outage.device.playback).moved(5_000, true);
+    send(&outage, LocalCommand::Previous).unwrap();
+    outage.run(100).await;
+    assert_eq!(outage.device.now().unwrap().title, "s1");
+    for _ in 0..2 {
+        send(&outage, LocalCommand::Next).unwrap();
+        outage.run(200).await;
+    }
+    assert_eq!(outage.played, ["s1", "s2", "s1", "s2", "s3"]);
+    assert!(
+        send(&outage, LocalCommand::Next).is_err(),
+        "nothing is left"
+    );
+    assert!(outage.device.now().unwrap().playing);
+}
+
+/// Before, the songs that were loaded were thrown away for the one that was prepared.
+#[tokio::test]
+async fn a_song_that_is_prepared_costs_nothing_that_is_loaded() {
+    let mut outage = Outage::new(&[2, 3], &[]).await;
+    lock(&outage.device.playback).moved(9_000, true);
+    outage.device.load_ahead(vec![local(2), local(3), local(4)]);
+    outage.run(1_000).await;
+    assert_eq!(outage.device.stock().ahead.len(), 3);
+    outage.device.prepare(&local(5));
+    outage.run(1_000).await;
+    let ahead = outage.device.stock().ahead;
+    let ahead: Vec<_> = ahead.into_iter().map(|song| song.uri).collect();
+    assert_eq!(ahead, [5, 2, 3, 4].map(local));
+}

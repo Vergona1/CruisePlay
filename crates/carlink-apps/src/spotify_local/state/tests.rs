@@ -87,6 +87,36 @@ fn what_the_events_lack_is_added_to_the_same_song_only() {
     assert!(state.learned(&track).is_none());
 }
 
+/// The song that did not come is the first one of the new connection, and only once.
+#[test]
+fn a_song_that_does_not_come_is_put_off_and_not_lost() {
+    let stock = |uris: &[&str]| Stock {
+        ahead: uris
+            .iter()
+            .map(|uri| Loaded {
+                uri: (*uri).into(),
+                whole: true,
+                ..Loaded::default()
+            })
+            .collect(),
+        ..Stock::default()
+    };
+    let next = ["l3", "l4", "l5"].map(|uri| song(uri, MusicOrigin::List));
+    let mut coast = Coast::new(Some(LIST.into()), next.into());
+    coast.last_of_list = Some("l2".into());
+    coast.put_off(song("l2", MusicOrigin::List), 40_000);
+    assert_eq!(coast.advance(&stock(&["l4"])).unwrap().uri, "l4");
+    let load = coast.load_next().unwrap();
+    assert_eq!(load.queued.as_deref(), Some("l2"));
+    assert_eq!(load.track.as_deref(), Some("l4"), "the list goes on here");
+    assert_eq!(load.position_ms, 40_000);
+    // It did not come again.
+    coast.next.pop_front();
+    coast.put_off(song("l2", MusicOrigin::List), 0);
+    assert_eq!(coast.following().unwrap().uri, "l5");
+    assert_eq!(coast.load_next().unwrap().position_ms, 0);
+}
+
 #[test]
 fn without_a_connection_the_loaded_songs_play_in_their_order() {
     let loaded = |uri: &str, whole| Loaded {
@@ -97,7 +127,7 @@ fn without_a_connection_the_loaded_songs_play_in_their_order() {
     let stock = Stock {
         playing: Some(loaded("a", true)),
         ahead: vec![loaded("b", true), loaded("c", true), loaded("d", false)],
-        dry: false,
+        ..Stock::default()
     };
     assert!(stock.has("a") && !stock.has("d") && stock.goes_on());
     let list = |uris: &[&str]| {

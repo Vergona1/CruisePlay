@@ -39,6 +39,9 @@ const RETURNS: (Duration, Duration) = (Duration::from_secs(60), Duration::from_s
 const SOON: Duration = Duration::from_secs(600);
 /// A shorter loss is no loss.
 const LOST: Duration = Duration::from_secs(10);
+/// Without any of the bytes that are asked for this long, the internet is gone, whatever the
+/// Wi-Fi and the connection say. A dead one may take minutes to show.
+const NOTHING_COMES: Duration = Duration::from_secs(30);
 /// For the answer of Spotify, to load the song, and to play it.
 const ANSWER: Duration = Duration::from_secs(10);
 const LOAD: Duration = Duration::from_secs(30);
@@ -117,7 +120,20 @@ pub struct Look {
 
 impl Look {
     fn plays_here(&self) -> bool {
-        self.here.as_ref().is_some_and(|now| now.playing)
+        !self.is_silent() && self.here.as_ref().is_some_and(|now| now.playing)
+    }
+
+    /// The song that is to play here does not come.
+    fn is_silent(&self) -> bool {
+        self.stock.silent.is_some_and(|silent| silent >= LOST)
+    }
+
+    /// How long nothing has come from Spotify, when that is more than a hiccup.
+    fn nothing_for(&self) -> Option<Duration> {
+        let stock = &self.stock;
+        let failing = stock.failing.filter(|failing| *failing >= NOTHING_COMES);
+        let silent = stock.silent.filter(|_| self.is_silent());
+        failing.max(silent)
     }
 
     /// What is left of the song here, ms.
@@ -302,6 +318,10 @@ impl Handover {
         self.follow(now, look);
         let mut acts = Vec::from_iter(self.stop_late(now, look));
         acts.extend(self.sleeps(look));
+        if self.lost && look.phone_plays && look.is_silent() {
+            // The phone has the music, and what may still come here is not to sound beside it.
+            acts.push(Act::Hush);
+        }
         acts.extend(self.decide(now, look, answer));
         acts
     }
@@ -414,12 +434,15 @@ impl Handover {
 
     /// Keeps what later decisions need.
     fn follow(&mut self, now: Instant, look: &Look) {
-        if look.online && look.internet != Some(false) {
+        let nothing_for = look.nothing_for();
+        if look.online && look.internet != Some(false) && nothing_for.is_none() {
             self.bad_since = None;
             self.good_since.get_or_insert(now);
         } else {
             self.good_since = None;
-            self.bad_since.get_or_insert(now);
+            let since = now.checked_sub(nothing_for.unwrap_or_default());
+            let since = since.unwrap_or(now);
+            self.bad_since = Some(self.bad_since.map_or(since, |at| at.min(since)));
         }
 
         if look.car {
@@ -468,7 +491,7 @@ impl Handover {
         }
         if look.plays_here() {
             (self.dry, self.dry_done) = (None, false);
-        } else if look.stock.dry {
+        } else if look.stock.dry || look.is_silent() {
             self.dry.get_or_insert((now, look.wishes));
         }
     }
@@ -504,10 +527,19 @@ impl Handover {
             self.lost = true;
             let soon = self.moved.is_some_and(|at| now < at + SOON);
             self.flips = if soon { self.flips + 1 } else { 0 };
-            tracing::info!("no internet and the last loaded song: the phone takes over");
+            let silent = look.is_silent();
+            tracing::info!(
+                silent,
+                "no internet and the last loaded song: the phone takes over"
+            );
             self.late = None;
             self.stage = Stage::Starting { since: now };
-            return vec![Act::Press(PhoneKey::Play)];
+            let mut acts = vec![Act::Press(PhoneKey::Play)];
+            if silent {
+                // What still may come here is not to sound beside the phone.
+                acts.push(Act::Hush);
+            }
+            return acts;
         }
         if self.dry.is_some() && !look.phone_plays && self.good_for(now) >= SETTLED {
             let wanted = self.is_missed(now, look);

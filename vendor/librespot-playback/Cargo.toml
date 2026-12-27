@@ -178,8 +178,10 @@ version = "2"
 [dependencies.tokio]
 version = "1"
 features = [
+    "macros",
     "rt-multi-thread",
     "sync",
+    "time",
 ]
 
 [dependencies.zerocopy]

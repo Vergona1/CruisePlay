@@ -82,7 +82,8 @@ Read from the `carlink-core` TOML config. Sections used here:
   `page_scale_pct`, `dark`, `close_after_min`
 - `[apps.spotify]` `enabled`, `client_id`, `redirect_uri`, `refresh_token_file`,
   `api_base`, `accounts_base`, `device_name`, `market`, `connect_device`,
-  `bitrate_kbps`, `same_loudness`, `similar_songs`, `poll_interval_ms`
+  `bitrate_kbps`, `same_loudness`, `similar_songs`, `ahead_minutes`, `ahead_max_mb`,
+  `poll_interval_ms`
 - `[media]` `wayland_display`, `xdg_runtime_dir` (environment of Chromium and
   `waydroid`), `pw_cat_path`, `media_sink` (audio of the Connect device)
 - `[general]` `data_dir` (the Connect device keeps its state in `<data_dir>/spotify`)
@@ -693,14 +694,29 @@ A list that cannot be had changes nothing: what played goes on, and the screen g
 also so right after a new connection, while the old song still plays from the store: its queue is kept until the new
 music is there.
 
-Without internet the player goes on: while a song plays, the next 6 of its list are loaded
-(from 8 s into the song, one after the other, about 2.4 MB a minute at 320 kbit/s, in
-temporary files that go away with the song). A song counts only when it is there to its end. How many are there
-when the connection breaks depends on how long it was up; with 4 minutes a song all
-of them are about 24 minutes. When they are over the player is silent, its last song stays on the screen, and
-`carlinkd` starts the phone shortly before (`handover.rs`). A new connection takes
-the list back at the start of the next song. Nothing of this has met Spotify's servers or a real
-loss of the network yet.
+**Music without internet.** Everything here is CODE: it was tried on a PC with a real player, short
+sounds and a network that takes requests and never answers, not with Spotify's servers or a real outage.
+
+- *Loading.* From 8 s into a song the next ones are loaded, one after the other, until about an hour
+  is there (`ahead_minutes`). The first three come as fast as they can, the others with pauses. At 320 kbit/s an
+  hour is about 145 MB. All loaded songs together take `ahead_max_mb` at most, and never more than 50 songs.
+- *Where they lie.* Encrypted in a private directory in memory (`connect/room.rs`), never on the card, and
+  gone with the song. With less than 1.5 GB of free memory nothing more is loaded, and below 1 GB the farthest songs
+  go. Without a directory in memory only two songs are loaded.
+- *A request that never gets an answer* is given up after 10 s and made again. A song that stands still for 25 s
+  is opened anew, and the ones after it go on. A song that is only late is asked for again and again: only a real
+  "no" passes it over.
+- *The end of a song.* The next one is mostly there already, whatever the connection says. If it does not come for
+  4 s, a loaded one plays, and the connection counts as lost. A song that somebody chose gets 10 s. The song
+  that did not come is the first one after a new connection.
+- *Without a connection* skipping forward works within what is loaded, and back to the last four songs that were
+  played to their end or skipped. A new connection takes the list back at the start of the next song, and until then
+  it already loads more.
+- *When nothing more is loaded* the player is silent, its last song stays on the screen, and `carlinkd` starts the
+  phone shortly before (`handover.rs`), also when nobody has noticed yet that the internet is gone.
+
+The log tells it in numbers: "songs loaded ahead", "the next song does not come", "Spotify lost its connection" and
+"Spotify is connected again".
 
 The `librespot` feature is **off by default**. Its TLS stack (`ring`) needs a
 C compiler for the target, which the development machine does not have for

@@ -300,6 +300,8 @@ device_name = "Bronco"
 connect_device = true
 bitrate_kbps = 320
 same_loudness = false
+ahead_minutes = 60
+ahead_max_mb = 256
 poll_interval_ms = 2000
 market = "US"
 

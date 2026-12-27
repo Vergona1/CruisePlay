@@ -284,6 +284,10 @@ pub struct Stock {
     pub ahead: Vec<Loaded>,
     /// The connection is gone, and what was loaded is over.
     pub dry: bool,
+    /// So long nothing sounds, because the song that is to play does not come.
+    pub silent: Option<Duration>,
+    /// So long nothing comes of what is to be loaded, whatever the connection says.
+    pub failing: Option<Duration>,
 }
 
 impl Stock {

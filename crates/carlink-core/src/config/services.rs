@@ -562,6 +562,11 @@ pub struct SpotifyConfig {
     /// Similar songs follow when a list is over. Without it the switch of the account
     /// counts.
     pub similar_songs: Option<bool>,
+    /// Minutes of music that are loaded ahead, for a drive without internet. 0: only the
+    /// next song, shortly before it is needed.
+    pub ahead_minutes: u32,
+    /// Memory that all loaded songs may take, MB. An hour at 320 kbit/s is about 145 MB.
+    pub ahead_max_mb: u32,
     /// Poll interval for now-playing while music plays, ms.
     pub poll_interval_ms: u64,
     /// Market for searches (ISO 3166-1 alpha-2).
@@ -582,6 +587,8 @@ impl Default for SpotifyConfig {
             bitrate_kbps: 320,
             same_loudness: false,
             similar_songs: None,
+            ahead_minutes: 60,
+            ahead_max_mb: 256,
             poll_interval_ms: 2_000,
             market: "US".into(),
         }

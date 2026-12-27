@@ -70,7 +70,9 @@ use librespot_playback::convert::Converter;
 use librespot_playback::decoder::AudioPacket;
 use librespot_playback::mixer::softmixer::SoftMixer;
 use librespot_playback::mixer::{Mixer, MixerConfig, NoOpVolume};
-use librespot_playback::player::{LoadedSong, Player, PlayerEvent, PlayerEventChannel};
+use librespot_playback::player::{
+    Awaited, LoadedSong, LoadedSongs, Player, PlayerEvent, PlayerEventChannel,
+};
 use librespot_protocol::authentication::AuthenticationType;
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -96,6 +98,10 @@ use crate::spotify_pages::{Catalog, PLAYING_COVER, TrackRecord, best_picture};
 use crate::spotify_pictures::picture_address;
 use crate::way_out::{WayOut, way_out};
 
+mod room;
+
+use room::Room;
+
 /// How long a stopping `pw-cat` gets to play out its buffer before it is killed.
 const SINK_DRAIN: Duration = Duration::from_millis(300);
 
@@ -105,18 +111,29 @@ const PROOF_POLL: Duration = Duration::from_secs(1);
 /// How often the way to Spotify is looked at.
 const LINE_POLL: Duration = Duration::from_secs(2);
 
-/// How many songs are loaded after the one that plays. They lie in memory (`/tmp`), about
-/// 2.4 MB a minute at the best quality.
-const AHEAD: usize = 6;
-
 /// How long a song plays before the next ones are loaded: not for every one that is skipped.
 const AHEAD_AFTER_MS: u64 = 8_000;
 
 /// How often the loading ahead is looked after.
 const CARE: Duration = Duration::from_secs(5);
 
-/// How long a new session may take to start the next song after the connection was lost.
+/// How long a new session may take to start the next song after the connection was lost, and
+/// how long when nothing else is loaded.
 const ADOPT_WAIT: Duration = Duration::from_secs(6);
+const ADOPT_ALONE: Duration = Duration::from_secs(20);
+
+/// How often it is looked whether something sounds.
+const LISTEN: Duration = Duration::from_secs(1);
+
+/// How long the next song may be late, and one that somebody chose, before a loaded one plays.
+const LATE: Duration = Duration::from_secs(4);
+const CHOSEN_LATE: Duration = Duration::from_secs(10);
+
+/// Previous goes to the song before only this early in a song, as Spotify does.
+const BACK_WITHIN_MS: u64 = 3_000;
+
+/// The store is told in the log when it did not change for this long.
+const STEADY: Duration = Duration::from_secs(20);
 
 /// How long another device may take to go on with the music.
 const HAND_OVER: Duration = Duration::from_secs(10);
@@ -298,6 +315,35 @@ struct Fresh {
 /// Without Spotify for longer than this it is worth a warning.
 const NETWORK_PATIENCE: Duration = Duration::from_secs(120);
 
+/// The store of songs, in numbers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Count {
+    songs: usize,
+    minutes: u64,
+    mb: usize,
+    failing: bool,
+}
+
+impl Count {
+    fn of(songs: &LoadedSongs) -> Self {
+        let whole = || songs.ahead.iter().filter(|song| song.is_whole());
+        let ms: u64 = whole().map(|song| u64::from(song.duration_ms)).sum();
+        Self {
+            songs: whole().count(),
+            minutes: ms / 60_000,
+            mb: whole().map(LoadedSong::size).sum::<usize>() >> 20,
+            failing: (songs.failing_since).is_some_and(|at| at.elapsed() >= STEADY),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Logged {
+    told: Count,
+    /// Another one since then.
+    now: Option<(Count, Instant)>,
+}
+
 /// The Connect device. Cheap to share.
 pub(crate) struct ConnectDevice {
     cfg: Arc<Config>,
@@ -324,6 +370,14 @@ pub(crate) struct ConnectDevice {
     players: mpsc::UnboundedSender<PlayerEventChannel>,
     /// The player itself ended.
     broken: Notify,
+    /// The connection says nothing, and nobody has told it yet.
+    silent: Notify,
+    /// Where the loaded songs lie.
+    room: Room,
+    /// The songs that are to be loaded, as the player was told last.
+    wanted: Mutex<Vec<String>>,
+    /// What the log knows about the store.
+    logged: Mutex<Logged>,
     /// Set from the loss of the connection until Spotify has the queue again.
     coast: Mutex<Option<Coast>>,
     /// A new session was asked to go on, and with what if it does not.
@@ -392,6 +446,10 @@ impl ConnectDevice {
             player: Mutex::new(None),
             players,
             broken: Notify::new(),
+            silent: Notify::new(),
+            room: Room::find(cfg.media.xdg_runtime_dir.as_deref()),
+            wanted: Mutex::default(),
+            logged: Mutex::default(),
             coast: Mutex::new(None),
             adopting: Mutex::new(None),
             chosen: Mutex::new(None),
@@ -862,6 +920,7 @@ impl ConnectDevice {
         let spotify_cfg = &self.cfg.apps.spotify;
         let session_config = SessionConfig {
             device_id: plan::device_id(&spotify_cfg.device_name),
+            tmp_dir: self.room.dir.clone(),
             ..SessionConfig::default()
         };
         let session = Session::new(session_config, None);
@@ -935,6 +994,8 @@ impl ConnectDevice {
         let mut line = tokio::time::interval(LINE_POLL);
         line.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut way = WayOut::default();
+        // What was said about the connection before does not end this one.
+        let _ = tokio::time::timeout(Duration::ZERO, self.silent.notified()).await;
         loop {
             tokio::select! {
                 Ok(()) = changes.changed() => {
@@ -1009,6 +1070,10 @@ impl ConnectDevice {
                     session.shutdown();
                     return SessionEnd::Lost;
                 }
+                _ = self.silent.notified() => {
+                    session.shutdown();
+                    return SessionEnd::Lost;
+                }
             }
         }
     }
@@ -1037,6 +1102,10 @@ impl ConnectDevice {
             move || Box::new(PwCatSink::new(program, &target, env)) as Box<dyn Sink>,
         );
         player.set_episode_speed(lock(&self.playback).speed());
+        let spotify = &self.cfg.apps.spotify;
+        let limits = (self.room).limits(spotify.ahead_minutes, spotify.ahead_max_mb);
+        player.set_ahead(limits);
+        lock(&self.wanted).clear();
         let _ = self.players.send(player.get_player_event_channel());
         *kept = Some(Arc::clone(&player));
         player
@@ -1194,9 +1263,18 @@ impl ConnectDevice {
             let dry = coast.as_ref().is_some_and(|coast| coast.dry);
             drop(coast);
             if coasts {
-                tracing::info!("Spotify lost its connection; what is loaded plays on");
+                let count = self.count();
+                tracing::info!(
+                    songs = count.songs,
+                    minutes = count.minutes,
+                    mb = count.mb,
+                    "Spotify lost its connection; what is loaded plays on"
+                );
                 // Each try to connect ends here: what is over stays over.
-                if self.ended.load(Ordering::SeqCst) && !dry {
+                if dry {
+                } else if let Some(late) = self.awaited() {
+                    self.leave(late);
+                } else if self.ended.load(Ordering::SeqCst) {
                     self.advance(None);
                 }
                 return;
@@ -1227,11 +1305,14 @@ impl ConnectDevice {
         let mut open = false;
         let mut care = tokio::time::interval(CARE);
         care.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut listen = tokio::time::interval(LISTEN);
+        listen.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = shutdown.wait() => return,
                 Some(new) = players.recv() => (events, open) = (new, true),
                 _ = care.tick() => self.look_after(),
+                _ = listen.tick() => self.listen(),
                 event = events.recv(), if open => {
                     let Some(event) = event else {
                         open = false;
@@ -1246,17 +1327,106 @@ impl ConnectDevice {
         }
     }
 
+    /// The song that is to play and does not come.
+    fn awaited(&self) -> Option<Awaited> {
+        let songs = lock(&self.player).as_ref()?.loaded();
+        songs.awaited.filter(|song| song.play)
+    }
+
+    fn count(&self) -> Count {
+        let songs = lock(&self.player).as_ref().map(|p| p.loaded());
+        Count::of(&songs.unwrap_or_default())
+    }
+
+    /// Nothing sounds, because a song does not come: a loaded one plays instead. A dead
+    /// connection may take minutes to say so.
+    fn listen(&self) {
+        let online = lock(&self.spirc).is_some();
+        if self.gives_up(online) {
+            self.silent.notify_one();
+        }
+    }
+
+    /// Whether a connection that is there does not bring the next song.
+    fn gives_up(&self, online: bool) -> bool {
+        let Some(late) = self.awaited() else {
+            return false;
+        };
+        let known = lock(&self.playback).now().and_then(|now| now.uri);
+        // It broke off, or the one before was over: nobody waits for just this one.
+        let follows = self.ended.load(Ordering::SeqCst) || known == late.uri.to_uri().ok();
+        let since = late.since.elapsed();
+        if since < if follows { LATE } else { CHOSEN_LATE } {
+            return false;
+        }
+        // The screen is not to say that it plays.
+        let silent = {
+            let mut state = lock(&self.playback);
+            let now = state.now().filter(|now| now.playing);
+            now.and_then(|now| {
+                let at = u32::try_from(now.position_ms.unwrap_or(0)).unwrap_or(0);
+                state.moved(at, false)
+            })
+        };
+        if silent.is_some() {
+            let count = self.count();
+            tracing::info!(
+                seconds = since.as_secs(),
+                online,
+                songs = count.songs,
+                "the next song does not come"
+            );
+            self.tell(silent);
+            self.set_playing(false);
+        }
+        if lock(&self.adopting).is_some() {
+            // See `look_after`.
+            return false;
+        }
+        if online {
+            return self.stock().goes_on();
+        }
+        if lock(&self.coast).as_ref().is_some_and(|coast| !coast.dry) {
+            self.leave(late);
+        }
+        false
+    }
+
+    /// Plays what is loaded in place of a song that does not come.
+    fn leave(&self, late: Awaited) {
+        if let (Some(coast), Ok(uri)) = (lock(&self.coast).as_mut(), late.uri.to_uri()) {
+            let song = NextSong {
+                uri,
+                uid: None,
+                origin: MusicOrigin::List,
+            };
+            coast.put_off(song, late.position_ms);
+        }
+        self.advance(None);
+    }
+
     /// Loads the next songs, and sees that music goes on after a new connection.
     fn look_after(&self) {
+        self.log_store();
+        // A song that is on its way is better than none.
+        let alone = self.awaited().is_some() && !self.stock().goes_on();
+        let wait = if alone { ADOPT_ALONE } else { ADOPT_WAIT };
         let late = {
             let mut adopting = lock(&self.adopting);
-            let late = |(at, _): &mut (Instant, Coast)| at.elapsed() >= ADOPT_WAIT;
+            let late = |(at, _): &mut (Instant, Coast)| at.elapsed() >= wait;
             adopting.take_if(late).map(|(_, coast)| coast)
         };
         if let Some(coast) = late {
             // It answered at first and then did not. What is loaded goes on.
             *lock(&self.coast) = Some(coast);
-            if self.ended.load(Ordering::SeqCst) {
+            if let Some(late) = self.awaited() {
+                if lock(&self.spirc).is_some() {
+                    // It has the queue and does not bring the song: it counts as lost.
+                    self.silent.notify_one();
+                } else {
+                    self.leave(late);
+                }
+            } else if self.ended.load(Ordering::SeqCst) {
                 self.advance(None);
             } else if let Some(player) = lock(&self.player).as_ref() {
                 // It was paused in the middle of a song.
@@ -1268,23 +1438,61 @@ impl ConnectDevice {
             return;
         };
         self.settle(&view);
+        // The old queue still counts until the session has it.
+        let coast = lock(&self.coast).as_ref().map(|coast| {
+            let next = coast.next.iter();
+            next.map(|song| song.uri.clone()).collect::<Vec<_>>()
+        });
+        let next = match coast {
+            Some(next) => next,
+            None if view.active => view.next.into_iter().map(|song| song.uri).collect(),
+            None => return,
+        };
+        self.load_ahead(next);
+    }
+
+    /// Tells the player which songs come next.
+    fn load_ahead(&self, next: Vec<String>) {
         let plays = lock(&self.playback).now().is_some_and(|now| {
             now.playing && now.position_ms.is_some_and(|at| at >= AHEAD_AFTER_MS)
         });
-        if !view.active || !plays || lock(&self.coast).is_some() {
+        let mut wanted = lock(&self.wanted);
+        if self.cfg.apps.spotify.ahead_minutes == 0 || !plays || next.is_empty() || *wanted == next
+        {
             return;
         }
-        let stock = self.stock();
-        let mut next = view.next;
-        next.truncate(AHEAD);
-        if next.iter().all(|t| stock.has(&t.uri)) {
-            return;
-        }
-        let next = next
-            .iter()
-            .filter_map(|t| SpotifyUri::from_uri(&t.uri).ok());
         if let Some(player) = lock(&self.player).as_ref() {
-            player.preload_ahead(next.collect());
+            let uris = next.iter().filter_map(|uri| SpotifyUri::from_uri(uri).ok());
+            player.preload_ahead(uris.collect());
+            *wanted = next;
+        }
+    }
+
+    /// The store in numbers, whenever it stands still.
+    fn log_store(&self) {
+        let count = self.count();
+        let mut logged = lock(&self.logged);
+        if count == logged.told {
+            logged.now = None;
+            return;
+        }
+        match logged.now {
+            Some((now, at)) if now == count => {
+                if at.elapsed() >= STEADY {
+                    *logged = Logged {
+                        told: count,
+                        now: None,
+                    };
+                    tracing::info!(
+                        songs = count.songs,
+                        minutes = count.minutes,
+                        mb = count.mb,
+                        failing = count.failing,
+                        "songs loaded ahead"
+                    );
+                }
+            }
+            _ => logged.now = Some((count, Instant::now())),
         }
     }
 
@@ -1438,7 +1646,8 @@ impl ConnectDevice {
 
     /// Gives the queue back to Spotify.
     fn adopt(&self, spirc: &Spirc, load: Load) {
-        tracing::info!("Spotify is connected again and goes on");
+        let songs = self.count().songs;
+        tracing::info!(songs, "Spotify is connected again and goes on");
         if let Err(e) = self.load(spirc, load) {
             tracing::debug!(kind = ?e.kind, "the new session did not take the queue");
         }
@@ -1457,6 +1666,12 @@ impl ConnectDevice {
                 .publish(CoreEvent::NowPlaying(Some(Arc::new(now))));
         }
         self.set_playing(false);
+        if self.awaited().is_some()
+            && let Some(player) = lock(&self.player).as_ref()
+        {
+            // It does not begin by itself when the phone has taken over.
+            player.pause();
+        }
     }
 
     /// Does what it can without Spotify, or with a session that does not have the queue yet.
@@ -1517,7 +1732,10 @@ impl ConnectDevice {
             }
             LocalCommand::Pause => player.pause(),
             LocalCommand::Seek(ms) => player.seek(*ms),
-            LocalCommand::Previous => player.seek(0),
+            LocalCommand::Previous => match self.song_before() {
+                Some(before) => self.go_back(spirc, &before),
+                None => player.seek(0),
+            },
             LocalCommand::Next if spirc.is_none() && !self.stock().goes_on() => {
                 return Some(Err(over()));
             }
@@ -1561,6 +1779,39 @@ impl ConnectDevice {
             _ => return None,
         }
         Some(Ok(()))
+    }
+
+    /// The song that was played before this one, if this one has just begun.
+    fn song_before(&self) -> Option<NextSong> {
+        let now = lock(&self.playback).now()?;
+        if now.position_ms.is_none_or(|at| at > BACK_WITHIN_MS) {
+            return None;
+        }
+        let songs = lock(&self.player).as_ref()?.loaded();
+        let before = songs.behind.last()?.uri.to_uri().ok()?;
+        Some(NextSong {
+            uri: before,
+            uid: None,
+            origin: MusicOrigin::List,
+        })
+    }
+
+    /// Goes back to this song. The one that plays now comes after it.
+    fn go_back(&self, spirc: Option<&Spirc>, before: &NextSong) {
+        let now = self.current_song();
+        let told = lock(&self.coast).as_mut().map(|coast| {
+            if let Some((now, _)) = now {
+                coast.first(now);
+            }
+            coast.last_of_list = Some(before.uri.clone());
+            (coast.place(before), coast.next.iter().cloned().collect())
+        });
+        if let Some((place, next)) = told {
+            self.state.send_if_modified(|state| state.comes_next(next));
+            // The song is not there yet, so this is no news.
+            let _ = lock(&self.playback).placed(place);
+        }
+        self.go_on_with(spirc, before, 0);
     }
 
     /// Pauses what the player plays, whoever started it.
@@ -1674,6 +1925,7 @@ impl ConnectDevice {
             state.comes_next(Vec::new()) || had
         });
         self.ended.store(false, Ordering::SeqCst);
+        lock(&self.wanted).clear();
         if let Some(player) = lock(&self.player).as_ref() {
             // They take room.
             player.preload_ahead(Vec::new());
@@ -1959,8 +2211,14 @@ impl LocalPlayer for ConnectDevice {
     }
 
     fn prepare(&self, uri: &str) {
-        if let (Some(player), Ok(uri)) = (lock(&self.player).as_ref(), SpotifyUri::from_uri(uri)) {
-            player.preload_ahead(vec![uri]);
+        if let (Some(player), Ok(first)) = (lock(&self.player).as_ref(), SpotifyUri::from_uri(uri))
+        {
+            // What is loaded stays: it may be all there is a moment later.
+            let mut wanted = lock(&self.wanted);
+            let others = wanted.iter().filter(|other| *other != uri);
+            let others = others.filter_map(|uri| SpotifyUri::from_uri(uri).ok());
+            player.preload_ahead(std::iter::once(first).chain(others).collect());
+            wanted.clear();
         }
     }
 
@@ -1973,10 +2231,19 @@ impl LocalPlayer for ConnectDevice {
             title: song.name.clone(),
             whole: song.is_whole(),
         };
+        let coast = lock(&self.coast);
+        // After a step back a song that was played comes again.
+        let again = songs.behind.iter().map(loaded).filter(|song| {
+            let next = coast.iter().flat_map(|coast| &coast.next);
+            next.into_iter().any(|next| next.uri == song.uri)
+        });
+        let awaited = songs.awaited.filter(|song| song.play);
         Stock {
             playing: songs.playing.as_ref().map(loaded),
-            ahead: songs.ahead.iter().map(loaded).collect(),
-            dry: lock(&self.coast).as_ref().is_some_and(Coast::is_missed),
+            ahead: songs.ahead.iter().map(loaded).chain(again).collect(),
+            dry: coast.as_ref().is_some_and(Coast::is_missed),
+            silent: awaited.map(|song| song.since.elapsed()),
+            failing: songs.failing_since.map(|at| at.elapsed()),
         }
     }
 
