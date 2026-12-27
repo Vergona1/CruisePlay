@@ -7,12 +7,13 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use carlink_core::apps::MusicKind;
+use carlink_core::apps::{MusicKind, SignInState};
 use carlink_core::event::CoreEvent;
 use carlink_core::music::MusicStatus;
-use carlink_core::{ServiceError, ServiceResult};
+use carlink_core::{ServiceError, ServiceResult, Shutdown};
+use tokio::sync::broadcast::error::RecvError;
 
 use super::SpotifyPlayer;
 
@@ -77,6 +78,33 @@ impl Abilities {
         }
         refused.0 = account.into();
         !std::mem::take(&mut refused.1).is_empty()
+    }
+
+    fn all_again(&self) -> bool {
+        !std::mem::take(&mut self.lock().1).is_empty()
+    }
+}
+
+/// Gives back what was refused as soon as somebody signs in, also into the same account.
+pub(super) async fn follow_sign_ins(player: Arc<SpotifyPlayer>, mut stop: Shutdown) {
+    let mut events = player.events.subscribe();
+    let mut before = SignInState::SignedIn;
+    loop {
+        let event = tokio::select! {
+            _ = stop.wait() => return,
+            event = events.recv() => event,
+        };
+        match event {
+            Ok(CoreEvent::Spotify(status)) => {
+                let now = status.connect_device;
+                if now == SignInState::SignedIn && before != now && player.abilities.all_again() {
+                    player.tell_status();
+                }
+                before = now;
+            }
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
     }
 }
 

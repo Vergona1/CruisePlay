@@ -1530,6 +1530,7 @@ pub fn spawn_poller(player: Arc<SpotifyPlayer>, mut stop: Shutdown) {
     if !player.cfg.enabled {
         return;
     }
+    tokio::spawn(status::follow_sign_ins(player.clone(), stop.clone()));
     tokio::spawn(async move {
         loop {
             let playing = match player.now_playing().await {

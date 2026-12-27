@@ -584,8 +584,9 @@ There are two sign-ins, because Spotify has two services with different
 client ids. **The Connect device is enough to listen to music**, and it needs no
 typing: on the same Wi-Fi, open the Spotify app on the phone, play something and
 pick the car in the device list. Play, pause, next, previous, seek,
-volume, the title and the cover then work on the car screen through the local
-player. Likes, playlists and search need the Web API as well.
+the title, likes, playlists, podcasts and search then work on the car screen
+through the local player. The Web API is needed only without it, to steer music on another device.
+The player has no volume of its own: the knob of the car is the volume.
 
 `Apps::spotify` (`SpotifyAccounts`) offers both sign-ins:
 
@@ -614,6 +615,23 @@ in, the owner gets the toast "Spotify is not signed in: open Settings".
 
 Scopes: the spec list plus `user-library-modify`, which the like action needs
 (the owner grants it once, when signing in again).
+
+**Pages.** `spotify_pages.rs` builds every page of the music screen from the `Catalog`, which
+`spotify_catalog.rs` implements on the connection of the player, and falls back to the Web API without one.
+
+| Where | What |
+|---|---|
+| `spotify_pages/lists.rs` | A list in parts of 200, searched or in another order. The lines of the last three lists stay in memory |
+| `spotify_pages/library.rs` | The library, everything played last, the own playlists to add to |
+| `spotify_pages/memory.rs`, `clock.rs` | What is kept, for how long, and the time limit of a page |
+| `spotify_catalog/rights.rs`, `changes.rs` | What can be played here; the messages that change a playlist |
+| `spotify/shelf.rs` | Saves, follows, adds to playlists, finds an own list by its name, reads the words of a song |
+| `spotify/status.rs` | What Spotify refused. It is gone from `MusicStatus::can` until somebody signs in anew |
+| `spotify/notes.rs` | `searches.json` and `episodes.json` in `<data_dir>/spotify` (mode 0600): the last 10 searches and the places in 60 episodes. Both can be deleted at any time and never leave the Pi |
+
+ASSUMED, because it never met the real Spotify: following podcasts, changing and making playlists, the
+words of songs, and long playlists in parts. Places in episodes are those that were heard in the car. The
+service may know others from the phone, and those are not read.
 
 **Liked songs.** `spotify_likes.rs` knows which songs are liked, `spotify/like.rs` asks and changes.
 A song is liked when it, another release named in its record, or a song with the same ISRC is in the

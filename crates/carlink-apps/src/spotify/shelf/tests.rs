@@ -181,6 +181,36 @@ async fn what_spotify_refuses_is_said_once_and_goes_away() {
 }
 
 #[tokio::test]
+async fn a_new_sign_in_tries_everything_again() {
+    use carlink_core::apps::{SignInState, SpotifyStatus};
+    let mut car = Car::new(|_| {});
+    let (_stop, stop) = carlink_core::shutdown::ShutdownHandle::new();
+    let follow = tokio::spawn(status::follow_sign_ins(car.player.clone(), stop));
+    tokio::task::yield_now().await;
+    let song = uri("track", "s1");
+    for (states, back) in [
+        (vec![SignInState::SignedIn], false),
+        (vec![SignInState::InProgress, SignInState::SignedIn], true),
+    ] {
+        car.refuse("words");
+        assert!(car.player.lyrics(&song).await.is_err());
+        for connect_device in states {
+            let status = SpotifyStatus {
+                connect_device,
+                ..SpotifyStatus::default()
+            };
+            car.player.events.publish(CoreEvent::Spotify(status));
+        }
+        while car.news.try_recv().is_ok() {}
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(car.can().lyrics, back);
+        let told = car.news.try_recv();
+        assert_eq!(matches!(told, Ok(CoreEvent::MusicStatus(_))), back);
+    }
+    follow.abort();
+}
+
+#[tokio::test]
 async fn songs_go_into_own_playlists_and_out_of_them() {
     let car = Car::new(|_| {});
     let page = car.page(MusicPage::ADD_TO).await;
