@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use carlink_core::apps::AppId;
-use carlink_core::config::{Config, VehicleConfig};
+use carlink_core::config::{Config, CurrentConfig, VehicleConfig};
 use carlink_core::event::{CoreEvent, EventBus};
 use carlink_core::nav::{
     Destination, DestinationSource, FuelQuery, GeoPoint, Guidance, MapTurn, NavAction, NavApp,
@@ -278,6 +278,8 @@ impl ArrivalTimer {
 /// The navigation service. Cheap to share through `Arc`.
 pub struct NavigationService {
     cfg: Arc<Config>,
+    /// The same with what the driver changed since the start.
+    current: CurrentConfig,
     vehicle: VehicleBus,
     events: EventBus,
     host: Arc<dyn AndroidHost>,
@@ -368,16 +370,19 @@ impl std::fmt::Debug for NavigationService {
 impl NavigationService {
     /// Creates the service and loads the recents file.
     pub fn new(
-        cfg: Arc<Config>,
+        cfg: impl Into<CurrentConfig>,
         vehicle: VehicleBus,
         events: EventBus,
         host: Arc<dyn AndroidHost>,
         geo: Arc<GeocoderChain>,
         last_resort: Option<Arc<NominatimGeocoder>>,
     ) -> Self {
+        let current = cfg.into();
+        let cfg = current.get();
         let recents = RecentStore::load(&cfg.nav.recents_path, cfg.nav.recents_limit);
         Self {
             cfg,
+            current,
             vehicle,
             events,
             host,
@@ -962,7 +967,8 @@ impl NavigationService {
 
     /// The app a request without a name means.
     fn app_in_use(&self) -> NavApp {
-        self.guiding_app().unwrap_or(self.cfg.nav.default_app)
+        self.guiding_app()
+            .unwrap_or(self.current.get().nav.default_app)
     }
 
     /// The link to the apps, when it is up.
@@ -1753,7 +1759,7 @@ impl Navigator for NavigationService {
             .destination
             .validate()
             .map_err(|e| ServiceError::invalid(e.to_string()))?;
-        let requested = request.app.unwrap_or(self.cfg.nav.default_app);
+        let requested = request.app.unwrap_or(self.current.get().nav.default_app);
         let mut app = requested;
         let mut dest = request.destination.clone();
 
@@ -2158,7 +2164,7 @@ impl Navigator for NavigationService {
     }
 
     async fn next_turn(&self) -> ServiceResult<RouteProgress> {
-        let units = self.cfg.general.units;
+        let units = self.current.get().general.units;
         let known = self
             .live_turn()
             .and_then(|now| turns::from_memory(&now, units));
@@ -2173,7 +2179,7 @@ impl Navigator for NavigationService {
         let known = self
             .live_turn()
             .filter(|now| now.seconds_left.is_some() && now.metres_left.is_some())
-            .and_then(|now| turns::from_memory(&now, self.cfg.general.units));
+            .and_then(|now| turns::from_memory(&now, self.current.get().general.units));
         if let Some(known) = known {
             return Ok(known);
         }
@@ -2192,7 +2198,7 @@ impl Navigator for NavigationService {
         let read = read.await;
         // Without a known route it may be the turn of another app.
         match self.live_turn() {
-            Some(turn) => turns::answer(read, &turn, self.cfg.general.units),
+            Some(turn) => turns::answer(read, &turn, self.current.get().general.units),
             None => read,
         }
     }
@@ -2286,6 +2292,57 @@ mod tests {
             Arc::new(GeocoderChain::new(Vec::new(), 3)),
             None,
         )
+    }
+
+    #[tokio::test]
+    async fn the_app_and_the_units_chosen_during_the_drive_count_at_once() {
+        use carlink_core::config::Units;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.nav.recents_path = dir.path().join("recents.json");
+        let settings = watch::Sender::new(Arc::new(cfg.clone()));
+        let host = Arc::new(RecordingHost {
+            ready: true,
+            ..RecordingHost::default()
+        });
+        let turn = Guidance {
+            turns: vec![carlink_core::nav::Turn {
+                kind: carlink_core::nav::TurnKind::Left,
+                road: None,
+                metres: None,
+            }],
+            metres_to_turn: Some(152),
+            ..Guidance::default()
+        };
+        let turns = watch::Sender::new(Some(turn));
+        let nav = NavigationService::new(
+            settings.subscribe(),
+            VehicleBus::new(5_000),
+            EventBus::new(64),
+            host.clone(),
+            Arc::new(GeocoderChain::new(Vec::new(), 3)),
+            None,
+        )
+        .with_turns(turns.subscribe());
+        assert_eq!(nav.app_in_use(), NavApp::Waze);
+        cfg.nav.default_app = NavApp::GoogleMaps;
+        settings.send_replace(Arc::new(cfg.clone()));
+        assert_eq!(nav.app_in_use(), NavApp::GoogleMaps);
+        let camp = GeoPoint::new(0.5, -20.0);
+        let request = NavRequest {
+            destination: Destination::from_coords("Camp", camp, DestinationSource::Assistant),
+            app: None,
+            action: NavAction::Navigate,
+            replace_active: false,
+        };
+        let sent = nav.navigate(request).await.unwrap();
+        assert_eq!(sent.app, NavApp::GoogleMaps);
+        for (units, end) in [(Units::Imperial, " ft"), (Units::Metric, " m")] {
+            cfg.general.units = units;
+            settings.send_replace(Arc::new(cfg.clone()));
+            let far = nav.next_turn().await.unwrap().next_turn_distance;
+            assert!(far.as_ref().is_some_and(|d| d.ends_with(end)), "{far:?}");
+        }
     }
 
     struct OnePlace;

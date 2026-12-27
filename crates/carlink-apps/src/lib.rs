@@ -17,7 +17,7 @@ use carlink_core::ServiceResult;
 use carlink_core::Shutdown;
 use carlink_core::ShutdownHandle;
 use carlink_core::ToastLevel;
-use carlink_core::config::{Config, MockLocationMethod};
+use carlink_core::config::{Config, CurrentConfig, MockLocationMethod};
 use carlink_core::event::{CoreEvent, EventBus, LinkPhase};
 use carlink_core::nav::Guidance;
 use carlink_core::patience::{Patience, Say};
@@ -333,10 +333,12 @@ async fn server_ended(current: &mut Option<BoundApi>) {
 /// tasks (the phone API, the media guard and the feeds) stop when `shutdown`
 /// fires. Nothing here waits for the network or the container.
 pub async fn start(
-    cfg: Arc<Config>,
+    cfg: impl Into<CurrentConfig>,
     deps: AppsDeps,
     shutdown: Shutdown,
 ) -> Result<Apps, AppsError> {
+    let current = cfg.into();
+    let cfg = current.get();
     let timeout = Duration::from_millis(cfg.nav.geocoder.timeout_ms);
     let client =
         geocode::build_client(timeout).map_err(|e| AppsError::Client(e.message().to_string()))?;
@@ -371,7 +373,7 @@ pub async fn start(
 
     let (link, turns) = link_to_android(&cfg, &deps.vehicle, &shutdown);
     let mut nav = navigation::NavigationService::new(
-        cfg.clone(),
+        current.clone(),
         deps.vehicle.clone(),
         deps.events.clone(),
         host.clone(),
@@ -388,7 +390,7 @@ pub async fn start(
     let nav = Arc::new(nav);
     let turns = turns.map(|turns| turns.watch());
     let router = DestinationRouter::new(
-        cfg.clone(),
+        current,
         nav.clone(),
         deps.events.clone(),
         host.clone(),
