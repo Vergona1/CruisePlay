@@ -608,7 +608,7 @@ impl NavigationService {
                 let opened = match timeout(OPENS_SOON, &mut opens).await {
                     Ok(opened) => opened,
                     Err(_) => {
-                        self.events.toast(ToastLevel::Info, "Waze is still opening");
+                        self.events.toast(ToastLevel::Info, "Waze is opening");
                         opens.await
                     }
                 };
@@ -1931,7 +1931,7 @@ impl Navigator for NavigationService {
             self.events.publish(CoreEvent::Foreground(front));
         }
         let name = app.display_name();
-        let opening = opening.then(|| format!("{name} is still opening"));
+        let opening = opening.then(|| format!("{name} is opening"));
         if !matches!(
             dest.source,
             DestinationSource::Shortcut | DestinationSource::WebApp

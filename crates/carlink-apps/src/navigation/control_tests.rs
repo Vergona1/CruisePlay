@@ -786,7 +786,7 @@ async fn a_waze_that_is_still_opening_is_no_failure() {
     b.car.state().behind = Duration::from_secs(9);
     let out = b.drive(NavApp::Waze, at("Park", 30.6, -97.6)).await;
     assert_eq!(out.status, NavDelivery::Started);
-    assert_eq!(out.reason.as_deref(), Some("Waze is still opening"));
+    assert_eq!(out.reason.as_deref(), Some("Waze is opening"));
     assert!(b.nav.is_navigating());
     let mut shown = || {
         let mut front = false;

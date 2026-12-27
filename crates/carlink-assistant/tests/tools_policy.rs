@@ -1479,11 +1479,11 @@ async fn no_setting_and_no_external_client_gets_around_the_question() {
 #[tokio::test]
 async fn the_assistant_knows_that_the_app_is_still_opening() {
     let r = rig(Config::default(), false);
-    *r.nav.starts.lock().unwrap() = Some("Waze is still opening".into());
+    *r.nav.starts.lock().unwrap() = Some("Waze is opening".into());
     let to = json!({"destination": "the museum"});
     let v = r.tools.invoke("navigate", &to).await;
     assert_eq!(v["ok"], json!(true), "{v}");
-    assert_eq!(v["note"], json!("Waze is still opening"), "{v}");
+    assert_eq!(v["note"], json!("Waze is opening"), "{v}");
 }
 
 #[tokio::test]
