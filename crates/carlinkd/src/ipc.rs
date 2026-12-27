@@ -410,7 +410,7 @@ fn trouble(name: &str) -> &'static str {
     }
 }
 
-fn failure(command: &str, error: ServiceError) -> ShellEvent {
+pub(crate) fn failure(command: &str, error: ServiceError) -> ShellEvent {
     ShellEvent::CommandFailed {
         command: command.to_owned(),
         error: error.context(trouble(command)),

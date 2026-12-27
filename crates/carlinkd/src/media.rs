@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use carlink_core::{AppId, MusicPlayer, SeekTo, ServiceResult, VideoPlayer};
+use carlink_core::{
+    AppId, MusicPlayer, SeekTo, ServiceError, ServiceResult, ShellEvent, VideoPlayer,
+};
 
 use crate::hub::{Hub, Snapshot};
 
@@ -33,6 +35,14 @@ fn is_playing(state: &Snapshot) -> bool {
     }
 }
 
+fn button_failure(owner: Owner, command: &str, error: ServiceError) -> ShellEvent {
+    let player = match owner {
+        Owner::Music => "music",
+        Owner::Video => "video",
+    };
+    crate::ipc::failure(&format!("{player}.{command}"), error)
+}
+
 /// Both players.
 #[derive(Clone)]
 pub struct Media {
@@ -44,6 +54,11 @@ pub struct Media {
 impl Media {
     fn owner(&self) -> Owner {
         self.hub.read(owner)
+    }
+
+    /// Tells the driver why a button of the car did nothing, as after a tap.
+    pub fn tell_failure(&self, command: &str, error: ServiceError) {
+        self.hub.show(button_failure(self.owner(), command, error));
     }
 
     pub async fn toggle(&self) -> ServiceResult<()> {
@@ -124,6 +139,19 @@ mod tests {
             },
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn a_button_that_did_nothing_says_why() {
+        let error = || ServiceError::unavailable("Spotify is not connected");
+        let ShellEvent::CommandFailed { command, error } =
+            button_failure(Owner::Music, "next", error())
+        else {
+            panic!("not a failure");
+        };
+        assert_eq!(command, "music.next");
+        let words = "Could not control the music: Spotify is not connected";
+        assert_eq!(error.message(), words);
     }
 
     #[test]

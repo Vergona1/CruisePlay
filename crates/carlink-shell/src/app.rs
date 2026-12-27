@@ -914,10 +914,15 @@ impl ShellApp {
             }
             ShellCommand::Music(MusicCommand::Search { request_id, .. }) => {
                 self.state.expected.music = Some(*request_id);
+                self.state.music_failed = false;
             }
             ShellCommand::Music(MusicCommand::Browse { request_id, page }) => {
                 let now_ms = self.now_ms();
-                self.state.expect_music_page(*request_id, &page.uri, now_ms);
+                self.state.pages.expect(*request_id, page, now_ms);
+            }
+            ShellCommand::Music(MusicCommand::Lyrics { request_id, .. }) => {
+                self.state.expected.lyrics = Some(*request_id);
+                self.state.lyrics = None;
             }
             ShellCommand::Video(VideoCommand::Search { request_id, .. }) => {
                 self.state.expected.videos = Some(*request_id);
@@ -1993,7 +1998,11 @@ impl ShellApp {
         if let Some(left) = self.turn.wait(now_ms) {
             wait = wait.min(left);
         }
-        if let Some(left) = self.state.wishes.wait(now_ms) {
+        let wishes = [
+            self.state.wishes.wait(now_ms),
+            self.state.pages.wait(now_ms),
+        ];
+        for left in wishes.into_iter().flatten() {
             wait = wait.min(left);
         }
         if let Some((_, since)) = &self.forgets {

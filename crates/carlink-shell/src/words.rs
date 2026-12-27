@@ -8,7 +8,7 @@ const DID_NOT_WORK: &str = "That did not work";
 
 /// Reasons that the driver can do something about, by a word in them, and how that is
 /// said. The first one counts.
-const HELP: [(&str, &str); 28] = [
+const HELP: [(&str, &str); 31] = [
     ("no internet", "There is no internet"),
     ("no phone", "Connect your iPhone first"),
     ("premium", "It needs Spotify Premium"),
@@ -16,6 +16,9 @@ const HELP: [(&str, &str); 28] = [
     ("client id", "See the setup page for Spotify"),
     ("still busy", "Try again soon"),
     ("asks to wait", "Try again soon"),
+    ("still connecting", "Spotify is still connecting"),
+    ("second spotify sign-in", "See the setup page for Spotify"),
+    ("did not answer", "Spotify did not answer"),
     ("starting", "It is still getting ready"),
     ("booting", "It is still getting ready"),
     ("did not start", "Try again soon"),
@@ -39,6 +42,26 @@ const HELP: [(&str, &str); 28] = [
     ("text field first", "Tap a text field first"),
 ];
 
+/// Starts of reasons that the music player writes for the driver. They are said as they
+/// are; those that begin with [`REFUSED`] say all of it.
+const SAID: [&str; 12] = [
+    REFUSED,
+    "Spotify found ",
+    "It is already in this playlist",
+    "This playlist ",
+    "This player cannot ",
+    "That song is not ",
+    "That device cannot ",
+    "There are no songs ",
+    "There is no radio ",
+    "There are no words ",
+    "Only songs and episodes ",
+    "The music plays on another device",
+];
+
+/// The service does not let this player do something.
+const REFUSED: &str = "Spotify does not ";
+
 /// What the driver reads when a command failed. The daemon puts what was tried in
 /// front of the reason, with a colon between them.
 pub fn failure(error: &ServiceError) -> String {
@@ -47,7 +70,23 @@ pub fn failure(error: &ServiceError) -> String {
         Some((tried, reason)) if says_what(tried) => (tried, reason),
         _ => (DID_NOT_WORK, message),
     };
+    if SAID.iter().any(|start| reason.starts_with(start)) {
+        return match reason.starts_with(REFUSED) {
+            true => reason.to_owned(),
+            false => format!("{tried}. {}", with_stops(reason)),
+        };
+    }
     format!("{tried}. {}", help(error, reason))
+}
+
+/// The second half of a reason as a sentence of its own.
+fn with_stops(reason: &str) -> String {
+    let Some((first, second)) = reason.split_once(": ") else {
+        return reason.to_owned();
+    };
+    let mut chars = second.chars();
+    let start = chars.next().map(|c| c.to_uppercase().to_string());
+    format!("{first}. {}{}", start.unwrap_or_default(), chars.as_str())
 }
 
 fn says_what(tried: &str) -> bool {
@@ -99,6 +138,28 @@ mod tests {
             (
                 ServiceError::invalid("Setting not saved: wrong value for shell.theme"),
                 "Setting not saved. Try again",
+            ),
+            (
+                ServiceError::denied(
+                    "Could not change your library: Spotify does not let this player save albums",
+                ),
+                "Spotify does not let this player save albums",
+            ),
+            (
+                ServiceError::not_supported(
+                    "Could not control the music: The music plays on another device: do that there",
+                ),
+                "Could not control the music. The music plays on another device. Do that there",
+            ),
+            (
+                ServiceError::invalid(
+                    "Could not add to the playlist: It is already in this playlist",
+                ),
+                "Could not add to the playlist. It is already in this playlist",
+            ),
+            (
+                ServiceError::timeout("Could not play the music: Spotify did not answer in time"),
+                "Could not play the music. Spotify did not answer",
             ),
             (
                 ServiceError::backend("obexd: org.bluez.Error.Failed"),

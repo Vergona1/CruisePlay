@@ -28,6 +28,18 @@ enum MediaKey {
     Previous,
 }
 
+impl MediaKey {
+    /// The same command from the screen, without the player that it is for.
+    fn command(self) -> &'static str {
+        match self {
+            Self::Toggle | Self::Play => "resume",
+            Self::Pause => "pause",
+            Self::Next => "next",
+            Self::Previous => "previous",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     Media(MediaKey),
@@ -127,6 +139,12 @@ async fn media_keys(media: Media, mut keys: mpsc::Receiver<MediaKey>) {
             MediaKey::Next => media.next().await,
             MediaKey::Previous => media.previous().await,
         };
+        // A car may ask for silence that is there already.
+        if let Err(error) = &done
+            && key != MediaKey::Pause
+        {
+            media.tell_failure(key.command(), error.clone());
+        }
         log_failure("media key", done);
     }
 }

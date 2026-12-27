@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use carlink_core::ipc::{MusicCommand, PairingState, SettingsSnapshot};
-use carlink_core::music::{Lyrics, MusicDevice, MusicSearches, MusicStatus};
+use carlink_core::music::{Lyrics, MusicSearches, MusicStatus};
 use carlink_core::nav::Guidance;
 use carlink_core::vehicle::{MotionState, VehicleState};
 use carlink_core::{
@@ -20,7 +20,8 @@ use carlink_core::{
     VideoItem, VideoStatus,
 };
 
-use crate::wish::{self, Wishes};
+use crate::music_pages::{MusicPages, PageKey};
+use crate::wish::{self, Devices, Sleep, Wishes};
 
 /// Toasts stay this long, ms.
 pub const TOAST_TTL_MS: u64 = (crate::sizes::card::MESSAGE_S * 1_000.0) as u64;
@@ -97,9 +98,6 @@ pub struct Expected {
     /// Contacts search.
     pub contacts: Option<u64>,
 }
-
-/// Pages of the music screen that are kept.
-const MAX_PAGES: usize = 24;
 
 /// Calls remembered for the phone screen.
 const RECENT_CALLS: usize = 20;
@@ -282,14 +280,16 @@ pub struct ShellState {
     pub(crate) wishes: Wishes,
     /// Latest Spotify search results.
     pub music_results: Vec<MusicItem>,
-    /// Pages of the music screen by URI, the newest last.
-    music_pages: Vec<(String, Result<Arc<MusicPage>, String>)>,
-    /// Pages on their way: request, URI, and when it was asked for.
-    pages_asked: Vec<(u64, String, u64)>,
+    /// The last search for music did not work.
+    pub music_failed: bool,
+    /// The pages of the music screen.
+    pub(crate) pages: MusicPages,
     /// What the music player can do and how it is set.
     pub music: MusicStatus,
-    /// The devices of the music account, as they were told last.
-    pub music_devices: Vec<MusicDevice>,
+    /// The sleep timer of the music.
+    pub(crate) sleep: Sleep,
+    /// The devices of the music account.
+    pub(crate) music_devices: Devices,
     /// The last searches for music.
     pub music_searches: MusicSearches,
     /// The words of the song they were asked for, or why there are none.
@@ -385,10 +385,11 @@ impl Default for ShellState {
             told_playing: None,
             wishes: Wishes::default(),
             music_results: Vec::new(),
-            music_pages: Vec::new(),
-            pages_asked: Vec::new(),
+            music_failed: false,
+            pages: MusicPages::default(),
             music: MusicStatus::default(),
-            music_devices: Vec::new(),
+            sleep: Sleep::default(),
+            music_devices: Devices::default(),
             music_searches: MusicSearches::default(),
             lyrics: None,
             pictures: Vec::new(),
@@ -438,7 +439,8 @@ impl ShellState {
             ShellInput::Disconnected(reason) => {
                 // Nobody starts or ends that one any more.
                 self.intro.clear();
-                self.pages_asked.clear();
+                self.pages.forget_asked();
+                self.music_devices.clear();
                 self.expected.music = None;
                 self.expected.lyrics = None;
                 self.connected = false;
@@ -558,15 +560,20 @@ impl ShellState {
             ShellEvent::MusicResults { request_id, items } => {
                 if self.expected.music == Some(request_id) {
                     self.expected.music = None;
+                    self.music_failed = false;
                     self.music_results = items;
                 }
             }
             ShellEvent::MusicPage { request_id, result } => {
-                self.on_music_page(request_id, result);
+                let result = result.map_err(|e| e.message().to_owned());
+                self.pages.answer(request_id, result, now_ms);
             }
-            ShellEvent::MusicStatus(status) => self.music = status,
+            ShellEvent::MusicStatus(status) => {
+                self.sleep.tell(status.sleep, now_ms);
+                self.music = status;
+            }
             ShellEvent::MusicSaved { uri, saved } => self.on_music_saved(&uri, saved),
-            ShellEvent::MusicDevices { items } => self.music_devices = items,
+            ShellEvent::MusicDevices { items } => self.music_devices.tell(items),
             ShellEvent::MusicSearches(searches) => self.music_searches = searches,
             ShellEvent::Lyrics { request_id, result } => {
                 if self.expected.lyrics == Some(request_id) {
@@ -616,10 +623,7 @@ impl ShellState {
             ShellEvent::Settings(snapshot) => self.settings = Some(snapshot),
             ShellEvent::Toast { level, text } => self.push_toast(level, text, now_ms),
             ShellEvent::CommandFailed { command, error } => {
-                if command.starts_with("music") {
-                    self.wishes = Wishes::default();
-                    self.show_playing(false, now_ms);
-                }
+                self.music_command_failed(&command, &error, now_ms);
                 if command == "wifi" {
                     // It was not even tried.
                     self.wifi.joining = None;
@@ -726,79 +730,47 @@ impl ShellState {
 
     /// The page at `uri`, or why there is none; `None` while it is not known.
     pub fn music_page(&self, uri: &str) -> Option<&Result<Arc<MusicPage>, String>> {
-        self.music_pages
-            .iter()
-            .find(|(known, _)| known == uri)
-            .map(|(_, page)| page)
-    }
-
-    /// The page at `uri` was asked for no longer than `wait_ms` ago.
-    pub fn page_pending(&self, uri: &str, now_ms: u64, wait_ms: u64) -> bool {
-        self.pages_asked
-            .iter()
-            .any(|(_, asked, at)| asked == uri && now_ms.saturating_sub(*at) < wait_ms)
+        self.pages.get(&PageKey::of(uri))
     }
 
     /// Notes a request for a page.
     pub fn expect_music_page(&mut self, request_id: u64, uri: &str, now_ms: u64) {
-        self.pages_asked.retain(|(_, asked, _)| asked != uri);
-        self.pages_asked.push((request_id, uri.to_owned(), now_ms));
-        // An error is no reason to show it again while the next answer is due.
-        self.music_pages
-            .retain(|(known, p)| known != uri || p.is_ok());
+        let request = PageKey::of(uri).request();
+        self.pages.expect(request_id, &request, now_ms);
     }
 
     /// Drops a page, so that it is loading again.
     pub fn forget_music_page(&mut self, uri: &str) {
-        self.music_pages.retain(|(known, _)| known != uri);
+        self.pages.forget(uri);
     }
 
     /// Something went into the library or out of it: every page and row with it says so.
     fn on_music_saved(&mut self, uri: &str, saved: Option<bool>) {
-        let mark = |item: &mut MusicItem| {
+        for item in &mut self.music_results {
             if item.uri == uri {
                 item.saved = saved;
             }
-        };
-        self.music_results.iter_mut().for_each(mark);
-        for page in self
-            .music_pages
-            .iter_mut()
-            .filter_map(|p| p.1.as_mut().ok())
-        {
-            let items = || page.sections.iter().flat_map(|s| &s.items);
-            if page.uri != uri && !items().any(|item| item.uri == uri) {
-                continue;
-            }
-            let page = Arc::make_mut(page);
-            if page.uri == uri {
-                page.saved = saved;
-            }
-            let items = page.sections.iter_mut().flat_map(|s| &mut s.items);
-            items.for_each(mark);
         }
+        self.pages.on_saved(uri, saved);
     }
 
-    fn on_music_page(&mut self, request_id: u64, result: Result<Box<MusicPage>, ServiceError>) {
-        let Some(at) = self
-            .pages_asked
-            .iter()
-            .position(|(id, ..)| *id == request_id)
-        else {
-            return;
-        };
-        let (_, uri, _) = self.pages_asked.remove(at);
-        let page = match result {
-            Ok(page) => Ok(Arc::from(page)),
-            // An old page is better than none.
-            Err(_) if self.music_page(&uri).is_some() => return,
-            Err(e) => Err(sentence(e.message())),
-        };
-        self.forget_music_page(&uri);
-        if self.music_pages.len() >= MAX_PAGES {
-            drop(self.music_pages.remove(0));
+    /// Takes back what a tap showed at once and is not so. The other wishes stay.
+    fn music_command_failed(&mut self, command: &str, error: &ServiceError, now_ms: u64) {
+        if self.wishes.failed(command) {
+            self.show_playing(false, now_ms);
         }
-        self.music_pages.push((uri, page));
+        self.pages.failed(command);
+        match command {
+            "music.search" => {
+                self.music_failed = self.expected.music.take().is_some();
+            }
+            "music.lyrics" if self.expected.lyrics.take().is_some() => {
+                self.lyrics = Some(Err(error.clone()));
+            }
+            "music.set_sleep" => self.sleep.failed(),
+            "music.play_on" | "music.take_over" => self.music_devices.failed(),
+            _ => {}
+        }
     }
 
     /// Adds a toast, dropping the oldest when full.
@@ -880,6 +852,13 @@ impl ShellState {
 
     /// Shows what was asked of the player as if it were done already.
     pub(crate) fn wish(&mut self, command: &MusicCommand, now_ms: u64) {
+        self.pages.note(command, now_ms);
+        match command {
+            MusicCommand::SetSleep { timer } => self.sleep.choose(*timer, now_ms),
+            MusicCommand::PlayOn { device } => self.music_devices.choose(device, now_ms),
+            MusicCommand::TakeOver => self.music_devices.choose_here(now_ms),
+            _ => {}
+        }
         let Some(shown) = &self.now_playing else {
             return;
         };
@@ -903,6 +882,7 @@ impl ShellState {
 
     /// Ends the wishes that nothing was heard of.
     pub(crate) fn end_wishes(&mut self, now_ms: u64) {
+        self.pages.prune(now_ms);
         if self.wishes.wait(now_ms) == Some(1) {
             self.show_playing(false, now_ms);
         }
@@ -923,14 +903,6 @@ impl ShellState {
     pub fn in_call(&self) -> bool {
         self.call.status.is_in_call()
     }
-}
-
-/// The text with a capital at its start, as it is shown on its own.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 #[cfg(test)]
@@ -1489,13 +1461,18 @@ mod tests {
                 }],
                 ..MusicPage::default()
             };
-            (uri.to_owned(), Ok(Arc::new(page)))
+            Ok(Box::new(page))
         };
-        s.music_pages = vec![
-            page("spotify:album:x", &["spotify:track:a"]),
-            page("spotify:album:y", &["spotify:track:b"]),
-        ];
-        let other = s.music_pages[1].1.clone().unwrap();
+        for (request_id, uri, song) in [
+            (1, "spotify:album:x", "spotify:track:a"),
+            (2, "spotify:album:y", "spotify:track:b"),
+        ] {
+            s.expect_music_page(request_id, uri, 0);
+            let result = page(uri, &[song]);
+            s.apply(event(ShellEvent::MusicPage { request_id, result }), 0);
+        }
+        let of = |s: &ShellState, uri: &str| s.music_page(uri).unwrap().clone().unwrap();
+        let other = of(&s, "spotify:album:y");
         let saved = |uri: &str| {
             let (uri, saved) = (uri.to_owned(), Some(true));
             event(ShellEvent::MusicSaved { uri, saved })
@@ -1504,11 +1481,11 @@ mod tests {
         s.apply(saved("spotify:album:x"), 0);
         assert_eq!(s.music_results[0].saved, Some(true));
         assert_eq!(s.music_results[1].saved, None);
-        let page = s.music_pages[0].1.clone().unwrap();
+        let page = of(&s, "spotify:album:x");
         assert_eq!(page.saved, Some(true));
         assert_eq!(page.sections[0].items[0].saved, Some(true));
         // A page without it is not copied.
-        assert!(Arc::ptr_eq(&other, s.music_pages[1].1.as_ref().unwrap()));
+        assert!(Arc::ptr_eq(&other, &of(&s, "spotify:album:y")));
     }
 
     #[test]

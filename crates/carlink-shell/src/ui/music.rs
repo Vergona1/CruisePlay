@@ -26,6 +26,7 @@ use crate::format;
 use crate::icons::{self, IconKind};
 use crate::layout::{Layout, TAP_SLOP_FACTOR};
 use crate::motion::{self, Cross};
+use crate::music_pages::PageKey;
 use crate::screen::grid::{EDGE, Grid, Pen, area, around, letters};
 use crate::sizes::search::FIELD_HEIGHT;
 use crate::sizes::{
@@ -1111,7 +1112,7 @@ impl ShellApp {
 
     /// How long the page at `uri` has been on its way.
     fn page_wait(&self, pen: &Pen<'_>, uri: &str, now_ms: u64) -> Wait {
-        let within = |ms: &u64| self.state.page_pending(uri, now_ms, *ms);
+        let within = |ms: &u64| self.state.pages.pending(&PageKey::of(uri), now_ms, *ms);
         let since = match Wait::FROM.iter().position(within) {
             Some(0) => 0,
             Some(step) => Wait::FROM[step - 1],

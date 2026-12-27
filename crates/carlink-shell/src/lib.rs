@@ -23,6 +23,7 @@ pub mod ipc_client;
 pub mod keyboard;
 pub mod layout;
 pub mod motion;
+mod music_pages;
 pub mod pins;
 pub mod screen;
 pub mod search;
