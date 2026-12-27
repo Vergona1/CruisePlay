@@ -688,7 +688,9 @@ What it can do beyond play and pause (`spotify/control.rs`):
 - **Other devices** come from the connection to Spotify, and the music moves there and back. ASSUMED: never
   tried with an account. When Spotify refuses it, the list goes away until somebody else signs in.
 
-A list that cannot be had changes nothing: what played goes on, and the screen gets an error within 8 s.
+A list that cannot be had changes nothing: what played goes on, and the screen gets an error within 8 s. That is
+also so right after a new connection, while the old song still plays from the store: its queue is kept until the new
+music is there.
 
 Without internet the player goes on: while a song plays, the next 6 of its list are loaded
 (from 8 s into the song, one after the other, about 2.4 MB a minute at 320 kbit/s, in
