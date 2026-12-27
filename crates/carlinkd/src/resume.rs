@@ -77,6 +77,10 @@ const ASK_EVERY: Duration = Duration::from_secs(60);
 /// How long after the first picture our own screens come back.
 const FRONT_AFTER: Duration = Duration::from_secs(2);
 
+/// ... and how much longer they wait for a start intro. The stream is up about a
+/// second before the first picture goes to the car, and the intro begins with that.
+const INTRO_AFTER: Duration = Duration::from_secs(3);
+
 /// ... the last song goes on.
 const MUSIC_AFTER: Duration = Duration::from_secs(5);
 
@@ -793,12 +797,13 @@ impl Resume {
     /// it: then it comes with the side bar.
     async fn wait_for_front(&self, start: Instant) {
         let usual = start + FRONT_AFTER;
+        let latest = usual + INTRO_AFTER;
         while let Some(intro) = self.d.hub.read(|s| s.intro)
-            && Instant::now() < usual
+            && Instant::now() < latest
         {
             if let Some(since) = intro.since {
                 let bar = Duration::from_millis(BAR_MS[usize::from(intro.greet)]);
-                sleep_until((since + bar).min(usual)).await;
+                sleep_until((since + bar).min(latest)).await;
                 // Somebody ended it: the screen comes when it usually does.
                 if self.d.hub.read(|s| s.intro.is_some()) {
                     return;
