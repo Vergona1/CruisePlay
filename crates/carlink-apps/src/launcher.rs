@@ -29,7 +29,7 @@ use crate::first_paint::{Page, Pages};
 use crate::navigation::NavigationService;
 use crate::signin::SignInWindow;
 use crate::starlink::AccountWindow;
-use crate::waydroid::{AndroidHost, STORE_PACKAGE, valid_package};
+use crate::waydroid::{AndroidHost, PRIVATE_APP, STORE_PACKAGE, valid_package};
 use crate::windows::{RAISE_PAUSE, RAISE_TRIES, Window, WindowRaiser};
 use crate::youtube::YouTubePlayer;
 
@@ -216,6 +216,18 @@ impl Launcher {
         }
     }
 
+    /// An app that may be opened here at all. Android refuses the others too, but it may
+    /// have to start for that.
+    fn checked(&self, package: &str) -> ServiceResult<()> {
+        if !valid_package(package) {
+            return Err(ServiceError::invalid("bad Android package name"));
+        }
+        if self.cfg.apps.google_account.may_open(package) {
+            return Ok(());
+        }
+        Err(ServiceError::denied(PRIVATE_APP))
+    }
+
     fn package_of(app: &AppId) -> Option<String> {
         match app {
             AppId::Waze => Some(NavApp::Waze.package().to_string()),
@@ -244,9 +256,7 @@ impl AppLauncher for Launcher {
                 }
             }
             AppId::Android(pkg) => {
-                if !valid_package(pkg) {
-                    return Err(ServiceError::invalid("bad Android package name"));
-                }
+                self.checked(pkg)?;
                 let front = self.launch_android(&app, pkg).await?;
                 if front != *pkg {
                     self.set_foreground(AppId::Android(front));
@@ -315,9 +325,7 @@ impl AppLauncher for Launcher {
                 )),
             };
         };
-        if !valid_package(&package) {
-            return Err(ServiceError::invalid("bad Android package name"));
-        }
+        self.checked(&package)?;
         self.wish(&app);
         // Before it ends: with the app its route goes.
         let route = app.nav_app().and_then(|nav| self.nav.take_route(nav));
@@ -432,7 +440,7 @@ impl AppLauncher for Launcher {
         let mut installed = self.waydroid.tiles();
         installed.retain(|(pkg, _)| !configured.iter().any(|(p, _)| p == pkg));
         for (pkg, title) in configured.iter().chain(&installed) {
-            if valid_package(pkg) {
+            if valid_package(pkg) && apps.google_account.may_open(pkg) {
                 out.push(entry(
                     AppId::Android(pkg.clone()),
                     title,
@@ -615,6 +623,41 @@ pub(crate) mod tests {
                 .iter()
                 .any(|a| a.id == AppId::Browser)
         );
+    }
+
+    /// Not from the screen, not by voice, not from the page on a phone: all of them come
+    /// through here. Not even when the owner gave it a tile.
+    #[tokio::test]
+    async fn an_app_of_the_google_account_has_no_tile_and_does_not_open() {
+        use carlink_core::google::GoogleAccount;
+        let dir = tempfile::tempdir().unwrap();
+        let gmail = AppId::Android("com.google.android.gm".into());
+        for account in [GoogleAccount::Private, GoogleAccount::Shared] {
+            let events = EventBus::new(16);
+            let mut cfg = crate::testkit::config_in(dir.path());
+            cfg.apps.google_account = account;
+            cfg.apps.waydroid.extra_apps = vec![
+                ("com.google.android.gm".into(), "Gmail".into()),
+                ("org.example.zoo".into(), "Zoo".into()),
+            ];
+            let host = Arc::new(crate::testkit::RecordingHost::ready());
+            let l = launcher_with(cfg, &events, host.clone());
+            let open = account == GoogleAccount::Shared;
+            let apps = l.list().await.unwrap();
+            assert_eq!(apps.iter().any(|a| a.id == gmail), open);
+            assert!(apps.iter().any(|a| a.title == "Zoo"));
+            for result in [
+                l.launch(gmail.clone()).await,
+                l.restart(gmail.clone()).await,
+            ] {
+                match result {
+                    Ok(()) => assert!(open),
+                    Err(e) => assert_eq!((open, e), (false, ServiceError::denied(PRIVATE_APP))),
+                }
+            }
+            assert_eq!(l.foreground().await.unwrap() == gmail, open);
+            assert_eq!(host.steps().is_empty(), !open);
+        }
     }
 
     /// The window of the browser is there before its page: the screen is told that.

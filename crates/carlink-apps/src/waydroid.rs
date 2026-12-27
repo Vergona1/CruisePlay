@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use carlink_core::config::{MapQuality, ThemeMode, WaydroidConfig};
+use carlink_core::google::GoogleAccount;
 use carlink_core::nav::{GeoPoint, NavApp};
 use carlink_core::{AndroidStatus, ServiceError};
 use tokio::process::Child;
@@ -34,6 +35,7 @@ mod adopt;
 mod files;
 mod heal;
 mod opening;
+pub(crate) mod private;
 mod quiet;
 mod sharp;
 
@@ -132,6 +134,9 @@ fn parse_session(answer: &str) -> Option<(u32, u32)> {
     Some((width.parse().ok()?, height.parse().ok()?))
 }
 
+/// What the driver reads when somebody opens an app of the Google account.
+pub const PRIVATE_APP: &str = "This app is closed here: it shows the owner's Google account";
+
 /// Google Play.
 pub const STORE_PACKAGE: &str = "com.android.vending";
 
@@ -185,7 +190,8 @@ pub fn parse_app_tiles(text: &str) -> Vec<(String, String)> {
     tiles
 }
 
-/// `false` for what comes with the Android image and for apps that are here anyway.
+/// `false` for what comes with the Android image and for apps that are here anyway. The
+/// apps of the Google account are left out where the list is used, see `private.rs`.
 fn has_tile(package: &str) -> bool {
     const SYSTEM: [&str; 4] = [
         "com.android.",
@@ -479,6 +485,11 @@ struct State {
     /// Android was told about banners and floating maps, see `quiet.rs`.
     quieted: bool,
     quiet_tries: u32,
+    /// Whether the apps of the owner's Google account are open, see `private.rs`.
+    google: GoogleAccount,
+    /// Android was told so.
+    private_told: bool,
+    private_tries: u32,
     /// The map apps in the list of installed apps when it was last looked at.
     map_apps: Vec<NavApp>,
     /// How large Android draws, per cent; `None` until the owner chose.
@@ -525,6 +536,8 @@ pub struct Waydroid {
     phase: watch::Sender<Phase>,
     /// Held while Android gets a size.
     fitting: AsyncMutex<()>,
+    /// Held while the apps of the Google account are switched off.
+    closing: AsyncMutex<()>,
     /// Where Android's window belongs; sent after each change of its size.
     place: watch::Sender<Option<AndroidPlace>>,
     /// The app that opens, and the one that has not drawn yet, see `opening.rs`.
@@ -564,6 +577,7 @@ impl Waydroid {
             health: StdMutex::default(),
             phase: watch::Sender::new(Phase::Off),
             fitting: AsyncMutex::new(()),
+            closing: AsyncMutex::new(()),
             place: watch::Sender::new(None),
             opening: watch::Sender::new(None),
             drawing: watch::Sender::new(None),
@@ -1294,6 +1308,7 @@ impl Waydroid {
             (st.waze_pid, st.last) = (None, None);
             (st.physical, st.prepared, st.prepare_tries) = (None, false, 0);
             (st.quieted, st.quiet_tries) = (false, 0);
+            (st.private_told, st.private_tries) = (false, 0);
             drop(st);
             let socket = self.socket();
             self.health(|h, now| h.started(socket, now));
@@ -1349,7 +1364,9 @@ impl Waydroid {
             .unwrap_or_default();
         let mut st = self.lock();
         st.tiles = stored;
-        st.tiles.retain(|(package, _)| valid_package(package));
+        let google = st.google;
+        st.tiles
+            .retain(|(package, _)| valid_package(package) && google.may_open(package));
         st.tiles_file = Some(file);
     }
 
@@ -1371,7 +1388,10 @@ impl Waydroid {
         }
         // Before the tiles are compared: the map apps have none.
         self.look_for_map_apps(&packages);
-        let tiles = parse_app_tiles(&out.stdout);
+        self.look_for_private_apps(&packages).await;
+        let mut tiles = parse_app_tiles(&out.stdout);
+        let google = self.google_account();
+        tiles.retain(|(package, _)| google.may_open(package));
         let file = {
             let mut st = self.lock();
             st.apps = Some(packages);
@@ -1492,15 +1512,14 @@ impl Waydroid {
     /// runs long before Android in it has started, so a launch that fails is
     /// tried again for `ready_timeout_s`. The car screen is told of it.
     pub async fn launch(&self, package: &str) -> Result<(), ServiceError> {
-        let _told = valid_package(package).then(|| self.announce(package));
+        self.may_open(package)?;
+        let _told = self.announce(package);
         self.launch_behind(package).await
     }
 
     /// See [`AndroidHost::launch_behind`].
     pub async fn launch_behind(&self, package: &str) -> Result<(), ServiceError> {
-        if !valid_package(package) {
-            return Err(ServiceError::invalid("bad Android package name"));
-        }
+        self.may_open(package)?;
         self.hurry();
         let asked = Instant::now();
         self.ensure_ready().await?;
@@ -1553,9 +1572,7 @@ impl Waydroid {
 
     /// Opens the page of an app in Google Play.
     pub async fn open_store(&self, package: &str) -> Result<(), ServiceError> {
-        if !valid_package(package) {
-            return Err(ServiceError::invalid("bad Android package name"));
-        }
+        self.may_open(package)?;
         self.launch(STORE_PACKAGE).await?;
         // Without its page the store itself is still open.
         match self.help(&["store", package]).await {

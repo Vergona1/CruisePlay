@@ -127,6 +127,7 @@ impl Waydroid {
         (st.fitted, st.applied, st.kept) = (false, None, false);
         (st.prepared, st.prepare_tries) = (false, 0);
         (st.quieted, st.quiet_tries) = (false, 0);
+        (st.private_told, st.private_tries) = (false, 0);
         (st.mended, st.mend_tries) = (false, 0);
         (st.apps, st.waze_pid, st.last) = (None, None, None);
     }

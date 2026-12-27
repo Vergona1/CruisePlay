@@ -211,7 +211,11 @@ pub const BUILTIN_APPS: &[&str] = &[
 /// of every extra Android app the owner configured (spec 08 section 6.9).
 pub fn launchable_apps(cfg: &Config) -> Vec<String> {
     let mut names: Vec<String> = BUILTIN_APPS.iter().map(|s| (*s).to_string()).collect();
-    for (_package, title) in &cfg.apps.waydroid.extra_apps {
+    for (package, title) in &cfg.apps.waydroid.extra_apps {
+        // One that shows the owner's Google account is not offered. The launcher refuses it.
+        if !cfg.apps.google_account.may_open(package) {
+            continue;
+        }
         let title = title.trim();
         if !title.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(title)) {
             names.push(title.to_string());
@@ -2492,6 +2496,7 @@ mod tests {
             ("com.gaiagps".into(), "Gaia GPS".into()),
             ("org.example.dup".into(), "Spotify".into()),
             ("org.example.blank".into(), "  ".into()),
+            ("com.google.android.gm".into(), "Gmail".into()),
         ];
         let defs = definitions_for(&cfg);
         // The player on the Pi has no volume of its own.

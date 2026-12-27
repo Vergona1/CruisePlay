@@ -36,6 +36,7 @@ mod android_start;
 mod android_watch;
 pub mod app_link;
 pub mod app_screen;
+mod browser_policy;
 pub mod cdp;
 #[cfg(feature = "librespot")]
 mod connect;
@@ -353,6 +354,8 @@ pub async fn start(
     // environment.
     let session_env = ChildEnv::session(&cfg.media);
     let waydroid = Waydroid::new(cfg.apps.waydroid.clone(), session_env.clone());
+    waydroid.set_google_account(cfg.apps.google_account);
+    browser_policy::check(cfg.apps.google_account);
     // Android is not running yet: it is only remembered.
     let _ = waydroid.set_zoom(cfg.shell.app_size_pct).await;
     waydroid.set_screen((cfg.shell.dev_width, cfg.shell.dev_height), None);
@@ -1085,6 +1088,7 @@ fn spawn_container_tasks(
                             right.beat(ready).await;
                             beat.keep_apps().await;
                             beat.quiet_apps().await;
+                            beat.close_private_apps().await;
                             was_ready = ready;
                             beats = beats.wrapping_add(1);
                             let map = beat.last_map().is_some();
@@ -1098,6 +1102,7 @@ fn spawn_container_tasks(
             }
         },
     ));
+    waydroid::private::spawn(waydroid, &shutdown);
     follow_display(waydroid.clone(), deps.events.clone(), shutdown.clone());
     let (asked, told) = (waydroid.clone(), waydroid.clone());
     let (nav, sending) = (nav.clone(), nav.clone());
