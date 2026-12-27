@@ -324,6 +324,7 @@ pub fn run(cfg: &Config, mode: ProbeMode, stop: &AtomicBool) -> Result<ProbeRepo
         unknown_vendor_out: usb.unknown_vendor_out,
         role_switch_on_any_value: usb.role_switch_on_any_value,
         represent_grace_ms: usb.role_switch_grace_ms.max(500),
+        represent_quiet_ms: usb.role_switch_quiet_ms,
         represent_off_ms: usb.represent_off_ms,
         udc: udc.clone(),
         trace: true,

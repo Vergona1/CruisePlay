@@ -598,7 +598,7 @@ All CODE unless marked. Defaults are in [link.rs](../crates/carlink-core/src/con
 |---|---|---|
 | Wait for the controller | it appears | 10 s, then a failed attempt |
 | Presented | the car configures us | no limit |
-| Configured | `40 51` with value 1 | 45 s, later 60 s. Then 1 s unplugged, and present again |
+| Configured | `40 51` with value 1 | 3 s after the last of the ten HID questions, from the ninth time on at least 30 s. Without questions 45 s, later 60 s. Then 1 s unplugged, and present again |
 | Role switch | host mode is reported | ACK, teardown (the role flips 10 ms after the ACK at the earliest), then up to 500 ms for the mode, looked at every 2 ms. Only on the way back to device: 150 ms more in which the pull-up is held off |
 | Host, no car | the car's interfaces appear | 20 s, looked at every 25 ms |
 | Host running | pipe error or car gone | presence looked at every 500 ms |

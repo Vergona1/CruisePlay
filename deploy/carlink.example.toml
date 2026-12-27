@@ -39,6 +39,7 @@ usbmux_mode_reply = [
 unknown_vendor_out = "stall"
 role_switch_on_any_value = false
 role_switch_grace_ms = 45000
+role_switch_quiet_ms = 3000
 represent_off_ms = 1000
 ack_to_host_delay_ms = 10
 car_enum_timeout_ms = 20000

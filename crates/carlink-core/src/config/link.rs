@@ -45,6 +45,10 @@ pub struct UsbConfig {
     /// How long to wait for `40 51` after the car configured us before
     /// re-presenting the gadget, ms.
     pub role_switch_grace_ms: u64,
+    /// SYNC 4 asks a phone that it does not switch yet ten times for iAP2, once a second,
+    /// and is silent after that. How long this silence lasts until we re-present the
+    /// gadget, ms. 0 waits for `role_switch_grace_ms` in every case.
+    pub role_switch_quiet_ms: u64,
     /// How long the gadget stays disconnected when re-presenting, ms.
     pub represent_off_ms: u64,
     /// Delay between ACKing `40 51` and switching the controller to host, ms.
@@ -106,6 +110,7 @@ impl Default for UsbConfig {
             unknown_vendor_out: UnknownRequestPolicy::Stall,
             role_switch_on_any_value: false,
             role_switch_grace_ms: 45_000,
+            role_switch_quiet_ms: 3_000,
             represent_off_ms: 1_000,
             ack_to_host_delay_ms: 10,
             car_enum_timeout_ms: 20_000,

@@ -381,6 +381,10 @@ impl Config {
             "usb.role_switch_grace_ms must be at least 500",
         );
         check(
+            self.usb.role_switch_quiet_ms == 0 || self.usb.role_switch_quiet_ms >= 2_000,
+            "usb.role_switch_quiet_ms must be 0 (off) or at least 2000: the car asks once a second",
+        );
+        check(
             self.usb.ack_to_host_delay_ms <= 2_000,
             "usb.ack_to_host_delay_ms must be at most 2000",
         );
