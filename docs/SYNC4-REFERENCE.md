@@ -759,7 +759,7 @@ For programs and AI agents. The marks are those of the sections above.
 ```yaml
 scope: one 2022 full-size Bronco, SYNC 4, AirPlay 450.14.3
 usb_device_phase: {configuration: 2, capability: "C0 53 -> 01 00 00 00", role_switch: "40 51 value 1"}
-usb_slow_start: {hid_questions: 10, within_s: 9, request_when_ready_s: "0.1 to 0.4", request_by_itself_s: "about 5, up to 55", longest_start_s: 93.7}
+usb_slow_start: {hid_questions: 10, within_s: 9, request_when_ready_s: "0.1 to 0.4", request_by_itself_s: "about 5, up to 55", longest_start_s: 93.7, longest_with_our_restart_s: 116}
 usb_host_phase: {id: "042f:0601", iap2: "FF/F0/00", ncm_control: "02/0D/00", ncm_data: "0A/00/01 setting 1"}
 iap2_link: {window: 16, max_packet: 4096, retransmit_ms: 2000, ack_ms: 200, retries: 30, ack_every: 1}
 iap2_sessions: {control: 1, file_transfer: 2, external_accessory: 3}

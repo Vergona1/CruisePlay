@@ -228,7 +228,7 @@ This means "CarPlay is not starting on this attempt yet".
 |---|---|
 | SYNC is ready when the phone is presented | 0.1 to 0.4 s |
 | SYNC becomes ready while the phone is there | by itself, about 5 s after a presenting, or later, up to about 55 s |
-| The longest wait so far that ended with a request | seven presentings, none of them answered at once. The request came 5 s after the seventh, 93.7 s after the power |
+| The longest wait so far that ended with a request | seven presentings, none of them answered at once. The request came 5 s after the seventh, 93.7 s after the power. One more start took 116 s, but there our program was restarted in between, and the request came 32 s after that ([P6](#p6-no-invite-from-the-car)) |
 
 In the first recordings the truck chose a configuration 34 times. The request came within about 1.7 s in 22 of them and after 3, 11, 31 and
 40 s in four. In the other eight it did not come before the power went or we presented again. What the program does about it:
@@ -898,7 +898,7 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
   either at the TCP connection or, after an accepted SETUP, at `GET /info`.
 - **How often (SEEN).** 16 of 22 links that could be followed got an invite and a picture. The other six got no picture: four had no invite, one had it after 2.0 s but port 7000
   did not answer, and one had it only while our own attempt was already waiting.
-- **Another form (SEEN once).** SYNC asked for the role switch only after 116 s, and then refused every connection to its port 7000 for more than 25 s. It ended when the power went off and on again. What would have
+- **Another form (SEEN once).** SYNC asked for the role switch only 116 s after the power, 32 s after a restart of our program, and then refused every connection to its port 7000 for more than 25 s. It ended when the power went off and on again. What would have
   helped without that is open: [E25](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments).
 - **Cause.** ASSUMED: SYNC was still starting or was going down. The six recordings above end within 20 s after our first attempt.
 - **Fix.** Try again: a pause of 1 s, then up to 3 s for an invite. After 120 s without a picture the program rebuilds the USB link (CODE, never seen at work).
