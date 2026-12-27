@@ -489,7 +489,7 @@ fn the_last_page_is_where_it_lands() {
 }
 
 #[test]
-fn it_begins_alone_waits_for_no_car_and_a_late_one_only_fades() {
+fn it_begins_alone_waits_for_no_car_and_a_late_one_is_whole() {
     let streaming = || {
         ShellEvent::Link(LinkStatus {
             phase: LinkPhase::Streaming,
@@ -524,13 +524,12 @@ fn it_begins_alone_waits_for_no_car_and_a_late_one_only_fades() {
     assert!(reel.app.intro.is_none());
 
     // The shell joins later than the picture.
-    for (since_ms, lit) in [(200, true), (900, false)] {
+    for (since_ms, at) in [(200, 200.0), (900, 0.0), (1_900, 0.0)] {
         let mut reel = usual("");
         tell(&mut reel, IntroStep::Wait { greet: false });
         tell(&mut reel, IntroStep::Run { since_ms });
         reel.step();
-        assert_eq!(reel.app.lit().map(|lit| lit.ms), lit.then_some(200.0));
-        assert!(reel.app.intro_now.is_some());
+        assert_eq!(reel.app.lit().map(|lit| lit.ms), Some(at));
     }
     // Without a wait before it nothing plays.
     let mut reel = usual("");
