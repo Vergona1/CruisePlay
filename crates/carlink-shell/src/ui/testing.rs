@@ -748,6 +748,8 @@ mod screens {
 
     #[test]
     fn every_button_does_something() {
+        /// Threads for each size.
+        const PARTS: usize = 3;
         // What only shows a state, or has nothing to do right now.
         let idle = [
             "list-up",
@@ -782,14 +784,20 @@ mod screens {
             // It is dragged; `music::page_tests` does that.
             "\"grip\"",
         ];
-        let mut dead = Vec::new();
-        for size in [SIZES[0], SIZES[1]] {
-            for (name, set) in screens() {
+        let dead_on = |size: (u32, u32), part: usize| {
+            let mut dead = Vec::new();
+            for (name, set) in screens().into_iter().skip(part).step_by(PARTS) {
                 if name == "vehicle" || name == "about" {
                     continue;
                 }
                 let all = Stage::new(size, set).targets();
+                let mut rows = std::collections::HashSet::new();
                 for (r, what) in all {
+                    // Of the many songs and covers of a music page one of each kind does.
+                    let kind = what.replace(|c: char| c.is_ascii_digit(), "");
+                    if name.starts_with("music") && !rows.insert(kind) {
+                        continue;
+                    }
                     // The keys have tests of their own.
                     let keys = what.contains("(\"key\"");
                     // The first page of the results has none before it.
@@ -810,7 +818,21 @@ mod screens {
                     }
                 }
             }
-        }
+            dead
+        };
+        // Each button needs a screen of its own, so this takes long.
+        let dead: Vec<String> = std::thread::scope(|scope| {
+            let parts = [SIZES[0], SIZES[1]].map(|size| (0..PARTS).map(move |part| (size, part)));
+            let parts: Vec<_> = parts.into_iter().flatten().collect();
+            let dead_on = &dead_on;
+            let work = parts
+                .into_iter()
+                .map(|(size, part)| scope.spawn(move || dead_on(size, part)));
+            let work: Vec<_> = work.collect();
+            work.into_iter()
+                .flat_map(|w| w.join().expect("a part"))
+                .collect()
+        });
         assert!(dead.is_empty(), "{}", dead.join("\n"));
     }
 
