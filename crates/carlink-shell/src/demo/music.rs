@@ -410,6 +410,13 @@ impl Music {
                 self.queue.clear();
                 self.status.next_rev += 1;
             }
+            MusicCommand::QueueAgain { uris } => {
+                for uri in uris {
+                    let item = self.first_of(&uri);
+                    self.enqueue(item);
+                }
+                self.status.next_rev += 1;
+            }
             MusicCommand::SetSaved { uri, on } => {
                 self.saved.insert(uri.clone(), on);
                 let saved = Some(on);

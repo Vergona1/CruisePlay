@@ -3,8 +3,9 @@
 
 use super::*;
 
-/// Of the first heading: down to its middle, and to the rows below it.
-const FIRST: [f32; 2] = [40.0, 104.0];
+/// Of the first heading: down to its middle, and to the rows below it. "Clear" keeps its
+/// distance to the small player above it.
+const FIRST: [f32; 2] = [56.0, 116.0];
 /// The same for a heading below other rows.
 const LATER: [f32; 2] = [60.0, 110.0];
 /// "Clear".
@@ -113,6 +114,8 @@ impl ShellApp {
                 let salt = ("heading-clear", 0);
                 if clear && pill(ink, r, (None, "Clear"), false, reach.of(r), salt) {
                     a.push(send(MusicCommand::ClearQueue));
+                    let songs = section.items.iter().map(|item| item.uri.clone());
+                    self.state.queue_cleared(songs.collect(), now_ms);
                 }
             }
             let (count, high) = (section.items.len(), ROW * section.items.len() as f32);

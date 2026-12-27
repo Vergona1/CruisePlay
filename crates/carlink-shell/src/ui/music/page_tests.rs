@@ -12,6 +12,7 @@ use egui::{Event, Rect, pos2, vec2};
 
 use super::frame_tests::{Stage, WIDTHS, button};
 use super::*;
+use crate::sizes;
 
 /// A page of the demo, with nothing sent yet and the clock standing still.
 fn page(width: u32, name: &'static str) -> Stage {
@@ -474,6 +475,59 @@ fn the_songs_of_the_queue_are_removed_moved_and_cleared() {
         settle(&mut stage);
         assert!(!stage.says("Your queue") && !stage.has("heading-clear"));
         assert!(stage.says("Next from Liked Songs"));
+    }
+}
+
+#[test]
+fn a_cleared_queue_comes_back_with_one_tap() {
+    let songs = |stage: &Stage| -> Vec<String> {
+        let queue = stage
+            .app
+            .state
+            .pages
+            .any(MusicPage::QUEUE)
+            .expect("a queue");
+        let own = |s: &&MusicSection| s.origin == Some(MusicOrigin::Queue);
+        let own = queue.sections.iter().find(own).map(|s| s.items.iter());
+        own.into_iter().flatten().map(|i| i.uri.clone()).collect()
+    };
+    for width in WIDTHS {
+        let mut stage = page(width, "queue");
+        // A finger that lands low on the small player does not reach "Clear".
+        let low = stage.target("mini-play").bottom();
+        assert!(stage.target("heading-clear").top() - low >= sizes::TOUCH_GAP);
+
+        let before = songs(&stage);
+        assert_eq!(before.len(), 2);
+        tap(&mut stage, "heading-clear");
+        settle(&mut stage);
+        assert!(songs(&stage).is_empty() && stage.says("Queue cleared"));
+        sent(&mut stage);
+        later(&mut stage, 7_000);
+        tap(&mut stage, "\"Undo\"");
+        let uris = before.clone();
+        assert_eq!(sent(&mut stage)[0], MusicCommand::QueueAgain { uris });
+        settle(&mut stage);
+        assert_eq!(songs(&stage), before);
+        assert!(stage.says("Your queue") && !stage.says("Queue cleared"));
+
+        // It goes by itself, and at once when nothing was cleared.
+        for failed in [false, true] {
+            tap(&mut stage, "heading-clear");
+            assert!(stage.has("\"Undo\""));
+            if failed {
+                fails(&mut stage, "music.clear_queue");
+            } else {
+                later(&mut stage, 8_001);
+            }
+            assert!(!stage.has("\"Undo\"") && !stage.says("Queue cleared"));
+            stage
+                .app
+                .send(ShellCommand::Music(MusicCommand::QueueAgain {
+                    uris: before.clone(),
+                }));
+            settle(&mut stage);
+        }
     }
 }
 

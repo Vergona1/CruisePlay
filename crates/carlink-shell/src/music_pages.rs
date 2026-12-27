@@ -435,6 +435,10 @@ impl MusicPages {
                 Wish::Saved { uri, on }
             }
             MusicCommand::ClearQueue => Wish::EmptyQueue,
+            MusicCommand::QueueAgain { .. } => {
+                self.wishes.retain(|(wish, _)| *wish != Wish::EmptyQueue);
+                return;
+            }
             MusicCommand::RemoveQueued { uid } => Wish::OutOfQueue { uid },
             MusicCommand::MoveQueued { uid, before } => Wish::Moved { uid, before },
             MusicCommand::RemoveFromPlaylist { playlist, uri, uid } => Wish::OutOfList {
@@ -699,6 +703,9 @@ mod tests {
         assert_eq!(seen(&pages), "", "that was another one");
         pages.failed("music.clear_queue");
         assert_eq!(seen(&pages), "u0 u1 u2");
+        pages.note(&MusicCommand::ClearQueue, 300);
+        pages.note(&MusicCommand::QueueAgain { uris: Vec::new() }, 350);
+        assert_eq!(seen(&pages), "u0 u1 u2", "taken back");
 
         pages.note(&MusicCommand::RemoveQueued { uid: "u1".into() }, 400);
         // Asked before the tap: it cannot know of it.

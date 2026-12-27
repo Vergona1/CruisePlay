@@ -25,6 +25,8 @@ use crate::wish::{self, Devices, Sleep, Sound, Wishes};
 
 /// Toasts stay this long, ms.
 pub const TOAST_TTL_MS: u64 = (crate::sizes::card::MESSAGE_S * 1_000.0) as u64;
+/// One with a button to undo something stays this long, ms.
+pub const UNDO_TTL_MS: u64 = (crate::sizes::card::UNDO_S * 1_000.0) as u64;
 /// At most this many toasts are kept.
 pub const MAX_TOASTS: usize = 4;
 
@@ -48,6 +50,20 @@ pub struct Toast {
     pub text: String,
     /// Monotonic time it was shown, ms.
     pub at_ms: u64,
+    /// The songs that its button "Undo" puts back into the queue. Without them it has
+    /// no button.
+    pub undo: Vec<String>,
+}
+
+impl Toast {
+    /// How long it still stays, ms.
+    pub(crate) fn left_ms(&self, now_ms: u64) -> u64 {
+        let whole = match self.undo.is_empty() {
+            true => TOAST_TTL_MS,
+            false => UNDO_TTL_MS,
+        };
+        (self.at_ms + whole).saturating_sub(now_ms)
+    }
 }
 
 /// A destination sent from the phone, waiting for Go or Dismiss.
@@ -779,6 +795,7 @@ impl ShellState {
         }
         self.pages.failed(command);
         match command {
+            "music.clear_queue" => self.forget_undo(),
             "music.search" => {
                 self.music_failed = self.expected.music.take().is_some();
             }
@@ -801,18 +818,27 @@ impl ShellState {
             level,
             text,
             at_ms: now_ms,
+            undo: Vec::new(),
         });
     }
 
-    /// Removes toasts older than [`TOAST_TTL_MS`].
-    pub fn prune_toasts(&mut self, now_ms: u64) {
-        while let Some(front) = self.toasts.front() {
-            if now_ms.saturating_sub(front.at_ms) >= TOAST_TTL_MS {
-                self.toasts.pop_front();
-            } else {
-                break;
-            }
+    /// Says that the queue is empty now, with a button that puts these songs back.
+    pub(crate) fn queue_cleared(&mut self, songs: Vec<String>, now_ms: u64) {
+        self.forget_undo();
+        self.push_toast(ToastLevel::Info, "Queue cleared".to_owned(), now_ms);
+        if let Some(toast) = self.toasts.back_mut() {
+            toast.undo = songs;
         }
+    }
+
+    /// There is nothing to undo any more.
+    fn forget_undo(&mut self) {
+        self.toasts.retain(|toast| toast.undo.is_empty());
+    }
+
+    /// Removes the toasts whose time is over.
+    pub fn prune_toasts(&mut self, now_ms: u64) {
+        self.toasts.retain(|toast| toast.left_ms(now_ms) > 0);
     }
 
     /// Removes the toast at `index` (as in [`Self::toasts`], oldest first) when the

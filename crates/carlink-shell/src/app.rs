@@ -33,7 +33,7 @@ use crate::layout::{Layout, TAP_MAX_S};
 use crate::motion::{self, Motion, STEP};
 use crate::screen::{PhoneTab, Screen, ScreenStack, SettingsPage};
 use crate::search::SearchModel;
-use crate::state::{Gates, ShellInput, ShellState, TOAST_TTL_MS};
+use crate::state::{Gates, ShellInput, ShellState};
 use crate::theme::{self, Palette};
 use crate::tiles::{self, TileAction};
 use crate::ui::dock::HomePress;
@@ -1998,8 +1998,7 @@ impl ShellApp {
             wait = wait.min(card.left(now_ms).max(1));
         }
         for toast in &self.state.toasts {
-            let left = (toast.at_ms + TOAST_TTL_MS).saturating_sub(now_ms);
-            wait = wait.min(left.max(1));
+            wait = wait.min(toast.left_ms(now_ms).max(1));
         }
         let opening = self.opening.as_ref();
         if let Some(left) = opening.and_then(|o| o.next_ms(&self.state, now_ms)) {
@@ -4264,7 +4263,7 @@ mod tests {
         app.assistant_open = false;
         // A message goes away in time, a call counts where its time is shown.
         app.state.push_toast(ToastLevel::Info, "x".into(), 0);
-        let soon = app.next_repaint(TOAST_TTL_MS - 5);
+        let soon = app.next_repaint(crate::state::TOAST_TTL_MS - 5);
         assert_eq!(soon, Duration::from_millis(5));
         app.state.toasts.clear();
         app.state.call.status = CallStatus::Active;

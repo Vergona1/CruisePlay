@@ -1186,7 +1186,7 @@ A new sign-in starts with everything again.
 | What | Command | The truth comes back as |
 |---|---|---|
 | Play a list in random order or as it is sorted | `Play` with `shuffle`, `sort` | `NowPlaying` |
-| Up next | `Browse` of `spotify:queue`; `SkipTo`, `RemoveQueued`, `MoveQueued`, `ClearQueue` | a higher `next_rev`: ask for the page again |
+| Up next | `Browse` of `spotify:queue`; `SkipTo`, `RemoveQueued`, `MoveQueued`, `ClearQueue`, `QueueAgain` (takes the last one back) | a higher `next_rev`: ask for the page again |
 | Save, follow, like | `SetSaved`; `SetLiked` for the song that plays | `MusicSaved`, and `NowPlaying::liked` |
 | Playlists | `Browse` of `spotify:add-to`, `AddToPlaylist`, `RemoveFromPlaylist` | a toast with the name, a higher `library_rev` |
 | More of a list, another order, words in it | `Browse` with `from`, `sort`, `find` | `MusicPage` with the same `from` and `sort`, and `total` |

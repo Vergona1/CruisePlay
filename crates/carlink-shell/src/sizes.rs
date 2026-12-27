@@ -386,6 +386,9 @@ pub mod card {
     pub const BUTTON_HEIGHT: f32 = MIN_TOUCH;
     /// How long a message stays, s.
     pub const MESSAGE_S: f32 = 4.0;
+    /// The same with "Undo" on it, and the width of that button's target.
+    pub const UNDO_S: f32 = 8.0;
+    pub const UNDO_WIDE: f32 = 200.0;
 
     /// An incoming call over our own screens. In the wide picture it goes on to the
     /// right margin.
