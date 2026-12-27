@@ -245,6 +245,7 @@ impl Card {
             name,
             numbers: self.numbers,
             address: self.address,
+            photo: None,
         })
     }
 }
@@ -267,6 +268,7 @@ impl Card {
             kind,
             at_clock_ms: at.map(|(ms, _)| ms),
             at_utc: at.is_some_and(|(_, utc)| utc),
+            photo: None,
         })
     }
 }

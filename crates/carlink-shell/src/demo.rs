@@ -211,6 +211,7 @@ fn phone_lists(unix_ms: u64) -> PhoneLists {
             number: (*number).into(),
         }],
         address: None,
+        photo: None,
     };
     let call =
         |(name, number, min, kind): &(Option<&str>, Option<&str>, u64, CallKind)| CallRecord {
@@ -219,6 +220,7 @@ fn phone_lists(unix_ms: u64) -> PhoneLists {
             kind: *kind,
             at_clock_ms: Some(unix_ms.saturating_sub(min * 60_000)),
             at_utc: true,
+            photo: None,
         };
     PhoneLists {
         favourites: FAVOURITES.iter().map(favourite).collect(),
@@ -1078,6 +1080,7 @@ impl FakeDaemon {
                         .collect(),
                         name,
                         address: None,
+                        photo: None,
                     })
                     .collect();
                 self.push(ShellEvent::Contacts { request_id, items });

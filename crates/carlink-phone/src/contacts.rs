@@ -95,7 +95,8 @@ impl ContactBook {
                 // With what the message adds to them.
                 let numbers = c.numbers.iter();
                 let numbers = numbers.map(|n| 32 + n.label.len() + n.number.len());
-                bytes += 48 + c.name.len() + numbers.sum::<usize>();
+                let photo = c.photo.as_ref().map_or(0, |photo| 16 + photo.len());
+                bytes += 48 + c.name.len() + numbers.sum::<usize>() + photo;
                 bytes <= MAX_LIST_BYTES
             })
             .map(|c| Contact {
@@ -259,6 +260,7 @@ mod tests {
                 })
                 .collect(),
             address: None,
+            photo: None,
         }
     }
 

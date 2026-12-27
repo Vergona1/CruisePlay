@@ -2114,6 +2114,7 @@ mod tests {
                 number: number.into(),
             }],
             address: None,
+            photo: None,
         }
     }
 

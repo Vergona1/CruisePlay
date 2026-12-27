@@ -1825,6 +1825,7 @@ impl ShellApp {
                     name: "Demo Person".into(),
                     numbers: (1..=24).map(number).collect(),
                     address: None,
+                    photo: None,
                 });
             }
             (None, "iphone") => self.open(Screen::Bluetooth),
@@ -1929,6 +1930,7 @@ impl ShellApp {
                         number("work", "+15125550125"),
                     ],
                     address: None,
+                    photo: None,
                 });
             }
             (None, "phone-filter") => {

@@ -356,6 +356,7 @@ impl CallTracker {
             // The actor knows these, and the number of the phone.
             contacts: ContactsRead::NotYet,
             contacts_at_unix_ms: None,
+            photo: None,
         }
     }
 

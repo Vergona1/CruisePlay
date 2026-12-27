@@ -635,6 +635,7 @@ fn long_names_with_emoji_stay_on_the_screen() {
                     number: "5".repeat(500),
                 }],
                 address: None,
+                photo: None,
             }];
             if let Some(track) = &mut state.now_playing {
                 track.title.clone_from(&long);

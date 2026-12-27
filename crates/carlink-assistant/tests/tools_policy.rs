@@ -364,6 +364,9 @@ impl FakePhone {
     }
 }
 
+/// The photo of everybody here.
+const PHOTO: &str = "contact-photo:00112233445566778899aabbccddeeff";
+
 fn contact(name: &str, number: &str) -> Contact {
     Contact {
         name: name.into(),
@@ -372,6 +375,7 @@ fn contact(name: &str, number: &str) -> Contact {
             number: number.into(),
         }],
         address: None,
+        photo: Some(PHOTO.into()),
     }
 }
 
@@ -1349,6 +1353,28 @@ async fn phone_status_names_the_waiting_caller() {
     };
     let v = r.tools.invoke("phone_status", &json!({})).await;
     assert_eq!(v["waiting"], json!("Bob"), "{v}");
+}
+
+#[tokio::test]
+async fn no_photo_of_a_contact_goes_to_the_model() {
+    let r = rig(Config::default(), false);
+    *r.phone.state.lock().unwrap() = CallState {
+        name: Some("Alice".into()),
+        photo: Some(PHOTO.into()),
+        ..CallState::default()
+    };
+    let alice = json!({"query": "alice"});
+    let found = r.tools.invoke("phone_find_contact", &alice).await;
+    assert_eq!(found["contacts"][0]["name"], json!("Alice"), "{found}");
+    let call = json!({"contact": "alice"});
+    let asked = r.tools.invoke("phone_call", &call).await;
+    assert_eq!(asked["needs_confirmation"], json!(true), "{asked}");
+    let status = r.tools.invoke("phone_status", &json!({})).await;
+    assert_eq!(status["name"], json!("Alice"), "{status}");
+    for told in [found, asked, status] {
+        let told = told.to_string();
+        assert!(!told.contains("photo") && !told.contains("0011"), "{told}");
+    }
 }
 
 /// Asks for a police report, plays the read-back if `heard`, lets the driver say `answer`, and has

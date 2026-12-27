@@ -788,6 +788,7 @@ module; the summary below is what other crates may rely on.
 | `patience` | `Patience`, `Say`: a failure that is tried again is info at first and a warning only when it lasts |
 | `task` | `catch`, `keep_running`: a long task that panics starts again instead of being gone |
 | `pictures` | `PictureMeter`: how smoothly the picture for the car moves. The capture counts, and "Automatic" map quality reads it |
+| `contact_photo` | `address`, `hash_of`: the address `contact-photo:<hash>` of a contact's photo, in `photo` of `Contact`, `CallRecord` and `CallState`. Only the shell gets it; it asks for the file with `MusicCommand::Picture`, like for a cover |
 | `routine` | `UsualPlace`, `PlaceCard`, `Suggested`, `RoutineCommand`, trait `LearnedPlaces`: usual places for the screen and the assistant, without a coordinate (3.9.1) |
 | `starlink` | `StarlinkStatus`, `StarlinkHistory`, `StarlinkMap`: what the page of the dish shows |
 | `wifi` | `WifiState`, `WifiNetwork`, `WifiCommand`, `WifiPassword` (never printed): Wi-Fi as the car screen shows it |

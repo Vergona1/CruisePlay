@@ -722,6 +722,7 @@ fn long_lists() -> Vec<(&'static str, &'static str, Fill)> {
             name: format!("Person {n}"),
             numbers: vec![number(n)],
             address: None,
+            photo: None,
         };
         app.state.contacts = (0..300).map(contact).collect();
         let calls = (0..40).map(|n| CallRecord {
@@ -755,6 +756,7 @@ fn long_lists() -> Vec<(&'static str, &'static str, Fill)> {
                 name: "Everybody".into(),
                 numbers,
                 address: None,
+                photo: None,
             });
         }),
         ("(\"row\", 0", "(\"row\", 29", |app| {

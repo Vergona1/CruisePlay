@@ -773,6 +773,9 @@ pub struct CallState {
     pub number: Option<String>,
     /// Remote name from the contacts.
     pub name: Option<String>,
+    /// Address of their photo from the contacts ([`crate::contact_photo`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
     /// They called us, not we them.
     pub incoming: bool,
     /// When the call became active, ms since the Unix epoch.
@@ -864,6 +867,9 @@ pub struct Contact {
     /// Postal address, when the phone book has one (a navigation target).
     #[serde(default)]
     pub address: Option<String>,
+    /// Address of the photo, when the phone has one ([`crate::contact_photo`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
 }
 
 /// Which way a call went.
@@ -889,6 +895,9 @@ pub struct CallRecord {
     pub name: Option<String>,
     /// The number, unless it was withheld.
     pub number: Option<String>,
+    /// Address of their photo from the contacts ([`crate::contact_photo`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
     /// Which way it went.
     pub kind: CallKind,
     /// What the clock showed when it began, as milliseconds since the start of
@@ -1070,6 +1079,23 @@ mod tests {
     fn call_state_without_the_waiting_field_still_parses() {
         let s: CallState = serde_json::from_str(r#"{"status":"active"}"#).unwrap();
         assert_eq!(s.waiting, None);
+    }
+
+    #[test]
+    fn a_photo_is_only_in_the_message_when_there_is_one() {
+        let old = r#"{"name":"Alex Demo","numbers":[],"address":null}"#;
+        let mut contact: Contact = serde_json::from_str(old).unwrap();
+        assert_eq!(contact.photo, None);
+        assert_eq!(serde_json::to_string(&contact).unwrap(), old);
+        for none in [
+            serde_json::to_string(&CallRecord::default()).unwrap(),
+            serde_json::to_string(&CallState::default()).unwrap(),
+        ] {
+            assert!(!none.contains("photo"), "{none}");
+        }
+        contact.photo = Some(crate::contact_photo::address(&[7; 16]));
+        let json = serde_json::to_string(&contact).unwrap();
+        assert_eq!(serde_json::from_str::<Contact>(&json).unwrap(), contact);
     }
 
     #[test]

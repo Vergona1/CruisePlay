@@ -728,6 +728,7 @@ mod tests {
                     number: format!("+1512555{n:04}"),
                 }],
                 address: None,
+                photo: None,
             })
             .collect();
         let (l, palette) = (app.layout(1920, 882), app.palette());

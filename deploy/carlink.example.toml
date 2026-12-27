@@ -387,6 +387,7 @@ to_spotify = true
 music_buffer_ms = 200
 reconnect_interval_s = 10
 pbap_enabled = true
+contact_photos = true
 contacts_cache_path = "/var/lib/carlink/contacts.json"
 contacts_refresh_min = 720
 ringtone = true

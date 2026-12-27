@@ -899,6 +899,8 @@ pub struct PhoneConfig {
     pub reconnect_interval_s: u32,
     /// Download the phone book, the favourites and the newest calls over PBAP.
     pub pbap_enabled: bool,
+    /// Download the photos of the contacts too, and show them. They stay on the Pi.
+    pub contact_photos: bool,
     /// Where the downloaded phone book is cached.
     pub contacts_cache_path: PathBuf,
     /// While the phone stays connected, download the phone book again after
@@ -935,6 +937,7 @@ impl Default for PhoneConfig {
             music_buffer_ms: 200,
             reconnect_interval_s: 10,
             pbap_enabled: true,
+            contact_photos: true,
             contacts_cache_path: PathBuf::from("/var/lib/carlink/contacts.json"),
             contacts_refresh_min: 720,
             ringtone: true,

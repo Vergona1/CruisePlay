@@ -11,6 +11,7 @@
 //! * [`media`]: video and PCM audio types exchanged between capture, encoder and session.
 //! * [`input`]: touch, button, knob and voice-button events coming from the car.
 //! * [`nav`], [`apps`]: destinations, places, music, video, calls and app identifiers.
+//! * [`contact_photo`]: the address of a contact's photo.
 //! * [`music`]: what the music player can do beyond playing.
 //! * [`starlink`]: the state of the Starlink dish as the shell shows it.
 //! * [`services`]: the object-safe traits that decouple the crates.
@@ -35,6 +36,7 @@ pub const SHOWN_NAME: &str = PRODUCT_NAME;
 pub mod android;
 pub mod apps;
 pub mod config;
+pub mod contact_photo;
 pub mod error;
 pub mod event;
 pub mod fsutil;

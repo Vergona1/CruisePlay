@@ -332,6 +332,7 @@ mod tests {
                 number: format!("51255501{n:02}"),
             }],
             address: None,
+            photo: None,
         };
         (0..count).map(contact).collect()
     }

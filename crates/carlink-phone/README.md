@@ -87,6 +87,7 @@ Section `[phone]` of the carlink configuration:
 | `to_spotify` | `true` | Spotify that plays on the phone moves to the player of the car while there is internet, and back to the phone before the loaded songs run out without it (`carlinkd/src/handover.rs`). Can be changed in Settings. |
 | `reconnect_interval_s` | `10` | Interval between reconnect attempts after the first two minutes. |
 | `pbap_enabled` | `true` | Downloads the phone book, the favourites and the newest 50 calls when the phone connects. |
+| `contact_photos` | `true` | Downloads the photos of the contacts too, and shows them. They stay on the Pi. |
 | `contacts_cache_path` | `/var/lib/carlink/contacts.json` | Where the phone book cache is stored (mode 0600). |
 | `contacts_refresh_min` | `720` | Downloads the phone book again after this many minutes while the phone stays connected, never during a call. `0`: only on connect. |
 | `ringtone` | `true` | Plays a ringtone on the local alert sink (`media.alert_sink`) while a call rings. No car stream is opened for it. |

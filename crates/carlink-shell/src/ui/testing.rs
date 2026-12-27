@@ -371,6 +371,7 @@ mod screens {
                 number: "5".repeat(80),
             }],
             address: None,
+            photo: None,
         }));
         if let Some(track) = &mut state.now_playing {
             track.title = LONG.into();

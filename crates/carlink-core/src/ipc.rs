@@ -204,9 +204,10 @@ pub enum MusicCommand {
         /// Its URI.
         uri: String,
     },
-    /// Fetch a cover; answered by [`ShellEvent::Picture`].
+    /// Fetch a cover or the photo of a contact; answered by [`ShellEvent::Picture`].
     Picture {
-        /// An `image_url` of a record, item or page.
+        /// An `image_url` of a record, item or page, or a `photo` of a contact or call
+        /// ([`crate::contact_photo`]).
         url: String,
     },
 }

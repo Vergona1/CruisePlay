@@ -1028,6 +1028,7 @@ mod tests {
                 name: "Ana".into(),
                 numbers,
                 address: None,
+                photo: None,
             };
             assert_eq!(numbers_of(&contact).len(), count);
             let mut app = crate::ui::testing::demo();
@@ -1112,6 +1113,7 @@ mod tests {
                 number: number.into(),
             }],
             address: None,
+            photo: None,
         };
         let all = [
             contact("Ana", "+1 512-555-0123"),

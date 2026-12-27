@@ -440,6 +440,7 @@ mod tests {
             name: name.into(),
             numbers,
             address: None,
+            photo: None,
         }
     }
 
