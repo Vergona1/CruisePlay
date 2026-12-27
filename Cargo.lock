@@ -610,6 +610,7 @@ dependencies = [
  "carlink-core",
  "libc",
  "openh264",
+ "rustix 1.1.7",
  "thiserror 2.0.24",
  "tokio",
  "tracing",

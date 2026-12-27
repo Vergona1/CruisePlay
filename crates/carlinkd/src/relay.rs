@@ -3,7 +3,9 @@
 //!
 //! The media sink runs on the clock of the system, so this plays by that clock and keeps only
 //! [`LEAD`] in the pipe behind it. What waits here can be dropped at once, what is in the pipe
-//! cannot. Calls and the assistant do not come this way.
+//! cannot, and is kept short for this player ([`LocalAudio::playback_short`]): when it falls
+//! behind, the sound waits here, where the cushion evens it out. Calls and the assistant do not
+//! come this way.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,7 +39,13 @@ pub async fn open(
 ) -> Option<mpsc::Sender<PcmChunk>> {
     let (graph, sink) = (graph.clone(), sink.to_owned());
     // There the player gets the priority of the sound.
-    let opened = runtime.spawn(async move { graph.playback(&sink, AudioFormat::MEDIA).await });
+    let opened = runtime.spawn(async move {
+        if cushion_ms == 0 {
+            graph.playback(&sink, AudioFormat::MEDIA).await
+        } else {
+            graph.playback_short(&sink, AudioFormat::MEDIA).await
+        }
+    });
     let player = opened.await.ok()?.ok()?;
     if cushion_ms == 0 {
         return Some(player);
@@ -56,6 +64,7 @@ async fn run(
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // When the first frame was given to the player, and how many since.
     let mut given: Option<(Instant, u64)> = None;
+    let mut slow = Duration::ZERO;
     let mut report = Instant::now() + REPORT;
     loop {
         tokio::select! {
@@ -67,28 +76,31 @@ async fn run(
             },
             () = player.closed() => break,
             _ = tick.tick() => {
-                if !give(&mut cushion, &player, &mut given) {
+                if !give(&mut cushion, &player, &mut given, &mut slow) {
                     break;
                 }
                 if Instant::now() >= report {
                     report += REPORT;
-                    log(&mut cushion);
+                    log(&mut cushion, &mut slow);
                 }
             }
         }
     }
     let end = cushion.finish();
     if !end.is_empty() {
-        let _ = player.try_send(PcmChunk::new(AudioFormat::MEDIA, end));
+        let end = PcmChunk::new(AudioFormat::MEDIA, end);
+        let _ = player.send_timeout(end, LEAD * 2).await;
     }
-    log(&mut cushion);
+    log(&mut cushion, &mut slow);
 }
 
-/// Gives the player what is due now. `false` when it has gone.
+/// Gives the player what is due now. `false` when it has gone. `slow` grows by what it did not
+/// take in time.
 fn give(
     cushion: &mut Cushion,
     player: &mpsc::Sender<PcmChunk>,
     given: &mut Option<(Instant, u64)>,
+    slow: &mut Duration,
 ) -> bool {
     let now = Instant::now();
     let Some((began, frames)) = given else {
@@ -116,6 +128,7 @@ fn give(
         let Ok(place) = player.try_reserve() else {
             // It does not take the sound as fast as it should. That waits here.
             *began += TICK;
+            *slow += TICK;
             return !player.is_closed();
         };
         place.send(PcmChunk::new(AudioFormat::MEDIA, cushion.pull(BLOCK)));
@@ -124,7 +137,15 @@ fn give(
     true
 }
 
-fn log(cushion: &mut Cushion) {
+fn log(cushion: &mut Cushion, slow: &mut Duration) {
+    let slow = std::mem::take(slow);
+    if !slow.is_zero() {
+        tracing::info!(
+            slow_ms = slow.as_millis() as u64,
+            level_ms = cushion.level_ms(),
+            "the player of the phone's music fell behind"
+        );
+    }
     let stats = cushion.take_stats();
     if stats.trouble() {
         tracing::info!(
@@ -216,6 +237,33 @@ mod tests {
         let first = sound.iter().position(|s| *s != 0).unwrap();
         assert!(sound[first + 1_000..].iter().all(|s| *s == 9_000));
         assert!((1_900..=2_010).contains(&ms(sound.len())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_player_that_loses_time_adds_no_delay_for_good() {
+        let (blocks, waiting) = mpsc::channel(QUEUE);
+        // As `playback_short` does it: 4 blocks, and 60 ms in the pipe.
+        let (player, mut played) = mpsc::channel(4);
+        tokio::spawn(run(Cushion::new(200), waiting, player));
+        let mut pipe = std::collections::VecDeque::new();
+        // It loses 2 ms every second, for 2 minutes: 240 ms together. Each block of the phone
+        // is a little louder than the last, so what is played tells how old it is.
+        for block in 0..12_000_i16 {
+            let sound = PcmChunk::new(AudioFormat::MEDIA, vec![1_000 + block; BLOCK * 2]);
+            blocks.send(sound).await.unwrap();
+            tokio::time::sleep(TICK).await;
+            while pipe.len() < 60 * 96
+                && let Ok(chunk) = played.try_recv()
+            {
+                pipe.extend(chunk.samples);
+            }
+            let lost = if block % 100 == 0 { 2 * 96 } else { 0 };
+            let part = pipe.len().min(BLOCK * 2 - lost);
+            let last = pipe.drain(..part).next_back().unwrap_or(0);
+            let late = i32::from(block + 1_000 - last) * 10;
+            // 200 ms in the cushion, up to 110 behind it, and what the speed evens out.
+            assert!(block < 100 || late <= 350, "{late} ms, block {block}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
