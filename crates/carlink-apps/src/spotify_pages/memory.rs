@@ -26,7 +26,8 @@ const FRESH: Duration = Duration::from_secs(30);
 const LIST_AGE: Duration = Duration::from_secs(5 * 60);
 /// Lists with the URIs of all their songs.
 const KEPT_LISTS: usize = 3;
-/// Songs whose names are known. A few megabytes at most.
+/// Songs whose names are known. A few megabytes at most. A list that is searched or put in
+/// order may have more: all of its names stay.
 const KEPT_NAMES: usize = 10_000;
 /// Things played last.
 const MAX_HEARD: usize = 50;
@@ -108,6 +109,8 @@ pub(super) struct Memory {
     pages: Kept<Seen>,
     lists: Kept<Arc<Rows>>,
     names: HashMap<String, Known>,
+    /// The songs of the list that was searched or put in order last.
+    needed: HashSet<String>,
     /// The playlists of the library.
     owned: Option<(tokio::time::Instant, Found<ListRecord>)>,
     /// The playlists by the day they came into the library, the last one first.
@@ -125,6 +128,7 @@ impl Default for Memory {
             pages: Kept::new(KEPT_PAGES, KEPT_FOR),
             lists: Kept::new(KEPT_LISTS, KEPT_FOR),
             names: HashMap::new(),
+            needed: HashSet::new(),
             owned: None,
             newest: Vec::new(),
             heard: VecDeque::new(),
@@ -462,13 +466,23 @@ impl Pages {
         found.collect()
     }
 
+    /// The names of these are not forgotten until another list needs all of its names.
+    pub(super) fn needs(&self, account: &str, uris: &[String]) {
+        let needed = uris.iter().cloned().collect();
+        let mut memory = self.lock();
+        if memory.account.as_deref() == Some(account) {
+            memory.needed = needed;
+        }
+    }
+
     pub(super) fn learn(&self, account: &str, found: Vec<Known>) {
         let mut memory = self.lock();
         if memory.account.as_deref() != Some(account) {
             return;
         }
         if memory.names.len() + found.len() > KEPT_NAMES {
-            memory.names.clear();
+            let Memory { names, needed, .. } = &mut *memory;
+            names.retain(|uri, _| needed.contains(uri));
         }
         let found = found.into_iter().map(|k| (k.item.uri.clone(), k));
         memory.names.extend(found);

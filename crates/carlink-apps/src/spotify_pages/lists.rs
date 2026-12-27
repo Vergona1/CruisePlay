@@ -393,13 +393,15 @@ impl Reading<'_> {
         found
     }
 
-    /// The names of all songs of a list, in steps: what came stays for the next time.
-    async fn all_names(&self, rows: &Rows) -> ServiceResult<()> {
-        let _one = self
+    /// The names of all songs of a list, in steps: what came stays for the next time. No
+    /// other list can need the room for them as long as the answer is held.
+    async fn all_names(&self, rows: &Rows) -> ServiceResult<tokio::sync::MutexGuard<'_, ()>> {
+        let one = self
             .clock
             .need(async { Ok(self.pages.naming.lock().await) })
             .await?;
         let uris: Vec<String> = rows.rows.iter().map(|row| row.uri.clone()).collect();
+        self.pages.needs(&self.from.account(), &uris);
         for step in uris.chunks(STEP) {
             if self.clock.is_over() {
                 self.clock.gap();
@@ -407,7 +409,7 @@ impl Reading<'_> {
             }
             self.names(step).await;
         }
-        Ok(())
+        Ok(one)
     }
 }
 
@@ -460,10 +462,14 @@ pub(super) async fn part(
     if (!sort.is_own() || !find.is_empty()) && !list.head.sorts.contains(&sort) {
         return Err(ServiceError::invalid("This list has no other order"));
     }
-    if !fold(find).is_empty() || matches!(sort, MusicSort::Title | MusicSort::Artist) {
-        reading.all_names(list).await?;
-    }
-    let rows = reading.pages.sorted(list, sort, find);
+    let by_name = !fold(find).is_empty() || matches!(sort, MusicSort::Title | MusicSort::Artist);
+    let rows = {
+        let _known = match by_name {
+            true => Some(reading.all_names(list).await?),
+            false => None,
+        };
+        reading.pages.sorted(list, sort, find)
+    };
     let from = request.from as usize;
     let shown: Vec<&Row> = rows.iter().skip(from).take(MusicPage::PART).collect();
     let uris: Vec<String> = shown.iter().map(|row| row.uri.clone()).collect();
@@ -618,6 +624,37 @@ mod tests {
             ..sorted
         };
         assert!(pages.page(&from, &album).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_very_long_list_is_searched_to_its_end() {
+        let mut from = FakeCatalog {
+            songs: songs_of(5000),
+            ..FakeCatalog::default()
+        };
+        let pages = Pages::default();
+        let find = |list: &str| PageRequest {
+            find: "song".into(),
+            ..PageRequest::of(list)
+        };
+        // The names of another list are there already.
+        let first = pages.page(&from, &find(&uri("playlist", "a"))).await;
+        assert_eq!(first.unwrap().total, Some(5000));
+        // Longer than what is kept of all others together.
+        from.songs = (0..10_900)
+            .map(|i| uri("track", &format!("n{i:05}")))
+            .collect();
+        let list = uri("playlist", "b");
+        for _ in 0..2 {
+            let found = pages.page(&from, &find(&list)).await.unwrap();
+            assert_eq!((found.total, found.incomplete), (Some(10_900), false));
+        }
+        // Another page meanwhile takes nothing away, and the list plays as it is shown.
+        let other = from.songs.split_off(10_000);
+        from.songs = other.iter().map(|uri| format!("{uri}x")).collect();
+        pages.browse(&from, &uri("playlist", "c")).await.unwrap();
+        let order = pages.ordered(&list, MusicSort::Title).unwrap();
+        assert_eq!(order.len(), 10_900);
     }
 
     #[tokio::test]
