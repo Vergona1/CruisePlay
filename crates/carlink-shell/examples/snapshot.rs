@@ -318,18 +318,6 @@ fn main() -> anyhow::Result<()> {
                 app.show_event(ShellEvent::Call(ringing(CallStatus::Incoming)));
                 app.show_event(ShellEvent::Call(ringing(CallStatus::Idle)));
             }
-            match screen.as_str() {
-                "music-home" | "music-home-phone" => {
-                    app.open_music_page(carlink_core::MusicPage::HOME)
-                }
-                "music-library" => app.open_music_page(carlink_core::MusicPage::LIBRARY),
-                "music-liked" => app.open_music_page(carlink_core::MusicPage::LIKED),
-                "music-artist" => app.open_music_page("spotify:artist:demo"),
-                "music-album" => app.open_music_page("spotify:album:demo"),
-                "music-playlist" => app.open_music_page("spotify:playlist:demo"),
-                "music-search" => app.open_music_search(),
-                _ => {}
-            }
         }
         if i == 3 && screen == "no-signal" {
             app.show_event(ShellEvent::Call(CallState {
@@ -571,7 +559,7 @@ fn inter(path: &std::path::Path) -> std::io::Result<egui::FontDefinitions> {
 /// The pages that `ShellApp::show_page` knows.
 /// `toast` (two messages), `toast-app` (one over an app) and `unsure` (no clock, no
 /// internet) are made here.
-const PAGES: [&str; 73] = [
+const PAGES: [&str; 100] = [
     "starlink-off",
     "starlink-new",
     "starlink-asking",
@@ -644,7 +632,34 @@ const PAGES: [&str; 73] = [
     "phone-waiting",
     "phone-keypad",
     "phone-filter",
+    "music-home",
     "music-results",
+    "music-artist",
+    "music-liked",
+    "music-playlist",
+    "music-player",
+    "music-player-episode",
+    "music-player-elsewhere",
+    "music-more",
+    "music-more-song",
+    "music-more-episode",
+    "music-queue",
+    "music-album",
+    "music-list",
+    "music-list-find",
+    "music-library",
+    "music-library-kind",
+    "music-recents",
+    "music-search",
+    "music-add-to",
+    "music-podcast",
+    "music-speed",
+    "music-sleep",
+    "music-lyrics",
+    "music-devices",
+    "music-sound",
+    "music-sort",
+    "spotify-sound",
 ];
 
 /// What the daemon says for the cards over the home screen.
