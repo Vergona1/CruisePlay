@@ -372,6 +372,37 @@ async fn the_music_moves_between_devices_while_spotify_allows_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_a_speaker_plays_is_told_without_the_second_sign_in() {
+    let car = Car::new(|_| ()).await;
+    let there = crate::spotify_local::Elsewhere {
+        uri: song("s1"),
+        context_uri: Some(uri("playlist", "p1")),
+        playing: true,
+    };
+    let active = |device: MusicDevice| {
+        let set = |state: &mut LocalState| state.devices = vec![device.clone()];
+        car.local.more.send_modify(set);
+    };
+    let now = || async { car.player.now_playing().await.unwrap() };
+    *car.local.there.lock().unwrap() = Some(there.clone());
+    active(device("a", true));
+    let speaker = now().await.unwrap();
+    assert_eq!(speaker.device.as_deref(), Some("Made-up a"));
+    assert_eq!((speaker.title.as_str(), speaker.playing), ("Song s1", true));
+    // The music of the phone comes here by itself.
+    active(MusicDevice {
+        kind: DeviceKind::Phone,
+        ..device("b", true)
+    });
+    assert_eq!(now().await, None);
+    active(device("a", true));
+    car.player.take_over().await.unwrap();
+    assert_eq!(now().await.unwrap().device, None);
+    car.local.load(&song("s2"), true);
+    assert_eq!(now().await.unwrap().uri, Some(song("s2")));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_music_of_the_phone_is_here_once_it_plays() {
     let car = Car::new(|_| ()).await;
     car.player.take_over().await.unwrap();

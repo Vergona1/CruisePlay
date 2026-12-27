@@ -519,6 +519,21 @@ async fn a_queued_song_keeps_its_place_in_the_list_and_the_choice_of_the_driver(
 }
 
 #[test]
+fn what_a_speaker_plays_is_not_the_song_of_the_car() {
+    let mut now = playing("spotify:track:one", 0, true);
+    let there = |now: &NowPlaying| {
+        let state = Snapshot {
+            local: Some(now.clone()),
+            ..Snapshot::default()
+        };
+        Seen::of(&state).here
+    };
+    assert!(there(&now).is_some());
+    now.device = Some("Kitchen".into());
+    assert!(there(&now).is_none());
+}
+
+#[test]
 fn small_moves_are_written_seldom_and_changes_soon() {
     let s = Duration::from_secs;
     let old = Saved {

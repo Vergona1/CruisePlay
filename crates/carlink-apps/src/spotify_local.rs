@@ -441,6 +441,8 @@ pub(crate) mod fake {
         pub(crate) more: watch::Sender<LocalState>,
         /// What comes of handing the music over.
         pub(crate) hands: ServiceResult<()>,
+        /// What another device plays.
+        pub(crate) there: Mutex<Option<Elsewhere>>,
     }
 
     impl FakeLocal {
@@ -456,6 +458,7 @@ pub(crate) mod fake {
                 starts: Mutex::default(),
                 more: watch::Sender::default(),
                 hands: Ok(()),
+                there: Mutex::default(),
             }
         }
 
@@ -496,6 +499,10 @@ pub(crate) mod fake {
     impl LocalPlayer for FakeLocal {
         fn online(&self) -> bool {
             !self.offline.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn elsewhere(&self) -> Option<Elsewhere> {
+            self.there.lock().unwrap().clone()
         }
 
         fn restart(&self) {

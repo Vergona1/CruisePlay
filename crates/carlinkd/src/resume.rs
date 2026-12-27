@@ -703,7 +703,7 @@ impl Resume {
                 (
                     s.phone.as_ref().is_some_and(|p| p.playing)
                         || s.video.open && s.video.is_heard(),
-                    s.local.as_ref().is_some_and(|n| n.playing),
+                    here(s).is_some_and(|n| n.playing),
                     s.front(),
                 )
             });
@@ -1032,7 +1032,7 @@ impl Resume {
             || *self.android_music.borrow() == AndroidMusic::Playing
             || self.d.hub.read(|s| {
                 s.phone.is_some()
-                    || s.local.as_ref().is_some_and(|n| n.playing)
+                    || here(s).is_some_and(|n| n.playing)
                     || (s.video.open && s.video.is_heard())
             })
     }
@@ -1141,7 +1141,7 @@ impl Resume {
     }
 
     fn local_plays(&self) -> bool {
-        let plays = |s: &Snapshot| s.local.as_ref().is_some_and(|n| n.playing);
+        let plays = |s: &Snapshot| here(s).is_some_and(|n| n.playing);
         self.d.hub.read(plays)
     }
 
@@ -1149,10 +1149,7 @@ impl Resume {
     /// what the account played last.
     async fn last_song(&self) -> PickUp {
         let song = self.store.inner.lock().await.now.song.clone();
-        let held = self
-            .d
-            .hub
-            .read(|s| s.local.as_ref().and_then(|n| n.uri.clone()));
+        let held = self.d.hub.read(|s| here(s).and_then(|n| n.uri.clone()));
         match song {
             Some(song) if song.uri.is_some() && song.uri != held => song.pick_up(),
             _ => PickUp::default(),
@@ -1242,13 +1239,18 @@ struct Seen {
     route: Option<(NavApp, Destination)>,
 }
 
+/// The song in the player of this process. The state may name one of another device.
+fn here(s: &Snapshot) -> Option<&NowPlaying> {
+    s.local.as_ref().filter(|now| now.device.is_none())
+}
+
 impl Seen {
     fn of(s: &Snapshot) -> Self {
         let nav = &s.nav;
         let route = nav.destination.clone().filter(|_| nav.navigating);
         Self {
             front: s.front(),
-            here: s.local.clone(),
+            here: here(s).cloned(),
             phone_plays: s.phone.as_ref().is_some_and(|p| p.playing),
             video_plays: s.video.open && s.video.is_heard(),
             talks: s.call.status != CallStatus::Idle || s.assistant.phase != AssistantPhase::Idle,

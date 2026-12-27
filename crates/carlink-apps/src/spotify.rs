@@ -1868,8 +1868,12 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn now_playing(&self) -> ServiceResult<Option<NowPlaying>> {
         let now = if let Some(player) = self.local().await {
-            *self.there() = None;
-            player.now()
+            let there = match player.now() {
+                Some(_) => None,
+                None => self.other_device(player).await,
+            };
+            self.there().clone_from(&there);
+            player.now().or(there)
         } else {
             let v = self.now_playing_json().await?;
             self.see(v)

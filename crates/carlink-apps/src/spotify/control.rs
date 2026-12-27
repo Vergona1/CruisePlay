@@ -9,7 +9,8 @@
 use std::collections::HashMap;
 
 use carlink_core::music::{
-    MusicDevice, MusicOrigin, MusicStatus, PageRequest, PlayOptions, SPEEDS, SleepLeft, SleepTimer,
+    DeviceKind, MusicDevice, MusicOrigin, MusicStatus, PageRequest, PlayOptions, SPEEDS, SleepLeft,
+    SleepTimer,
 };
 use tokio::time::Instant;
 
@@ -423,6 +424,48 @@ impl SpotifyPlayer {
             return Err(ServiceError::unavailable(NOT_CONNECTED));
         }
         local::take_over(player).await
+    }
+
+    /// What another device plays, as far as the connection of the player here tells. Not the
+    /// phone: its music comes here by itself.
+    pub(super) async fn other_device(&self, player: &dyn LocalPlayer) -> Option<NowPlaying> {
+        let there = player.elsewhere().filter(|there| there.playing)?;
+        let devices = player.state().borrow().devices.clone();
+        let device = devices.into_iter().find(|device| device.active)?;
+        if device.here || device.kind == DeviceKind::Phone {
+            return None;
+        }
+        let song = NextSong {
+            uri: there.uri.clone(),
+            uid: None,
+            origin: MusicOrigin::List,
+        };
+        let (mut records, whole) = self.records_of(&[song]).await;
+        let record = match records.remove(&there.uri) {
+            Some(record) => record,
+            // Asked again with the next look, which is not soon.
+            None if !whole => return None,
+            None => TrackRecord {
+                title: "Episode".into(),
+                ..TrackRecord::default()
+            },
+        };
+        let names: Vec<_> = record.artists.iter().map(|a| a.name.as_str()).collect();
+        let album = record.album.unwrap_or_default();
+        Some(NowPlaying {
+            source: MediaSource::Spotify,
+            title: record.title,
+            artist: (!names.is_empty()).then(|| names.join(", ")),
+            album: Some(album.title).filter(|title| !title.is_empty()),
+            image_url: album.image,
+            duration_ms: record.duration_ms,
+            liked: self.likes.shown(&there.uri),
+            uri: Some(there.uri),
+            context_uri: there.context_uri.filter(|list| pages::is_list(list)),
+            playing: true,
+            device: Some(device.name),
+            ..NowPlaying::default()
+        })
     }
 
     // ---- Sleep and speed ----
