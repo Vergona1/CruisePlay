@@ -55,6 +55,7 @@ phone-facing destination API with its web page.
 | `map_care.rs` | Finds a damaged map while Waze runs, and mends it when that costs no route |
 | `android_start.rs` | When Android starts after power-on, and how much of the Pi it gets then |
 | `tailnet.rs` | Who asks the setup page over Tailscale |
+| `waydroid/private.rs`, `browser_policy.rs` | Keep the owner's Google account closed, in Android and in the browser |
 | `field.rs` | The text field that has the focus on a page of a browser window |
 | `android_health.rs`, `android_watch.rs`, `waydroid/heal.rs` | Whether Android works, and starting it again |
 | `bin/carlink-intent.rs` | Root helper for the Android container, and for saving and removing a Wi-Fi network |
@@ -70,6 +71,7 @@ Read from the `carlink-core` TOML config. Sections used here:
   `google_key_file`, `mapbox_key_file`, and the base URLs (`nominatim_base` is the last resort)
 - `[nav.link_expansion]` `enabled`, `allowed_hosts`, `max_hops`, `timeout_ms`, `max_body_bytes`
 - `[nav.control]` `enabled`, `waze_labels`, `diagnostic`, `turns`
+- `[apps]` `google_account`: see [below](#the-google-account-of-the-owner)
 - `[apps.waydroid]` `enabled`, `command`, `ready_timeout_s`, `use_am_start`,
   `extra_apps`, `dock_px`, `mock_location`, `mock_location_method`, `companion_package`,
   `smooth_location`, `location_hz`, `car_position_delay_ms`, `render_scale_pct`,
@@ -185,6 +187,8 @@ be the one who owns the Pi. A tagged Pi has no owner, so it needs the list.
   `fordpilink_quiet_apps`, tells that they are ours and keeps what was set before the first time
   (`1:<banners>:<Google Maps>:<Waze>`): `quiet_apps = false` brings that back, and without the note
   nothing is touched.
+- `private-apps <on|off>` switches off the apps of the Google account, a fixed list and never Google Play
+  or its services, or switches those on again ([more](#the-google-account-of-the-owner)).
 - `android-state [wait]` and `android-stop` are for `android_health.rs`: Android counts as ready when it
   can open apps, not when its container runs: its start is over, its user is unlocked (before that
   most apps cannot be found), and what draws is there. While Android starts, `wait` looks inside
@@ -797,6 +801,48 @@ failure with Android's words. **UNCONFIRMED on a real Waydroid:** the
 
 One helper call has a 15 s budget in total (the second try is skipped when
 less than 5 s remain); the daemon waits 20 s for it.
+
+## The Google account of the owner
+
+One Google account is signed in for Google Play and, if the owner did that, for YouTube. Everybody in the
+truck can touch the screen, so `google_account = "private"` (the default, under `[apps]`) keeps its mail,
+files, photos, calendar, contacts, passwords and account page closed for everybody. `"shared"` opens them.
+There is no switch on the screen, and moving or parked makes no difference. Which app is closed is decided
+in one place, `may_open` in `carlink-core/src/google.rs`. All of this is CODE: it has not run on a Pi yet.
+
+**Android** (`waydroid/private.rs`). The apps in `ACCOUNT_APPS` (Gmail, Drive, Docs, Photos, Calendar, Chat,
+Chrome, the Google app and others) get no tile, and the launcher, the assistant and a paired phone cannot
+open them, nor their pages in Google Play. `carlink-intent private-apps on` also switches them off with
+`pm disable-user`, which is what "Disable" in Android's settings does: nothing is deleted. That happens
+after each start of Android, when one is new in the list of apps, and when one runs (looked at every 2 s),
+because Google Play lets anybody install or enable one and tap "Open". No app and no start waits for it. A
+note in Android's settings, `carlink_private_apps`, names those that we switched off, so that `"shared"`
+brings back these and not one that the owner had switched off himself.
+
+**Browser** (`browser_policy.rs`). The installer puts `deploy/chromium/carlink-google.json` into
+`/etc/chromium/policies/managed`. It closes all of google.com, and leaves open only what a sign-in, a
+consent page, a captcha and Starlink's payment pass through. `myaccount.google.com` is closed: no sign-in
+needs it, and it shows personal data, devices and passwords. A link, a redirect and a frame are all held
+back. Without the file `carlinkd` writes a warning to the log at its start. Only the folder of Chromium is
+served: with another browser in `chromium_command` nothing is closed.
+
+What stops working: the Google app is where Android apps get their voice input from, so the microphone
+button in Google Maps may do nothing (ASSUMED). Buying something on YouTube and the help pages of Google
+do not open.
+
+**What this does not cover**
+
+- Pages that Google's own parts show inside an app: the account page in Google Play, Google Maps and
+  Android's settings (Google Play services), and the saved places and the timeline in Google Maps. Android
+  needs these parts, so they are never switched off.
+- YouTube itself: its history, playlists and subscriptions.
+- Another app that somebody installs and connects with the account, for example another mail program, or
+  another browser in which somebody signs in with the password.
+- Two or three seconds: an app that was just enabled in Google Play can be seen until it is switched off.
+- Somebody who takes the SD card, or who can sign in to the Pi. The card is not encrypted.
+
+**The strongest protection is a Google account of its own for the truck**, without mail and files. Then
+there is nothing to find, also in the cases above.
 
 ## Known gaps
 

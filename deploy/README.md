@@ -253,6 +253,21 @@ picture in picture. With `quiet_apps = false` under `[apps.waydroid]` and a rest
 are again as they were before `carlinkd` first changed them, also when you had switched them off
 yourself. What you change in Android while `quiet_apps` is on is not kept.
 
+**The Google account.** Nobody in the truck can open the mail, files, photos, calendar, contacts or account
+page of the Google account that is signed in for Google Play and YouTube. Gmail, Drive, Chrome, the Google
+app and others are switched off in Android, and the browser refuses the sites of Google. To open them for
+everybody, set `google_account = "shared"` under `[apps]`, run `sudo bash deploy/install.sh --steps browser`
+and restart the Pi. What this does not cover, and why a Google account of its own for the truck is better:
+[README of carlink-apps](../crates/carlink-apps/README.md#the-google-account-of-the-owner).
+
+To see at home that the browser holds to it, with an empty profile that is signed in nowhere:
+
+```sh
+chromium --headless --user-data-dir=/tmp/policy-test --dump-dom https://drive.google.com/ | grep -o ERR_BLOCKED_BY_ADMINISTRATOR | head -1
+```
+
+It should print `ERR_BLOCKED_BY_ADMINISTRATOR`. Neither this command nor the list has been tried on a Pi yet (CODE).
+
 Android starts dark and then follows the colours of the car screen: `carlinkd` tells it day or night
 once that has lasted 5 s, and never while a route may run: when Waze or Google Maps has been open, it
 waits until that app is in front with its plain map. Waze and Google Maps follow only when their
@@ -339,6 +354,7 @@ another interface by itself.
 | Fonts | `fonts-inter`, `fonts-dejavu-core`, and `fonts-noto-color-emoji`, without which emoji on web pages are empty boxes |
 | Services | `carlinkd`, `carlink-compositor` (labwc without a display), `carlink-shell`, and `carlink-probe` (off) |
 | User | `carlink`, without login; owns `/var/lib/carlink` and `/etc/carlink/secrets` |
+| Browser | `/etc/chromium/policies/managed/carlink-google.json`: which sites of Google every Chromium on the Pi refuses. A file of that name that is not from here stays as it is, and the installer says so |
 | sudo | One rule: `carlink` may run `/usr/libexec/carlink-intent` as root (checked with `visudo`) |
 | Computing time | System services and the services of the users go before Android when both want the processor (`CPUWeight=400` and `IOWeight=400` for `system.slice` and `user.slice`; the second only counts with the card scheduler `bfq`). Android starts 12 s after `carlinkd`, or at once when the car shows our picture. While it starts and the car does not show our picture yet, its own share is 25 in place of 100, for 60 s at most; `carlinkd` may give the sound and its picture encoder a higher priority (`LimitNICE=-11`). When memory runs out, the compositor and the shell are ended last (`OOMScoreAdjust=-500`) |
 | Start-up | No desktop, no waiting for the network, no automatic `apt` runs, no cloud-init. The status report `cruiseplay-diag` of the SD card setup is off, because it writes to the boot partition at every start |
