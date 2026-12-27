@@ -607,6 +607,16 @@ pub trait LocalAudio: Send + Sync {
         node: &str,
         format: AudioFormat,
     ) -> ServiceResult<mpsc::Sender<PcmChunk>>;
+    /// Like [`LocalAudio::playback`], but only little sound waits behind the sender, so a
+    /// player that falls behind is noticed: the sender has no room then. For a producer
+    /// that keeps what is not taken yet.
+    async fn playback_short(
+        &self,
+        node: &str,
+        format: AudioFormat,
+    ) -> ServiceResult<mpsc::Sender<PcmChunk>> {
+        self.playback(node, format).await
+    }
     /// Names of nodes whose name contains `pattern` (finding the BlueZ HFP
     /// source and sink of the connected phone).
     async fn find_nodes(&self, pattern: &str) -> ServiceResult<Vec<String>>;

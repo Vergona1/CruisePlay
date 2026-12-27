@@ -83,6 +83,7 @@ Section `[phone]` of the carlink configuration:
 | `bluetooth_with_car` | `false` | Bluetooth is on only while CarPlay runs, for a minute after, during a call, and while a phone is being paired. |
 | `auto_connect` | `true` | Connects the paired phones, the last one connected first. Can be changed in Settings. |
 | `play_audio` | `true` | The phone may play its music and videos here (A2DP). Off drops only that profile. Can be changed in Settings. |
+| `music_buffer_ms` | `200` | The music of the phone is held back by this much, so that packets that come late are not heard as holes. It grows by itself up to 500 after a hole and gets shorter again (`carlink-media/src/cushion.rs`). `0`: off, else 50 to 500. Calls and the assistant are never delayed by it. |
 | `to_spotify` | `true` | Spotify that plays on the phone moves to the player of the car while there is internet, and back to the phone before the loaded songs run out without it (`carlinkd/src/handover.rs`). Can be changed in Settings. |
 | `reconnect_interval_s` | `10` | Interval between reconnect attempts after the first two minutes. |
 | `pbap_enabled` | `true` | Downloads the phone book, the favourites and the newest 50 calls when the phone connects. |
@@ -119,6 +120,12 @@ through obexd.
 Most phones bring their music profile (A2DP) with hands-free; one that does not
 is asked for it three times. `PhoneMusic` follows the transport and the player
 (AVRCP) that BlueZ shows and presses its buttons. `carlinkd` passes the sound on.
+
+When the phone starts to stream, the log says once with which codec: `the phone streams codec=SBC
+rate_hz=44100 channels=2 most_kbps=328 bitpool=53`. `most_kbps` is the most that the two sides agreed
+on, not what is measured. `codec.rs` reads it from what BlueZ shows of the transport
+(`MediaTransport1`, `Codec` and `Configuration`). The row "Music" of the iPhone page shows it too.
+While music streams, a phone that is away is not paged: each try takes the antenna for seconds.
 
 An adapter that is missing is waited for, and its power follows `bluetooth`.
 

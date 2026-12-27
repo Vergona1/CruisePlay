@@ -19,6 +19,7 @@ mod media;
 mod pair;
 mod phone_sound;
 mod places;
+mod relay;
 mod report;
 mod resume;
 mod settings;

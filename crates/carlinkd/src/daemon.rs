@@ -406,8 +406,14 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         shutdown.clone(),
     );
     restarting("phone sound", &shutdown, move || {
-        let (sound, graph) = (sound.clone(), graph.clone());
-        sound.run(graph, sink.clone(), bus.subscribe(), stop_rx.clone())
+        let (sound, graph, runtime) = (sound.clone(), graph.clone(), sound_runtime.clone());
+        sound.run(
+            runtime,
+            graph,
+            sink.clone(),
+            bus.subscribe(),
+            stop_rx.clone(),
+        )
     });
 
     // Voice.
@@ -528,6 +534,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         vehicle: vehicle_bus.clone(),
         carplay: carplay.clone(),
         directions: directions.clone(),
+        phone_music: phone.music.clone(),
     });
     hub.show(carlink_core::ShellEvent::Spotify(apps.spotify.status()));
     hub.show(carlink_core::ShellEvent::MusicStatus(music.music_status()));

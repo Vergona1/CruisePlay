@@ -18,6 +18,7 @@ streams and PCM resampling for carlink. Contract: `docs/ARCHITECTURE.md` section
 | `uinput_abi` | uinput ioctl numbers and structs, platform neutral and unit tested for the kernel ABI sizes | all |
 | `uinput` | the uinput device: multi-touch, `BTN_TOUCH`, cursor keys and Home/Back/Enter | Linux |
 | `audio` | `AudioGraph::start` (validates names, creates nodes once, then keeps them alive in a background task), `plan_links` (monitor preference, mono fan-out, channel pairing), `pw_cat_args` (`--raw`), `LocalAudio` through `pw-cat`/`pw-cli` (`find_nodes_by_property` reads `pw-cli info all`), `link` through `pw-link`, `SilenceGate` | all (needs PipeWire tools at run time) |
+| `cushion` | `Cushion`: the music of the phone waits here so that packets that come late are not heard. Pure logic: samples in, samples out, no clock and no threads (see below) | all |
 | `resample` | `Resampler`: 32-tap Blackman-windowed sinc, 256 phases, streaming (chunking does not change output), anti-alias when decimating | all |
 | `error` | `MediaError`, including `Timeout` (mapped to `ServiceError::timeout`) | all |
 
@@ -196,3 +197,26 @@ Capture, touch input, OpenH264 and the sound graph work in the truck (numbers:
   but does not hold up the daemon's shutdown.
 - By design: the daemon plays ringtone and navigation prompts into the alert and nav sinks, and
   acts on media and call keys. This crate only creates the sinks and forwards the keys.
+
+## The cushion for the music of the phone
+
+The sound server fills a hole of the radio with zeros and plays the late sound after them. `Cushion` finds these
+zeros, takes them out while they are not played yet, and joins the two ends. What cannot be mended is faded out
+and in, so that it does not click. The daemon plays from it by the clock (`carlinkd/src/relay.rs`).
+
+| Rule | Value |
+|---|---|
+| Length at the start | `phone.music_buffer_ms`, 200 ms |
+| Grows | after a hole that was heard, by its length and 40 ms, up to 500 ms |
+| Shrinks | 10 ms every 30 s, once nothing has happened for 5 minutes |
+| Speed | at most 0.3 % faster or slower, for clocks that differ and for changes of the length |
+| Too much | more than 600 ms in the cushion is cut to the wanted length, with a cross-fade |
+| Behind it | normally 40 to 50 ms, at most about 170 ms (`LocalAudio::playback_short`; a pipe alone would hold 340 ms or more). When `pw-cat` falls behind, the sound waits in the cushion, where the speed evens it out |
+| Silence | silence in the music is used to correct the length at once |
+| Pause here, another player, a call, the assistant | what waits is dropped with a fade of 5 ms |
+| Pause on the phone | the same, as soon as its sound has ended too (60 ms without any). For a second after that, sound that comes late is not played, unless the phone says that it plays |
+
+**Limits.** A zero run counts as a hole only when the music on both sides breaks off hard. On made-up music that went
+through SBC and AAC, about 98 % of the holes were found and no hard stop of the music itself was taken for one. Real music and real
+holes were not tried. A skip on the phone is heard later by the length of the cushion. So is the sound of a **video** that
+runs on the phone: the picture there is ahead. `music_buffer_ms = 0` switches the cushion off.

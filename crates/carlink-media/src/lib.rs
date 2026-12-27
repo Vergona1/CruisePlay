@@ -8,9 +8,10 @@
 //!   ffmpeg/libx264 child process (always available).
 //! * [`run_input`]: car touch as uinput multi-touch, buttons as keys, forwarded events.
 //! * [`AudioGraph`]: the virtual PipeWire nodes and PCM streams (`LocalAudio`).
+//! * [`cushion`]: holds the music of the phone back a little, so that late parts are not heard.
 //! * [`Resampler`], [`convert`], [`capture`]: the pure building blocks.
 //!
-//! The pure modules (`convert`, `avc`, `pacing`, `resample`, `input::TouchMapper`, the
+//! The pure modules (`convert`, `avc`, `cushion`, `pacing`, `resample`, `input::TouchMapper`, the
 //! uinput ABI in `uinput_abi`) are platform neutral and tested with
 //! `cargo test -p carlink-media` on any host. Wayland capture and uinput are Linux only
 //! and are checked with `cargo check -p carlink-media --target aarch64-unknown-linux-gnu`.
@@ -19,6 +20,7 @@ pub mod audio;
 pub mod avc;
 pub mod capture;
 pub mod convert;
+pub mod cushion;
 pub mod encoder;
 pub mod error;
 pub mod input;

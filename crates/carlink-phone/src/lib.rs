@@ -25,6 +25,7 @@ mod air;
 pub mod audio;
 pub mod call;
 mod call_log;
+pub mod codec;
 pub mod contacts;
 pub mod error;
 pub mod hfp;
@@ -53,6 +54,7 @@ use carlink_core::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+pub use codec::PhoneCodec;
 pub use contacts::ContactBook;
 pub use error::PhoneError;
 pub use music::{PhoneKey, PhoneMusic, PhoneMusicState, PhoneTrack};
@@ -317,6 +319,7 @@ pub async fn start(
         let events = deps.events.clone();
         let settings = deps.settings.clone();
         let (music, music_state, keys) = PhoneMusic::channel();
+        let plays = music.watch();
         linux::hci::spawn(link.clone(), shutdown.clone());
         linux::spawn_player(
             settings.clone(),
@@ -339,6 +342,7 @@ pub async fn start(
             pairing_rx,
             pairing_state_tx,
             link,
+            plays,
             events,
             shutdown,
         );

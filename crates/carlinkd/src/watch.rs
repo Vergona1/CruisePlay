@@ -15,6 +15,7 @@ use carlink_core::{
     Navigator, PhoneLists, ServiceResult, ShellEvent, Shutdown, SignInState, SpotifyStatus, Stamp,
     StarlinkHistory, StarlinkMap, StarlinkStatus, Telephony, ToastLevel, VehicleBus, VideoPlayer,
 };
+use carlink_phone::{PhoneMusic, PhoneMusicState};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, watch};
@@ -80,6 +81,7 @@ pub struct Sources {
     pub clock: Arc<dyn Clock>,
     pub wifi: Wifi,
     pub directions: Arc<Directions>,
+    pub phone_music: PhoneMusic,
 }
 
 /// Feeds the hub from the bus. `rx` must have been subscribed before anything
@@ -460,10 +462,13 @@ pub async fn settings(src: Arc<Sources>, mut shutdown: Shutdown) {
     };
     tokio::pin!(set);
     let mut clock_unsure = unsure();
+    let mut phone = src.phone_music.watch();
+    let mut phone_there = true;
     loop {
         // Everything but the network is there at once: the first screen must
         // not wait for it.
         let net = wifi.borrow_and_update().clone();
+        let codec = codec_of(&phone.borrow());
         src.hub.show(ShellEvent::Settings(SettingsSnapshot {
             clock_unsure,
             ..summary(&src, &net).await
@@ -473,6 +478,10 @@ pub async fn settings(src: Arc<Sources>, mut shutdown: Shutdown) {
             () = src.refresh.notified() => {}
             // Its sender is in `src`, so it does not end.
             _ = wifi.changed() => {}
+            // Its state changes with every song, the codec does not.
+            seen = phone.wait_for(|p| codec_of(p) != codec), if phone_there => {
+                phone_there = seen.is_ok();
+            }
             () = &mut set, if clock_unsure => clock_unsure = false,
         }
     }
@@ -524,6 +533,10 @@ fn clock_mhz(sys: &Path) -> Option<u32> {
     Some(khz / 1_000)
 }
 
+fn codec_of(phone: &PhoneMusicState) -> Option<String> {
+    phone.codec.as_ref().map(ToString::to_string)
+}
+
 async fn summary(src: &Sources, net: &WifiState) -> SettingsSnapshot {
     let cfg = src.settings.current();
     let files = cfg.clone();
@@ -543,6 +556,7 @@ async fn summary(src: &Sources, net: &WifiState) -> SettingsSnapshot {
         phone_auto_connect: cfg.phone.auto_connect,
         phone_audio: cfg.phone.play_audio,
         phone_to_spotify: cfg.phone.to_spotify,
+        phone_codec: codec_of(&src.phone_music.watch().borrow()),
         imperial_units: cfg.general.units == carlink_core::config::Units::Imperial,
         assistant_enabled: cfg.assistant.enabled,
         openai_key,

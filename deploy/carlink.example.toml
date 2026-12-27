@@ -384,6 +384,7 @@ bluetooth_with_car = false
 auto_connect = true
 play_audio = true
 to_spotify = true
+music_buffer_ms = 200
 reconnect_interval_s = 10
 pbap_enabled = true
 contacts_cache_path = "/var/lib/carlink/contacts.json"

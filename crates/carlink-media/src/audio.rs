@@ -25,7 +25,7 @@ use carlink_core::services::{AudioNode, LocalAudio};
 use carlink_core::shutdown::Shutdown;
 use carlink_core::{ServiceError, ServiceResult};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, Command};
+use tokio::process::{ChildStderr, ChildStdin, Command};
 use tokio::sync::mpsc;
 
 use crate::error::MediaError;
@@ -35,6 +35,14 @@ const NODE_PATIENCE: Duration = Duration::from_secs(30);
 /// Capacity of the PCM channels, in blocks. Capture drops blocks when it is full; playback
 /// back-pressures its producer.
 const PCM_QUEUE_BLOCKS: usize = 16;
+/// The same for [`LocalAudio::playback_short`], and the most that waits in the pipe behind it.
+/// A pipe itself takes 16 pages of the kernel, which is 0.34 s of music, or 1.4 s with pages
+/// of 16 KiB, which kernels for the Pi 5 may use. `pw-cat` reads as much as it plays and
+/// never catches up, so what once waits there would stay.
+const SHORT_QUEUE_BLOCKS: usize = 4;
+const SHORT_PIPE: Duration = Duration::from_millis(60);
+/// Pause between two looks at a pipe that is full enough.
+const PIPE_LOOK: Duration = Duration::from_millis(5);
 /// Upper bound for every PipeWire tool call.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(3);
 /// A `pw-cat` that exits this soon after it was started has failed, not finished.
@@ -530,6 +538,101 @@ impl AudioGraph {
             .iter()
             .any(|s| s.as_str() == node)
     }
+
+    /// One `pw-cat` that plays. At most `queue` blocks wait for it, and with `pipe` only so
+    /// much sound in the pipe to it.
+    fn play(
+        &self,
+        node: &str,
+        format: AudioFormat,
+        queue: usize,
+        pipe: Option<Duration>,
+    ) -> ServiceResult<mpsc::Sender<PcmChunk>> {
+        if !format.is_valid() {
+            return Err(ServiceError::invalid("unsupported PCM format"));
+        }
+        let block = block_frames(&self.cfg, format);
+        let args = pw_cat_args(false, node, format, block, false);
+        let mut child = self
+            .tool(&self.cfg.media.pw_cat_path)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| ServiceError::unavailable(format!("pw-cat: {e}")))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ServiceError::backend("pw-cat has no stdin"))?;
+        if let Some(stderr) = child.stderr.take() {
+            log_stderr("playback", stderr);
+        }
+        let (tx, mut rx) = mpsc::channel::<PcmChunk>(queue);
+        let limit = pipe.map(|time| pipe_bytes(format, time));
+        let node_name = node.to_owned();
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let mut bytes = Vec::new();
+            let mut warned = false;
+            loop {
+                tokio::select! {
+                    status = child.wait() => {
+                        if started.elapsed() < EARLY_EXIT_WINDOW {
+                            tracing::error!(node = %node_name, ?status, "pw-cat exited right after it started");
+                        } else {
+                            tracing::warn!(node = %node_name, ?status, "pw-cat stopped");
+                        }
+                        break;
+                    }
+                    chunk = rx.recv() => {
+                        let Some(chunk) = chunk else { break };
+                        if chunk.format != format {
+                            if !warned {
+                                warned = true;
+                                tracing::warn!(node = %node_name, "PCM block format does not match the stream; blocks skipped");
+                            }
+                            continue;
+                        }
+                        bytes.clear();
+                        chunk.write_le_bytes(&mut bytes);
+                        let waiting = || match child.try_wait() {
+                            Ok(None) => unread(&stdin),
+                            // The write finds out that nobody reads any more.
+                            _ => 0,
+                        };
+                        let room = match limit {
+                            Some(limit) => {
+                                wait_for_room(waiting, bytes.len(), limit, PLAYBACK_STALL).await
+                            }
+                            None => Ok(()),
+                        };
+                        let written = match room {
+                            Ok(()) => write_unless_stalled(&mut stdin, &bytes, PLAYBACK_STALL).await,
+                            Err(e) => Err(e),
+                        };
+                        match written {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                                tracing::warn!(node = %node_name, "pw-cat is not taking audio; closing the stream");
+                                // Returning drops the receiver, which tells the producer,
+                                // and the child, which kills it.
+                                return;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+            drop(rx);
+            let _ = stdin.shutdown().await;
+            // `pw-cat` finishes when its input is closed, not before.
+            drop(stdin);
+            // Let the last block play out before the kill-on-drop.
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+        });
+        Ok(tx)
+    }
 }
 
 /// Writes `bytes`, giving up when the reader takes nothing for `stall`. A long block is
@@ -549,6 +652,39 @@ async fn write_unless_stalled(
         bytes = &bytes[written..];
     }
     Ok(())
+}
+
+/// Waits until `bytes` more keep the pipe within `limit`. `waiting` tells what is in it; an
+/// empty pipe takes everything.
+async fn wait_for_room(
+    mut waiting: impl FnMut() -> usize,
+    bytes: usize,
+    limit: usize,
+    stall: Duration,
+) -> std::io::Result<()> {
+    let room = async {
+        loop {
+            let there = waiting();
+            if there == 0 || there + bytes <= limit {
+                return;
+            }
+            tokio::time::sleep(PIPE_LOOK).await;
+        }
+    };
+    tokio::time::timeout(stall, room)
+        .await
+        .map_err(|_| std::io::ErrorKind::TimedOut.into())
+}
+
+/// Bytes in a pipe that nobody has read yet.
+#[cfg(target_os = "linux")]
+fn unread(pipe: &ChildStdin) -> usize {
+    rustix::io::ioctl_fionread(pipe).map_or(0, |n| usize::try_from(n).unwrap_or(0))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unread(_: &ChildStdin) -> usize {
+    0
 }
 
 /// Logs the first lines a `pw-cat` writes to stderr.
@@ -639,74 +775,15 @@ impl LocalAudio for AudioGraph {
         node: &str,
         format: AudioFormat,
     ) -> ServiceResult<mpsc::Sender<PcmChunk>> {
-        if !format.is_valid() {
-            return Err(ServiceError::invalid("unsupported PCM format"));
-        }
-        let block = block_frames(&self.cfg, format);
-        let args = pw_cat_args(false, node, format, block, false);
-        let mut child = self
-            .tool(&self.cfg.media.pw_cat_path)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| ServiceError::unavailable(format!("pw-cat: {e}")))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| ServiceError::backend("pw-cat has no stdin"))?;
-        if let Some(stderr) = child.stderr.take() {
-            log_stderr("playback", stderr);
-        }
-        let (tx, mut rx) = mpsc::channel::<PcmChunk>(PCM_QUEUE_BLOCKS);
-        let node_name = node.to_owned();
-        tokio::spawn(async move {
-            let started = Instant::now();
-            let mut bytes = Vec::new();
-            let mut warned = false;
-            loop {
-                tokio::select! {
-                    status = child.wait() => {
-                        if started.elapsed() < EARLY_EXIT_WINDOW {
-                            tracing::error!(node = %node_name, ?status, "pw-cat exited right after it started");
-                        } else {
-                            tracing::warn!(node = %node_name, ?status, "pw-cat stopped");
-                        }
-                        break;
-                    }
-                    chunk = rx.recv() => {
-                        let Some(chunk) = chunk else { break };
-                        if chunk.format != format {
-                            if !warned {
-                                warned = true;
-                                tracing::warn!(node = %node_name, "PCM block format does not match the stream; blocks skipped");
-                            }
-                            continue;
-                        }
-                        bytes.clear();
-                        chunk.write_le_bytes(&mut bytes);
-                        match write_unless_stalled(&mut stdin, &bytes, PLAYBACK_STALL).await {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                                tracing::warn!(node = %node_name, "pw-cat is not taking audio; closing the stream");
-                                // Returning drops the receiver, which tells the producer,
-                                // and the child, which kills it.
-                                return;
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                }
-            }
-            drop(rx);
-            let _ = stdin.shutdown().await;
-            // `pw-cat` finishes when its input is closed, not before.
-            drop(stdin);
-            // Let the last block play out before the kill-on-drop.
-            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-        });
-        Ok(tx)
+        self.play(node, format, PCM_QUEUE_BLOCKS, None)
+    }
+
+    async fn playback_short(
+        &self,
+        node: &str,
+        format: AudioFormat,
+    ) -> ServiceResult<mpsc::Sender<PcmChunk>> {
+        self.play(node, format, SHORT_QUEUE_BLOCKS, Some(SHORT_PIPE))
     }
 
     async fn find_nodes(&self, pattern: &str) -> ServiceResult<Vec<String>> {
@@ -819,6 +896,12 @@ impl SilenceGate {
             Gate::Open
         }
     }
+}
+
+/// Bytes of sound of this length.
+fn pipe_bytes(format: AudioFormat, time: Duration) -> usize {
+    let frames = format.sample_rate as usize * time.as_millis() as usize / 1000;
+    frames * usize::from(format.channels) * 2
 }
 
 /// Frames per `pw-cat` block for the configured block length, clamped to 5..=100 ms so a
@@ -993,6 +1076,55 @@ mod tests {
             .unwrap();
         drop(out);
         assert_eq!(reader.await.unwrap(), block);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_pipe_is_filled_only_up_to_its_limit() {
+        let limit = pipe_bytes(AudioFormat::MEDIA, SHORT_PIPE);
+        let block = pipe_bytes(AudioFormat::MEDIA, Duration::from_millis(10));
+        assert_eq!((limit, block), (11_520, 1_920));
+        let began = tokio::time::Instant::now();
+        for there in [0, limit - block] {
+            wait_for_room(|| there, block, limit, PLAYBACK_STALL)
+                .await
+                .unwrap();
+        }
+        // A block that is longer than the limit goes into an empty pipe.
+        wait_for_room(|| 0, limit * 2, limit, PLAYBACK_STALL)
+            .await
+            .unwrap();
+        assert_eq!(began.elapsed(), Duration::ZERO, "nobody waits");
+
+        // The reader takes 2 ms of sound between two looks.
+        let mut there = limit + 384;
+        let reads = || {
+            there -= 384;
+            there
+        };
+        wait_for_room(reads, block, limit, PLAYBACK_STALL)
+            .await
+            .unwrap();
+        assert_eq!(there, limit - block);
+        assert_eq!(began.elapsed(), PIPE_LOOK * 5);
+
+        let stuck = wait_for_room(|| limit, block, limit, PLAYBACK_STALL).await;
+        assert_eq!(stuck.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    /// Runs only where there are pipes to look into.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_sound_in_a_pipe_is_counted() {
+        let mut child = Command::new("sleep")
+            .arg("5")
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        assert_eq!(unread(&stdin), 0);
+        stdin.write_all(&[0; 1_920]).await.unwrap();
+        assert_eq!(unread(&stdin), 1_920);
     }
 
     #[test]

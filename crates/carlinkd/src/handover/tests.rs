@@ -137,6 +137,7 @@ impl World {
                 position_ms: Some(phone.at_ms),
                 updated_unix_ms: look.unix_ms,
             }),
+            codec: None,
         };
         look.phone_plays = self.phone_plays;
         look.heard = phone.plays;

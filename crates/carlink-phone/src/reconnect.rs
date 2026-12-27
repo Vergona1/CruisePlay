@@ -16,6 +16,9 @@
 //! less often: something else may have its calls, and may have one right now. Its owner
 //! is told once, and not again before the link has worked.
 //!
+//! While a phone plays its music here without hands-free, no phone that is away is called:
+//! the music would pause for it.
+//!
 //! While a call is out of reach with its phone, only that phone is asked: another one
 //! that connects would take its place.
 
@@ -266,6 +269,12 @@ impl Reconnect {
     ) -> Option<String> {
         let only = lost.map(str::to_owned).or_else(|| self.last.clone())?;
         self.pick_from(now, phones, |p| p.address.eq_ignore_ascii_case(&only))
+    }
+
+    /// The same while a phone plays its music here: calling one that is away would take the
+    /// antenna from the music for seconds. One that is connected already costs next to nothing.
+    pub fn pick_during_music(&mut self, now: Instant, phones: &[KnownPhone]) -> Option<String> {
+        self.pick_from(now, phones, |p| p.connected)
     }
 
     fn pick_from(
@@ -614,6 +623,32 @@ mod tests {
 
     fn times(made: &[(u64, String)]) -> Vec<u64> {
         made.iter().map(|(at, _)| *at).collect()
+    }
+
+    #[test]
+    fn nobody_who_is_away_is_called_while_music_plays() {
+        let start = Instant::now();
+        let mut known = phones(&[A, B]);
+        known[0].connected = true;
+        let mut asked = [false, true].map(|music| {
+            let mut r = Reconnect::new(10, Some(A.to_owned()));
+            let picks = (0..300).filter_map(|at| {
+                let now = start + s(at);
+                let due = r.due(now);
+                let picked = match music {
+                    _ if !due => None,
+                    true => r.pick_during_music(now, &known),
+                    false => r.pick(now, &known),
+                }?;
+                r.ended(&picked, Outcome::Away, now);
+                Some(picked)
+            });
+            picks.collect::<Vec<_>>()
+        });
+        assert!(asked[0].iter().any(|p| p == B), "without music it is");
+        assert!(asked[1].len() > 20, "the one that plays is still asked");
+        asked[1].dedup();
+        assert_eq!(asked[1], [A]);
     }
 
     #[test]

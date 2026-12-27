@@ -30,6 +30,7 @@ use zbus::{Connection, MatchRule, MessageStream, Proxy, interface};
 use super::pipewire::prop_str;
 use super::{HFP_AG_UUID, HfpLink, bounded, bus_error, name_owner};
 use crate::PairingCommand;
+use crate::music::PhoneMusicState;
 use crate::once::Outage;
 use crate::pairing::PairingMachine;
 use crate::reconnect::{
@@ -189,6 +190,7 @@ pub(crate) fn spawn(
     commands: mpsc::Receiver<PairingCommand>,
     state: watch::Sender<PairingState>,
     link: watch::Receiver<HfpLink>,
+    plays: watch::Receiver<PhoneMusicState>,
     events: EventBus,
     shutdown: Shutdown,
 ) {
@@ -198,21 +200,33 @@ pub(crate) fn spawn(
     tokio::spawn(keep_running("Bluetooth", shutdown, move || {
         let (cfg, commands) = (cfg.clone(), Arc::clone(&commands));
         let settings = settings.clone();
-        let (state, link) = (state.clone(), link.clone());
+        let (state, link, plays) = (state.clone(), link.clone(), plays.clone());
         let (events, stop) = (events.clone(), stop.clone());
         async move {
             let mut commands = commands.lock().await;
-            run(cfg, settings, &mut commands, state, link, events, stop).await;
+            run(
+                cfg,
+                settings,
+                &mut commands,
+                state,
+                link,
+                plays,
+                events,
+                stop,
+            )
+            .await;
         }
     }));
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     cfg: PhoneConfig,
     settings: CurrentConfig,
     commands: &mut mpsc::Receiver<PairingCommand>,
     state: watch::Sender<PairingState>,
     link: watch::Receiver<HfpLink>,
+    plays: watch::Receiver<PhoneMusicState>,
     events: EventBus,
     mut shutdown: Shutdown,
 ) {
@@ -263,6 +277,7 @@ async fn run(
                     adapter: format!("{BLUEZ_ROOT}/{}", cfg.adapter),
                     next_devices: Instant::now(),
                     link: link.clone(),
+                    plays: plays.clone(),
                     events: events.clone(),
                     last_phone: last_phone.clone(),
                     told_file: told_file.clone(),
@@ -467,6 +482,8 @@ struct Actor<'a> {
     next_devices: Instant,
     /// The hands-free link (written by the call backend).
     link: watch::Receiver<HfpLink>,
+    /// The music of the phone (written by the follower of its player).
+    plays: watch::Receiver<PhoneMusicState>,
     events: EventBus,
     /// File with the address of the phone that was connected last.
     last_phone: PathBuf,
@@ -905,8 +922,8 @@ impl Actor<'_> {
             && !self.machine.is_open(now_ms)
             && self.reconnect.due(now)
         {
-            self.by_hand = false;
-            self.call_a_phone(now, &link).await?;
+            let by_hand = std::mem::take(&mut self.by_hand);
+            self.call_a_phone(now, &link, by_hand).await?;
         }
         if *self.reconnect.told() != told {
             let (path, told) = (self.told_file.clone(), self.reconnect.told().clone());
@@ -931,7 +948,12 @@ impl Actor<'_> {
 
     /// Starts one hands-free connect attempt in its own task. It ends with the
     /// actor.
-    async fn call_a_phone(&mut self, now: Instant, up: &HfpLink) -> ServiceResult<()> {
+    async fn call_a_phone(
+        &mut self,
+        now: Instant,
+        up: &HfpLink,
+        by_hand: bool,
+    ) -> ServiceResult<()> {
         let mut devices = managed_devices(&self.conn, &self.adapter_prefix()).await?;
         // Other paired devices, such as an OBD-II adapter, have no hands-free.
         // An empty list only means that BlueZ has not asked the phone yet.
@@ -946,6 +968,8 @@ impl Actor<'_> {
         let picked = if up.in_call {
             let lost = up.lost.as_deref();
             self.reconnect.pick_for_call(now, &phones, lost)
+        } else if self.plays.borrow().streaming && !by_hand {
+            self.reconnect.pick_during_music(now, &phones)
         } else {
             self.reconnect.pick(now, &phones)
         };

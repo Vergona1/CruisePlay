@@ -473,6 +473,7 @@ impl FakeDaemon {
                 phone_auto_connect: true,
                 phone_audio: true,
                 phone_to_spotify: true,
+                phone_codec: Some("AAC, 44.1 kHz".into()),
                 imperial_units: true,
                 assistant_enabled: true,
                 openai_key: Some("not used in demo mode".into()),

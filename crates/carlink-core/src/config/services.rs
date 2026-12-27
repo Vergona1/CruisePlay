@@ -889,6 +889,11 @@ pub struct PhoneConfig {
     /// internet, and back before the loaded songs run out without it. Settings can
     /// change it.
     pub to_spotify: bool,
+    /// The music of the phone is held back by this much, ms, so that packets that
+    /// come late over the radio are not heard as holes. It grows by itself up to 500
+    /// after a hole, and gets shorter again. 0 switches it off, else 50 to 500. Calls
+    /// and the assistant are not delayed.
+    pub music_buffer_ms: u32,
     /// Reconnect interval while the phone is away, s (the first two minutes are
     /// denser).
     pub reconnect_interval_s: u32,
@@ -927,6 +932,7 @@ impl Default for PhoneConfig {
             auto_connect: true,
             play_audio: true,
             to_spotify: true,
+            music_buffer_ms: 200,
             reconnect_interval_s: 10,
             pbap_enabled: true,
             contacts_cache_path: PathBuf::from("/var/lib/carlink/contacts.json"),

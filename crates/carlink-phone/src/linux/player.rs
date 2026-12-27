@@ -16,6 +16,7 @@ use zbus::{Connection, MatchRule, MessageStream, Proxy};
 use super::bluez::{BLUEZ, DEVICE_IFACE, OBJECT_MANAGER, ROOT, device_path, set_prop};
 use super::pipewire::prop_str;
 use super::{HfpLink, bounded, bus_error, pause, wait_for_signals};
+use crate::codec::PhoneCodec;
 use crate::music::{KeyPress, PhoneKey, PhoneMusicState, PhoneTrack, ProfileKeeper};
 use crate::service::COMMAND_TIMEOUT;
 
@@ -70,6 +71,13 @@ fn track_of(player: &Props, unix_ms: u64) -> Option<PhoneTrack> {
     })
 }
 
+fn codec_of(transport: &Props) -> Option<PhoneCodec> {
+    let codec = u8::try_from(transport.get("Codec")?).ok()?;
+    let settings = transport.get("Configuration").cloned();
+    let settings = settings.and_then(|s| Vec::<u8>::try_from(s).ok());
+    Some(PhoneCodec::read(codec, &settings.unwrap_or_default()))
+}
+
 /// The phone that streams, else the first one that could.
 fn look(objects: &Objects, prefix: &str, unix_ms: u64) -> Seen {
     let of = |iface: &'static str| {
@@ -116,6 +124,7 @@ fn look(objects: &Objects, prefix: &str, unix_ms: u64) -> Seen {
             streaming: streams(transport),
             playing: player.is_some_and(|(_, props)| plays(props)),
             track: player.and_then(|(_, props)| track_of(props, unix_ms)),
+            codec: codec_of(transport),
         },
         device: Some(device.to_owned()),
         transport: Some((*path).to_owned()),
@@ -202,6 +211,21 @@ pub(crate) async fn run(
     }
 }
 
+fn log_codec(codec: Option<&PhoneCodec>) {
+    let Some(codec) = codec else {
+        tracing::info!("the phone streams; BlueZ does not say with which codec");
+        return;
+    };
+    tracing::info!(
+        codec = codec.name,
+        rate_hz = codec.rate_hz,
+        channels = codec.channels,
+        most_kbps = codec.kbps,
+        bitpool = codec.bitpool,
+        "the phone streams"
+    );
+}
+
 /// `Ok` when nobody is left who could press a button.
 async fn follow(
     settings: &CurrentConfig,
@@ -221,6 +245,8 @@ async fn follow(
     let adapter = format!("/org/bluez/{}", settings.get().phone.adapter);
     let prefix = format!("{adapter}/");
     let mut keeper = ProfileKeeper::default();
+    // The codec in the log, for this connection.
+    let mut said = None;
     loop {
         let wanted = settings.get().phone.play_audio;
         let mut seen = look(&objects(&conn).await?, &prefix, unix_ms());
@@ -244,6 +270,12 @@ async fn follow(
         }
         if before.connected != seen.state.connected {
             tracing::info!(connected = seen.state.connected, "phone music");
+        }
+        if !seen.state.connected {
+            said = None;
+        } else if seen.state.streaming && said.as_ref() != Some(&seen.state.codec) {
+            log_codec(seen.state.codec.as_ref());
+            said = Some(seen.state.codec.clone());
         }
         if seen.state != before {
             state.send_replace(seen.state.clone());
@@ -284,6 +316,10 @@ mod tests {
         OwnedVariant::from(Str::from(value))
     }
 
+    fn bytes(value: &[u8]) -> OwnedVariant {
+        OwnedVariant::try_from(zbus::wire::Variant::from(value.to_vec())).unwrap()
+    }
+
     /// Path, interface and properties.
     type Listed<'a> = (&'a str, &'a str, Vec<(&'a str, OwnedVariant)>);
 
@@ -312,6 +348,8 @@ mod tests {
                 vec![
                     ("State", string("pending")),
                     ("Volume", OwnedVariant::from(3u16)),
+                    ("Codec", OwnedVariant::from(0u8)),
+                    ("Configuration", bytes(&[0x21, 0x15, 2, 53])),
                 ],
             ),
             (
@@ -326,6 +364,7 @@ mod tests {
         let seen = look(&list, PREFIX, 5);
         assert!(seen.state.connected && seen.state.streaming && seen.state.playing);
         assert_eq!(seen.state.track, None);
+        assert_eq!(seen.state.codec.unwrap().bitpool, Some(53));
         assert_eq!(seen.device.as_deref(), Some(PHONE));
         assert_eq!(seen.transport.as_deref(), Some(transport.as_str()));
         assert_eq!(seen.player.as_deref(), Some(player.as_str()));
