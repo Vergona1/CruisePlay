@@ -528,6 +528,13 @@ pub struct SettingsSnapshot {
     pub suggest_places: bool,
     /// `nav.look_up_streets`.
     pub look_up_streets: bool,
+    /// The turns go to the car's own displays: `iap2.guidance`, and nothing speaks
+    /// against it.
+    pub car_directions: bool,
+    /// They were stopped since the link to the car broke right after the first ones.
+    pub car_directions_held: bool,
+    /// `nav.control.turns`: without it there are no turns to tell.
+    pub reads_turns: bool,
     /// Theme, movement and the arranged launcher.
     pub look: ShellLook,
     /// How fine Android draws at the moment, per cent; `None` before it has a size.

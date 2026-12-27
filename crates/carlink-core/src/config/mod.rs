@@ -103,6 +103,14 @@ impl CurrentConfig {
     pub fn get(&self) -> Arc<Config> {
         self.0.borrow().clone()
     }
+
+    /// Resolves at the next change. Never, when nothing can change it any more.
+    /// Safe to cancel.
+    pub async fn changed(&mut self) {
+        if self.0.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 impl From<watch::Receiver<Arc<Config>>> for CurrentConfig {

@@ -345,8 +345,9 @@ pub struct Iap2Config {
     /// Challenge lengths tried in turn for certificates other than 607 to 609
     /// bytes (spec 02 §4.5).
     pub challenge_ladder_rsa: Vec<usize>,
-    /// Tell the car's own displays the next turn (0x5201 and 0x5202). Not
-    /// proven in the truck.
+    /// Tell the car's own displays the next turn (0x5201 and 0x5202), as
+    /// `nav.control.turns` reads it. Not proven in the truck: after a break of the
+    /// link shortly after the first turns the daemon stops this by itself.
     pub guidance: bool,
     /// Show a made-up route of 60 s on those displays, once after the car asks
     /// for turns and only while it stands still. For a test when parked.
@@ -396,7 +397,7 @@ impl Default for Iap2Config {
             device_uuid: None,
             device_uuid_path: PathBuf::from("/var/lib/carlink/iap2_device_uuid"),
             challenge_ladder_rsa: vec![20, 32, 16],
-            guidance: false,
+            guidance: true,
             guidance_demo: false,
             link: Iap2LinkParams::default(),
             trace_packets: false,

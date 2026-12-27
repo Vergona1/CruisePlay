@@ -1,5 +1,5 @@
-//! What the car is told over iAP2: the track, the phone call, the next turn and,
-//! for a test when parked, a made-up route.
+//! What the car is told over iAP2: the track, the phone call and, for a test when
+//! parked, a made-up route. Turns go out in [`crate::directions`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -136,41 +136,6 @@ pub async fn run(hub: Arc<Hub>, commands: mpsc::Sender<Iap2Command>) {
     }
 }
 
-/// Tells the car the next turn each time the source does, also an unchanged one: the
-/// displays give up a route that is not told again. A route that is over is told once.
-pub async fn turns(
-    mut turns: watch::Receiver<Option<Guidance>>,
-    mut wanted: watch::Receiver<bool>,
-    commands: mpsc::Sender<Iap2Command>,
-) {
-    let mut told: Option<Guidance> = None;
-    let mut asks = true;
-    loop {
-        let now = turns.borrow_and_update().clone();
-        if now.is_some() || told.is_some() {
-            told = now.clone();
-            let command = Iap2Command::RouteGuidance(now);
-            if commands.send(command).await.is_err() {
-                return;
-            }
-        }
-        tokio::select! {
-            changed = turns.changed() => if changed.is_err() {
-                if told.is_some() {
-                    let _ = commands.send(Iap2Command::RouteGuidance(None)).await;
-                }
-                return;
-            },
-            changed = wanted.changed(), if asks => match changed {
-                Ok(()) => {
-                    wanted.borrow_and_update();
-                }
-                Err(_) => asks = false,
-            },
-        }
-    }
-}
-
 /// How often the demo route looks at the speed.
 const DEMO_STEP: Duration = Duration::from_millis(200);
 /// Seconds to each turn of the demo route.
@@ -237,19 +202,21 @@ fn demo_route(second: u32, arrival: u64) -> Option<Guidance> {
     })
 }
 
-/// Shows the demo route once, from when the car wants turns and stands still.
+/// Shows the demo route once, from when the car wants turns and stands still, and
+/// `ready` says that they can go out.
 /// It ends at the first movement, and when the speed is no longer known.
 pub async fn demo(
     vehicle: VehicleBus,
+    ready: impl Fn() -> bool,
     wanted: watch::Receiver<bool>,
-    commands: mpsc::Sender<Iap2Command>,
+    routes: watch::Sender<Option<Guidance>>,
 ) {
     let still = || vehicle.read(|v| stands_still(v, Stamp::now()));
     let mut tick = tokio::time::interval(DEMO_STEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if *wanted.borrow() && still() {
+        if *wanted.borrow() && ready() && still() {
             break;
         }
     }
@@ -261,13 +228,8 @@ pub async fn demo(
         let second = start.elapsed().as_secs() as u32;
         let route = demo_route(second, arrival).filter(|_| still());
         let over = route.is_none();
-        if (over || told != Some(second))
-            && commands
-                .send(Iap2Command::RouteGuidance(route))
-                .await
-                .is_err()
-        {
-            return;
+        if over || told != Some(second) {
+            routes.send_replace(route);
         }
         if over {
             tracing::info!(second, "the demo route is over");
@@ -289,62 +251,21 @@ mod tests {
     }
 
     /// The demo with a car that wants turns.
-    fn demo_rig() -> (VehicleBus, watch::Sender<bool>, mpsc::Receiver<Iap2Command>) {
+    fn demo_rig() -> (
+        VehicleBus,
+        watch::Sender<bool>,
+        watch::Receiver<Option<Guidance>>,
+    ) {
         let vehicle = VehicleBus::new(5_000);
         let (wanted, wants) = watch::channel(true);
-        let (commands, told) = mpsc::channel(16);
-        tokio::spawn(demo(vehicle.clone(), wants, commands));
+        let (routes, told) = watch::channel(None);
+        tokio::spawn(demo(vehicle.clone(), || true, wants, routes));
         (vehicle, wanted, told)
     }
 
-    async fn route(told: &mut mpsc::Receiver<Iap2Command>) -> Option<Guidance> {
-        match told.recv().await {
-            Some(Iap2Command::RouteGuidance(route)) => route,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn turns_are_told_each_time_when_asked_and_at_their_end() {
-        let at = |metres| {
-            Some(Guidance {
-                metres_to_turn: Some(metres),
-                ..Guidance::default()
-            })
-        };
-        let (source, seen) = watch::channel(None);
-        let (wanted, wants) = watch::channel(false);
-        let (commands, mut told) = mpsc::channel(16);
-        let task = tokio::spawn(turns(seen.clone(), wants, commands));
-        let second = Duration::from_secs(1);
-        let quiet = tokio::time::timeout(second, told.recv()).await;
-        assert!(quiet.is_err(), "there is no route to end");
-        source.send_replace(at(300));
-        assert_eq!(route(&mut told).await, at(300));
-        source.send_replace(at(300));
-        assert_eq!(route(&mut told).await, at(300), "it keeps the route alive");
-        let quiet = tokio::time::timeout(second, told.recv()).await;
-        assert!(quiet.is_err(), "the source said nothing");
-        wanted.send_replace(true);
-        assert_eq!(route(&mut told).await, at(300), "the car asked");
-        source.send_replace(None);
-        assert_eq!(route(&mut told).await, None);
-        wanted.send_replace(false);
-        wanted.send_replace(true);
-        let quiet = tokio::time::timeout(second, told.recv()).await;
-        assert!(quiet.is_err(), "it knows that there is no route");
-
-        // A new link begins with what is known.
-        source.send_replace(at(200));
-        let (commands, mut anew) = mpsc::channel(16);
-        tokio::spawn(turns(seen, wanted.subscribe(), commands));
-        assert_eq!(route(&mut anew).await, at(200));
-        assert_eq!(route(&mut told).await, at(200));
-        drop(source);
-        assert_eq!(route(&mut told).await, None);
-        assert_eq!(route(&mut anew).await, None);
-        task.await.unwrap();
-        assert!(told.recv().await.is_none());
+    async fn route(told: &mut watch::Receiver<Option<Guidance>>) -> Option<Guidance> {
+        told.changed().await.unwrap();
+        told.borrow_and_update().clone()
     }
 
     #[tokio::test(start_paused = true)]
@@ -371,7 +292,7 @@ mod tests {
         }
         assert_eq!(kinds, DEMO_TURNS.map(|(kind, _)| kind));
         assert_eq!(start.elapsed().as_secs(), 60);
-        assert!(told.recv().await.is_none(), "it runs once");
+        assert!(told.changed().await.is_err(), "it runs once");
     }
 
     #[tokio::test(start_paused = true)]
@@ -386,21 +307,21 @@ mod tests {
         assert_eq!(route(&mut told).await, None);
         assert!(moved.elapsed() <= DEMO_STEP);
         drive(&vehicle, 0.0);
-        assert!(told.recv().await.is_none(), "it does not come back");
+        assert!(told.changed().await.is_err(), "it does not come back");
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_demo_waits_for_the_question_and_for_a_known_speed_of_zero() {
         let (vehicle, wanted, mut told) = demo_rig();
         let minute = Duration::from_secs(60);
-        let quiet = tokio::time::timeout(minute, told.recv());
+        let quiet = tokio::time::timeout(minute, told.changed());
         assert!(quiet.await.is_err(), "the speed is not known");
         drive(&vehicle, 10.0);
-        let quiet = tokio::time::timeout(minute, told.recv());
+        let quiet = tokio::time::timeout(minute, told.changed());
         assert!(quiet.await.is_err(), "the car drives");
         wanted.send_replace(false);
         drive(&vehicle, 0.0);
-        let quiet = tokio::time::timeout(minute, told.recv());
+        let quiet = tokio::time::timeout(minute, told.changed());
         assert!(quiet.await.is_err(), "the car did not ask");
         wanted.send_replace(true);
         assert!(route(&mut told).await.is_some());

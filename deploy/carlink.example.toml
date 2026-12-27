@@ -114,7 +114,7 @@ challenge_ladder_rsa = [
     32,
     16,
 ]
-guidance = false
+guidance = true
 guidance_demo = false
 trace_packets = false
 trace_messages = true
@@ -352,7 +352,7 @@ max_body_bytes = 65536
 enabled = true
 waze_labels = "/etc/carlink/waze-labels.toml"
 diagnostic = false
-turns = false
+turns = true
 
 [http]
 enabled = true

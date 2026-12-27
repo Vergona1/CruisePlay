@@ -2,22 +2,30 @@
 //!
 //! The car declares its displays in the identification and asks for turns with
 //! 0x5200. Each display gets every new turn (0x5202) and then what changed
-//! (0x5201) with the list of turns, at most once a second. The order, the pace
-//! and the format of the distances are not proven on a car.
+//! (0x5201) with the number of the next turn, at most once a second. A count that
+//! grows is told before the turns that it lets in. Nothing is
+//! sent before there is a route. The order, the pace and the format of the
+//! distances are not proven on a car.
+//!
+//! The messages wait here and not in the queue of the link: the session takes
+//! one at a time, and only while nothing else is on its way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use carlink_core::nav::{Guidance, GuidanceState, Turn, TurnKind};
-use tracing::debug;
+use tracing::info;
 
 use crate::csm::{Message, Param, id};
 
 /// Least time between two updates of one display.
 const INTERVAL: Duration = Duration::from_secs(1);
-/// A route that is not told again for this long is taken off the displays.
-const LIFE: Duration = Guidance::FRESH.saturating_add(Guidance::COUNT_DOWN);
+/// A route that is not told again for this long is taken off the displays. Its
+/// source tells it every second, and gives up an old reading by itself.
+const LIFE: Duration = Duration::from_secs(5);
+/// "Arrived" is shown for this long, also when the source goes on saying it.
+const ARRIVED: Duration = Duration::from_secs(10);
 /// Most turns in a list, also when a display declares more or nothing.
 const MAX_TURNS: usize = 10;
 
@@ -36,6 +44,7 @@ mod update {
     pub const METRES_TO_TURN: u16 = 10;
     pub const TURN_LIST: u16 = 13;
     pub const TURN_COUNT: u16 = 14;
+    pub const SOURCE_NAME: u16 = 19;
     pub const SUPPORTS_GUIDANCE: u16 = 20;
 }
 
@@ -52,7 +61,9 @@ struct Display {
     turn_road_max: usize,
     turns_max: usize,
     asked: bool,
-    /// The car wants to know whether the source supports guidance.
+    /// The car wants to know the name of the source, and whether it supports
+    /// guidance.
+    name_flag: bool,
     supports_flag: bool,
     /// The display shows a route, or has to be told that there is none.
     on: bool,
@@ -60,9 +71,9 @@ struct Display {
     pending: bool,
     last: Option<Instant>,
     told: Fields,
-    /// The turns in the list, each with its index.
-    listed: Vec<(u16, Turn)>,
-    next_index: u16,
+    /// The turns ahead that it has, the first with the index `first`.
+    listed: Vec<Turn>,
+    first: u16,
 }
 
 impl Display {
@@ -77,13 +88,14 @@ impl Display {
             turn_road_max: limit(4),
             turns_max: value(6).map_or(MAX_TURNS, |n| MAX_TURNS.min(n.into())),
             asked: false,
+            name_flag: false,
             supports_flag: false,
             on: false,
             pending: false,
             last: None,
             told: Fields::new(),
             listed: Vec::new(),
-            next_index: 0,
+            first: 0,
         })
     }
 
@@ -91,7 +103,7 @@ impl Display {
     fn forget(&mut self) {
         self.told.clear();
         self.listed.clear();
-        self.next_index = 0;
+        self.first = 0;
         self.pending = true;
     }
 
@@ -103,12 +115,13 @@ impl Display {
             .u8(update::STATE, 0)
     }
 
-    /// Appends what this display does not know yet of `route`.
-    fn update(&mut self, route: &Guidance, out: &mut Vec<Message>) {
-        let mut fields = self.fields(route);
+    /// What this display does not know yet of `route`, in order.
+    fn update(&mut self, route: &Guidance, metric: bool) -> Vec<Message> {
+        let mut out = Vec::new();
+        let mut fields = self.fields(route, metric);
         // Only a text and the list can be told as empty. When a number is no
         // longer known the route starts over, so the old one does not stay.
-        for text in [update::ROAD, update::DESTINATION] {
+        for text in [update::ROAD, update::DESTINATION, update::SOURCE_NAME] {
             if self.told.contains_key(&text) {
                 fields.entry(text).or_insert(Bytes::from_static(&[0]));
             }
@@ -121,15 +134,27 @@ impl Display {
         }
 
         let turns = &route.turns[..route.turns.len().min(self.turns_max)];
-        let new_from = self.list(turns);
-        for (index, turn) in &self.listed[new_from..] {
-            out.push(self.turn_message(*index, turn));
+        let had_list = self.told.contains_key(&update::TURN_LIST);
+        let news = self.list(turns);
+        let count = self.first.saturating_add(self.listed.len() as u16);
+        let count = Bytes::copy_from_slice(&count.to_be_bytes());
+        // An accessory may drop a turn whose number is not below the count it has.
+        let grows = |old: &Bytes| old < &count;
+        if !news.is_empty() && self.told.get(&update::TURN_COUNT).is_some_and(grows) {
+            let first = Message::new(id::ROUTE_GUIDANCE_UPDATE).u16(update::DISPLAY, self.id);
+            out.push(first.with(update::TURN_COUNT, &count));
+            self.told.insert(update::TURN_COUNT, count.clone());
         }
-        if !self.listed.is_empty() || self.told.contains_key(&update::TURN_LIST) {
-            let list = self.listed.iter().flat_map(|(i, _)| i.to_be_bytes());
-            fields.insert(update::TURN_LIST, list.collect());
-            let count = self.listed.len() as u16;
-            let count = Bytes::copy_from_slice(&count.to_be_bytes());
+        for (index, turn) in news {
+            out.push(self.turn_message(index, &turn, metric));
+        }
+        if !self.listed.is_empty() || had_list {
+            // The list names the turn to show now and not all that are known. The
+            // count is that of the whole route, so it is above every index: an
+            // accessory may forget the turns from the count on.
+            let next = self.listed.first().map(|_| self.first);
+            let list = next.iter().flat_map(|i| i.to_be_bytes()).collect();
+            fields.insert(update::TURN_LIST, list);
             fields.insert(update::TURN_COUNT, count);
         }
 
@@ -145,10 +170,11 @@ impl Display {
         self.told = fields;
         self.on = true;
         self.pending = false;
+        out
     }
 
     /// Everything 0x5201 says about `route`, without the list of turns.
-    fn fields(&self, route: &Guidance) -> Fields {
+    fn fields(&self, route: &Guidance, metric: bool) -> Fields {
         let mut message =
             Message::new(id::ROUTE_GUIDANCE_UPDATE).u8(update::STATE, state_code(route.state));
         if let Some(road) = cut(route.road.as_deref(), self.road_max) {
@@ -164,10 +190,13 @@ impl Display {
             message = message.u64(update::SECONDS_LEFT, seconds);
         }
         if let Some(metres) = route.metres_left {
-            message = distance(message, update::METRES_LEFT, metres);
+            message = distance(message, update::METRES_LEFT, metres, metric);
         }
         if let Some(metres) = route.metres_to_turn {
-            message = distance(message, update::METRES_TO_TURN, metres);
+            message = distance(message, update::METRES_TO_TURN, metres, metric);
+        }
+        if let Some(app) = route.app.filter(|_| self.name_flag) {
+            message = message.text(update::SOURCE_NAME, app.display_name());
         }
         if self.supports_flag {
             message = message.bool(update::SUPPORTS_GUIDANCE, true);
@@ -175,15 +204,17 @@ impl Display {
         message.params.into_iter().map(|p| (p.id, p.data)).collect()
     }
 
-    /// Makes `turns` the list of this display. A turn it has keeps its index,
-    /// also when the ones before it were passed. Returns where the new ones
-    /// begin.
-    fn list(&mut self, turns: &[Turn]) -> usize {
+    /// Makes `turns` those of this display. A turn it has keeps its index, also
+    /// when the ones before it were passed. A later turn that is another one now
+    /// takes the place of the old one; another *next* turn always gets a new
+    /// index, so that no display goes on with the old arrow. Returns the turns to
+    /// tell.
+    fn list(&mut self, turns: &[Turn]) -> Vec<(u16, Turn)> {
         let same = |passed: usize| {
             self.listed[passed..]
                 .iter()
                 .zip(turns)
-                .take_while(|((_, old), new)| old == *new)
+                .take_while(|(old, new)| old == new)
                 .count()
         };
         // The most turns kept, and of those the fewest passed.
@@ -191,16 +222,16 @@ impl Display {
             .map(|passed| (same(passed), passed))
             .max_by_key(|(kept, passed)| (*kept, std::cmp::Reverse(*passed)))
             .unwrap_or_default();
-        self.listed.drain(..passed);
-        self.listed.truncate(kept);
-        for turn in &turns[kept..] {
-            self.listed.push((self.next_index, turn.clone()));
-            self.next_index = self.next_index.wrapping_add(1);
-        }
-        kept
+        let passed = if kept == 0 { self.listed.len() } else { passed };
+        self.first = self.first.wrapping_add(passed as u16);
+        self.listed = turns.to_vec();
+        let first = self.first;
+        let index = |i: usize| first.wrapping_add(i as u16);
+        let turns = turns.iter().cloned().enumerate().skip(kept);
+        turns.map(|(i, turn)| (index(i), turn)).collect()
     }
 
-    fn turn_message(&self, index: u16, turn: &Turn) -> Message {
+    fn turn_message(&self, index: u16, turn: &Turn, metric: bool) -> Message {
         let mut message = Message::new(id::ROUTE_GUIDANCE_MANEUVER)
             .u16(0, self.id)
             .u16(1, index)
@@ -209,35 +240,31 @@ impl Display {
             message = message.text(4, &road);
         }
         match turn.metres {
-            Some(metres) => distance(message, 5, metres),
+            Some(metres) => distance(message, 5, metres, metric),
             None => message,
         }
     }
 }
 
 /// The displays of the car and the newest route.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct RouteGuidance {
-    /// Answer a request with "no route" when there is none.
-    answer_without_route: bool,
     displays: Vec<Display>,
     latest: Option<(Guidance, Instant)>,
-    /// Nothing is sent before this: the last messages did not go out.
+    /// Since when the route says that the car has arrived.
+    arrived: Option<Instant>,
+    /// Kilometres and metres in place of miles and feet.
+    metric: bool,
+    /// What still has to go out, each with its display.
+    out: VecDeque<(u16, Message)>,
+    /// Nothing is sent before this: the last message did not go out.
     hold: Option<Instant>,
 }
 
 impl RouteGuidance {
-    pub(crate) fn new(answer_without_route: bool) -> Self {
-        Self {
-            answer_without_route,
-            displays: Vec::new(),
-            latest: None,
-            hold: None,
-        }
-    }
-
     /// Takes the displays from the car's identification.
     pub(crate) fn set_displays(&mut self, identification: &Message) {
+        self.out.clear();
         self.displays = identification
             .params_with(DISPLAY_COMPONENT)
             .filter_map(Display::parse)
@@ -247,6 +274,7 @@ impl RouteGuidance {
     /// The car forgot everything; the route stays.
     pub(crate) fn link_restarted(&mut self) {
         self.displays.clear();
+        self.out.clear();
         self.hold = None;
     }
 
@@ -266,45 +294,73 @@ impl RouteGuidance {
 
     /// 0x5200. A display that asks again is told everything again.
     pub(crate) fn start(&mut self, request: &Message) {
-        let answer = self.answer_without_route;
-        let supports_flag = request.has(2);
-        let mut found = 0;
+        let (name_flag, supports_flag) = (request.has(1), request.has(2));
+        let mut found = Vec::new();
         for display in self.named(request) {
-            found += 1;
+            found.push(display.id);
             display.forget();
             display.asked = true;
-            display.on = answer;
+            display.name_flag = name_flag;
             display.supports_flag = supports_flag;
             display.last = None;
         }
-        debug!(found, "iap2: displays that ask for turns");
+        self.out.retain(|(id, _)| !found.contains(id));
+        info!(
+            displays = ?found,
+            name_flag,
+            supports_flag,
+            "iap2: the car's own displays ask for turns"
+        );
     }
 
     /// 0x5203.
     pub(crate) fn stop(&mut self, request: &Message) {
+        let mut found = Vec::new();
         for display in self.named(request) {
+            found.push(display.id);
             display.asked = false;
         }
+        self.out.retain(|(id, _)| !found.contains(id));
+        info!(displays = ?found, "iap2: the car's own displays want no more turns");
     }
 
     /// The newest route, or none.
     pub(crate) fn set(&mut self, route: Option<Guidance>, now: Instant) {
-        self.latest = route.map(|route| (route, now));
+        self.arrived = route
+            .as_ref()
+            .filter(|route| route.state == GuidanceState::Arrived)
+            .map(|_| self.arrived.unwrap_or(now));
+        let long_there = self.arrived.is_some_and(|since| now >= since + ARRIVED);
+        self.latest = route.filter(|_| !long_there).map(|route| (route, now));
         for display in &mut self.displays {
             display.pending = true;
         }
     }
 
+    /// Other units: whoever shows a route is told it anew.
+    pub(crate) fn set_metric(&mut self, metric: bool) {
+        if std::mem::replace(&mut self.metric, metric) == metric {
+            return;
+        }
+        for display in self.displays.iter_mut().filter(|d| d.asked && d.on) {
+            self.out.retain(|(id, _)| *id != display.id);
+            let end = display.no_route();
+            self.out.push_back((display.id, end));
+        }
+    }
+
     /// The car does not take these messages.
     pub(crate) fn give_up(&mut self) {
+        self.out.clear();
         for display in &mut self.displays {
             display.asked = false;
         }
     }
 
-    /// The last messages did not go out: everything is told again, later.
+    /// The last message did not go out: everything is told again, later.
     pub(crate) fn retry(&mut self, now: Instant) {
         self.hold = Some(now + INTERVAL);
+        self.out.clear();
         for display in &mut self.displays {
             display.forget();
             display.on = true;
@@ -312,42 +368,55 @@ impl RouteGuidance {
         }
     }
 
-    /// The messages to send at `now`, in order.
-    pub(crate) fn due(&mut self, now: Instant) -> Vec<Message> {
-        if self
-            .latest
-            .as_ref()
-            .is_some_and(|(_, at)| now >= *at + LIFE)
-        {
-            debug!("iap2: the route is too old to show");
+    /// When the route is no longer to be shown, if nothing new comes.
+    fn ends(&self) -> Option<Instant> {
+        let (_, at) = self.latest.as_ref()?;
+        let end = *at + LIFE;
+        Some(self.arrived.map_or(end, |since| end.min(since + ARRIVED)))
+    }
+
+    /// The next message to send at `now`. A route that ended goes before
+    /// everything that still waits for the same display.
+    pub(crate) fn next(&mut self, now: Instant) -> Option<Message> {
+        if self.ends().is_some_and(|end| now >= end) {
+            info!(
+                arrived = self.arrived.is_some(),
+                "iap2: the route is too old to show"
+            );
             self.latest = None;
         }
-        let mut out = Vec::new();
         if self.hold.is_some_and(|until| now < until) {
-            return out;
+            return None;
         }
         self.hold = None;
         for display in self.displays.iter_mut().filter(|d| d.asked) {
-            let before = out.len();
             match &self.latest {
                 // At once: an old arrow is worse than none.
-                None if display.on => out.push(display.no_route()),
+                None if display.on => {
+                    self.out.retain(|(id, _)| *id != display.id);
+                    self.out.push_back((display.id, display.no_route()));
+                    display.last = Some(now);
+                }
                 None => {}
+                // What waits goes first. By then there may be newer news.
+                Some(_) if self.out.iter().any(|(id, _)| *id == display.id) => {}
                 Some((route, _)) => {
                     let early = display.last.is_some_and(|last| now < last + INTERVAL);
                     if display.pending && !early {
-                        display.update(route, &mut out);
+                        let news = display.update(route, self.metric);
+                        if !news.is_empty() {
+                            display.last = Some(now);
+                        }
+                        let news = news.into_iter().map(|m| (display.id, m));
+                        self.out.extend(news);
                     }
                 }
             }
-            if out.len() > before {
-                display.last = Some(now);
-            }
         }
-        out
+        self.out.pop_front().map(|(_, message)| message)
     }
 
-    /// When [`due`](Self::due) has to run next.
+    /// When [`next`](Self::next) has to run again after it gave nothing.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         if !self.wanted() {
             return None;
@@ -355,13 +424,13 @@ impl RouteGuidance {
         if self.hold.is_some() {
             return self.hold;
         }
-        let (_, at) = self.latest.as_ref()?;
+        let end = self.ends()?;
         self.displays
             .iter()
             .filter(|d| d.asked && d.pending)
             .filter_map(|d| d.last)
             .map(|last| last + INTERVAL)
-            .chain([*at + LIFE])
+            .chain([end])
             .min()
     }
 }
@@ -402,8 +471,12 @@ const fn kind_code(kind: TurnKind) -> u8 {
 
 /// Appends metres, the text for the driver and its unit as `id`, `id + 1` and
 /// `id + 2`.
-fn distance(message: Message, id: u16, metres: u32) -> Message {
-    let (text, unit) = shown(metres);
+fn distance(message: Message, id: u16, metres: u32, metric: bool) -> Message {
+    let (text, unit) = if metric {
+        shown_metric(metres)
+    } else {
+        shown(metres)
+    };
     message.u32(id, metres).text(id + 1, &text).u8(id + 2, unit)
 }
 
@@ -421,6 +494,23 @@ fn shown(metres: u32) -> (String, u8) {
         (format!("{:.1}", tenths / 10.0), MILES)
     } else {
         (format!("{miles:.0}"), MILES)
+    }
+}
+
+/// The same in kilometres and metres.
+fn shown_metric(metres: u32) -> (String, u8) {
+    const KILOMETRES: u8 = 0;
+    const METRES: u8 = 2;
+    let step = if metres < 100 { 10 } else { 50 };
+    let rounded = metres.saturating_add(step / 2) / step * step;
+    if rounded < 1_000 {
+        return (rounded.to_string(), METRES);
+    }
+    let tenths = (f64::from(metres) / 100.0).round();
+    if tenths < 100.0 {
+        (format!("{:.1}", tenths / 10.0), KILOMETRES)
+    } else {
+        (format!("{:.0}", f64::from(metres) / 1_000.0), KILOMETRES)
     }
 }
 

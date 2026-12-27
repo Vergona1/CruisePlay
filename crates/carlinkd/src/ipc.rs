@@ -32,6 +32,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc};
 
+use crate::directions::Directions;
 use crate::hub::{Hub, Snapshot};
 use crate::places::{Places, without_place};
 use crate::settings::Settings;
@@ -70,6 +71,7 @@ pub struct Services {
     pub android: Arc<dyn AndroidHost>,
     pub wifi: Wifi,
     pub places: Arc<Places>,
+    pub directions: Arc<Directions>,
     /// Told when the owner has removed something that has good copies.
     pub removed: Arc<Notify>,
 }
@@ -841,6 +843,9 @@ async fn perform(
                 let on = to.settings.current().apps.youtube.shorts_autoplay;
                 to.video.set_shorts_autoplay(on);
             }
+            if key == crate::settings::CAR_DIRECTIONS && to.settings.current().iap2.guidance {
+                to.directions.try_again();
+            }
             to.refresh.notify_one();
             return result;
         }
@@ -1375,6 +1380,12 @@ pub(crate) mod tests {
             android: apps.android,
             wifi: Wifi::default(),
             places,
+            directions: Directions::load(
+                dir,
+                carlink_core::VehicleBus::new(5_000),
+                Arc::default(),
+                carlink_core::ShutdownHandle::new().1,
+            ),
             removed: Arc::default(),
         };
         (Arc::new(services), stop)

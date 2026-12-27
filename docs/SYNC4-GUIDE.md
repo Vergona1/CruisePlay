@@ -318,8 +318,9 @@ starts CarPlay over the network instead ([section 3.9](#39-finding-each-other-an
 
 **After the proof (SEEN).** We send our identifier, language, name and USB identifier, and ask for position and vehicle status.
 Within 10 ms the car asks for power, now playing, call state, call details, lists and turns, always in that order. We
-answer all but the turns. Leaving those unanswered did no harm. Sending turns to the car's own displays exists in
-[guidance.rs](../crates/carlink-iap2/src/guidance.rs), is off by default and was never tried in the truck.
+answer all but the turns. Leaving those unanswered did no harm. So nothing about turns goes out before there is a route
+and CarPlay has a picture. Then we send them to the car's own displays (CODE, on by default, never tried in the truck):
+[reference, section 3.5](SYNC4-REFERENCE.md#35-turns-on-the-cars-own-displays).
 
 Code: [session.rs](../crates/carlink-iap2/src/session.rs), [identification.rs](../crates/carlink-iap2/src/identification.rs).
 

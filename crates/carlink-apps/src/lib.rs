@@ -1639,10 +1639,11 @@ mod tests {
             let (link, turns) = link_to_android(cfg, &vehicle, &stop);
             (link.is_some(), turns.is_some())
         };
-        // Turns are read only when that is asked for.
+        // Turns are read unless that is switched off.
+        assert_eq!(parts(&cfg), (true, true));
+        cfg.nav.control.turns = false;
         assert_eq!(parts(&cfg), (true, false));
         cfg.nav.control.turns = true;
-        assert_eq!(parts(&cfg), (true, true));
         cfg.apps.waydroid.mock_location_method = MockLocationMethod::Shell;
         assert_eq!(parts(&cfg), (false, false));
         cfg.apps.waydroid.mock_location_method = MockLocationMethod::Auto;

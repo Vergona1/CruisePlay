@@ -6,6 +6,7 @@
 mod audio;
 mod calls;
 mod daemon;
+mod directions;
 mod flush;
 mod handover;
 mod hub;

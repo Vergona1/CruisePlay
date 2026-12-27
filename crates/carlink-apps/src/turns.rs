@@ -28,8 +28,8 @@
 //! [`Turns`] keeps the newest reading and hands it out as a [`Guidance`] with
 //! the distance that is left now. An old reading goes, see
 //! [`Guidance::counted_down`]. Only the app with the route in use counts, see
-//! [`Turns::follow_route`]. Off unless `nav.control.turns` is set: reading
-//! Waze this way probably conflicts with its terms.
+//! [`Turns::follow_route`]. `nav.control.turns = false` switches all of it off:
+//! reading Waze this way probably conflicts with its terms.
 //!
 //! Texts of a notification, roads and distances never reach a log.
 
