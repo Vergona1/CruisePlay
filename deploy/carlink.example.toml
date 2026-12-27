@@ -240,6 +240,13 @@ touch_beside_cards = false
 intro = true
 greet_name = ""
 
+[apps]
+# "private": nobody in the truck can open the mail, files, photos, calendar, contacts or
+# account page of the Google account that is signed in for Google Play and YouTube.
+# "shared": everybody can. There is no switch for this on the screen. After a change:
+# sudo bash deploy/install.sh --steps browser, and restart the Pi.
+google_account = "private"
+
 [apps.waydroid]
 enabled = true
 command = "waydroid"

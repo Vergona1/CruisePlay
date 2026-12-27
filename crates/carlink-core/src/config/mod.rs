@@ -59,6 +59,14 @@ const REFERENCE_HEADER: &str = "\
 
 ";
 
+/// What the reference file says about the one key whose meaning nobody can guess.
+const GOOGLE_NOTE: &str = "\
+# \"private\": nobody in the truck can open the mail, files, photos, calendar, contacts or
+# account page of the Google account that is signed in for Google Play and YouTube.
+# \"shared\": everybody can. There is no switch for this on the screen. After a change:
+# sudo bash deploy/install.sh --steps browser, and restart the Pi.
+";
+
 /// The whole configuration.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -316,7 +324,13 @@ impl Config {
     /// The text of `deploy/carlink.example.toml`: a header and every key of
     /// this configuration.
     pub fn to_reference_file(&self) -> Result<String, CoreError> {
-        Ok(format!("{REFERENCE_HEADER}{}", self.to_toml_string()?))
+        let keys = self.to_toml_string()?;
+        let keys = keys.replacen(
+            "\ngoogle_account =",
+            &format!("\n{GOOGLE_NOTE}google_account ="),
+            1,
+        );
+        Ok(format!("{REFERENCE_HEADER}{keys}"))
     }
 
     /// Keys present in `text` that this build does not know, as dotted paths.
@@ -1111,6 +1125,29 @@ mod tests {
         let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
         assert_eq!(text, Config::default().to_reference_file().unwrap());
         assert_eq!(Config::from_toml_str(&text).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn the_google_account_is_private_until_the_owner_shares_it() {
+        use crate::google::GoogleAccount;
+        let account = |text: &str| Config::from_toml_str(text).unwrap().apps.google_account;
+        assert_eq!(account(""), GoogleAccount::Private);
+        assert_eq!(
+            account("[apps]\ngoogle_account = \"shared\"\n"),
+            GoogleAccount::Shared
+        );
+        // A typing error opens nothing, and the rest of the file counts.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("carlink.toml");
+        std::fs::write(
+            &file,
+            "[apps]\ngoogle_account = \"share\"\n[apps.youtube]\nenabled = false\n",
+        )
+        .unwrap();
+        let (config, problems) = Config::load_forgiving(&file);
+        assert_eq!(config.apps.google_account, GoogleAccount::Private);
+        assert!(!config.apps.youtube.enabled);
+        assert_eq!(problems.len(), 1);
     }
 
     #[test]

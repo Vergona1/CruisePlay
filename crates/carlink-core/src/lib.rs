@@ -13,6 +13,7 @@
 //! * [`nav`], [`apps`]: destinations, places, music, video, calls and app identifiers.
 //! * [`contact_photo`]: the address of a contact's photo.
 //! * [`music`]: what the music player can do beyond playing.
+//! * [`google`]: what of the owner's Google account is closed to everybody in the truck.
 //! * [`starlink`]: the state of the Starlink dish as the shell shows it.
 //! * [`services`]: the object-safe traits that decouple the crates.
 //! * [`intro`]: the start intro, and the name it greets.
@@ -40,6 +41,7 @@ pub mod contact_photo;
 pub mod error;
 pub mod event;
 pub mod fsutil;
+pub mod google;
 pub mod input;
 pub mod intro;
 pub mod ipc;

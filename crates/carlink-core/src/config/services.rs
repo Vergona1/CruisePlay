@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::google::GoogleAccount;
 use crate::nav::NavApp;
 
 /// `[media]`: capture, encoder, touch injection and PipeWire audio
@@ -298,6 +299,12 @@ impl MapQuality {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppsConfig {
+    /// Whether everybody in the truck can open what is in the owner's Google account, which
+    /// is signed in for Google Play and YouTube. `"private"`: mail, files, photos, calendar,
+    /// contacts and the account page stay closed, in Android and in the browser. `"shared"`:
+    /// open. There is no switch for it on the screen, where anybody could use it. After a
+    /// change run `sudo bash deploy/install.sh --steps browser` too, for the browser.
+    pub google_account: GoogleAccount,
     /// Android container.
     pub waydroid: WaydroidConfig,
     /// YouTube in Chromium.
