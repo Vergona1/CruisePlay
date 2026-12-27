@@ -942,6 +942,17 @@ fn the_words_go_with_the_song_and_a_tap_goes_to_a_line() {
             now.place
         );
         assert!(stage.says("Lyrics from the demo"));
+        // White apart, no line is fainter than the second line has to be on every cover.
+        let faint = |w: &&super::frame_tests::Words| {
+            w.colour != Color32::WHITE && w.colour != PLAYER.text_dim
+        };
+        let faint: Vec<&str> = words
+            .iter()
+            .filter(faint)
+            .map(|w| w.text.as_str())
+            .collect();
+        assert!(words.iter().any(|w| w.colour == PLAYER.text_dim));
+        assert!(faint.is_empty(), "{faint:?}");
         // The next one with words.
         tap(&mut stage, "(\"line\", 4)");
         let to = SeekTo::Absolute { seconds: 44.0 };

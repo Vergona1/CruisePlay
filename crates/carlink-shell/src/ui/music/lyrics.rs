@@ -14,9 +14,6 @@ const PITCH: f32 = 90.0;
 const ROW_PITCH: [f32; 2] = [66.0, 48.0];
 /// Lines are seen between these two heights.
 const SEEN: [f32; 2] = [180.0, 770.0];
-/// How strong the lines near it are, and those further away.
-const NEAR: f32 = 0.8;
-const FAR: f32 = 0.6;
 /// A new line comes from this far below, and fades in from this much.
 const COMES_FROM: f32 = 48.0;
 const FADES_FROM: f32 = 0.35;
@@ -197,12 +194,9 @@ impl ShellApp {
             let hit = around(cx, middle, room, high);
             let response = pen.hit(hit, ("line", place.line));
             pen.press_on(hit, 24.0, &response, pen.p.background);
-            let away = place.line.abs_diff(now.unwrap_or(0));
-            let colour = match on {
-                true if !rest => pen.p.text,
-                _ if away > 1 && first < NOW_CY => pen.p.text_dim.gamma_multiply(FAR),
-                _ => pen.p.text_dim.gamma_multiply(NEAR),
-            };
+            // Not fainter: on the ground of a cover that is the least one can read.
+            let sung = on && !rest;
+            let colour = if sung { pen.p.text } else { pen.p.text_dim };
             let size = size(place.line);
             let texts = split(place.line, size);
             for (text, cy) in texts.iter().flatten().zip(&place.cy) {
