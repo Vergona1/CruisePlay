@@ -11,6 +11,8 @@ CARLINK_USER=carlink
 CARLINK_HOME=/var/lib/carlink
 DRY_RUN=${DRY_RUN:-0}
 REBOOT_NEEDED=0
+# Set to 1 by put, put_ready and edit_file when a file outside of /var/lib/carlink differs.
+CHANGED=0
 # How much further left Android's window lies while the car shows the small part of
 # its screen: half of 1920 - 1334. LEFT_BY in crates/carlink-apps/src/windows.rs.
 SMALL_LEFT=293
@@ -94,9 +96,10 @@ as_owner_of() {
     "$@"
 }
 
-# put_ready: the same for a file whose content is final (also binaries).
+# put_ready <mode> <owner:group> <source> <target> [capabilities]: the same for a
+# file whose content is final (also binaries).
 put_ready() {
-    local mode=$1 owner=$2 src=$3 target=$4 path=$DEST$4
+    local mode=$1 owner=$2 src=$3 target=$4 caps=${5:-} path=$DEST$4
     if [ "$DRY_RUN" = 1 ]; then say "would install: $target ($mode $owner)"; return 0; fi
     # Written next to the target and renamed: a power cut leaves old or new.
     case $target in
@@ -112,11 +115,17 @@ put_ready() {
                 mv -f "$1.fpl-new" "$1"' sh "$path" "$mode" "$target" <"$src" ;;
         *)
             if [ -e "$path" ] && ! in_manifest "$target"; then backup_once "$target"; fi
-            if ! cmp -s "$src" "$path"; then say "installed: $target"; fi
+            if ! cmp -s "$src" "$path"; then
+                say "installed: $target"
+                CHANGED=1
+            fi
             mkdir -p "$(dirname "$path")"
             cp "$src" "$path.fpl-new"
             [ -n "$DEST" ] || chown "$owner" "$path.fpl-new"
             chmod "$mode" "$path.fpl-new"
+            # Before it has its name, which so never stands for a file without them. After
+            # chown, which takes them away.
+            [ -z "$caps" ] || [ -n "$DEST" ] || setcap "$caps" "$path.fpl-new"
             # Its content first: without this a cut may leave the new name with nothing in it.
             [ -n "$DEST" ] || sync "$path.fpl-new"
             mv -f "$path.fpl-new" "$path" ;;
@@ -175,6 +184,17 @@ edit_file() {
     mv -f "$path.fpl-new" "$path"
     sync
     say "changed: $target"
+    CHANGED=1
+}
+
+# Restarts a service that has to read its files again. One that has nothing new to
+# read goes on: a restart of bluetooth ends a call.
+restart_if_changed() { # <service>
+    if ! pretend && [ "$CHANGED" = 0 ] && systemctl is-active --quiet "$1"; then
+        say "$1 has nothing new to read and is not restarted"
+        return 0
+    fi
+    run systemctl restart "$1"
 }
 
 # Writes our block of config.txt from the stored options.
