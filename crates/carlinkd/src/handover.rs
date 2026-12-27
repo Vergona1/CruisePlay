@@ -14,6 +14,9 @@
 //! song where that is certain, and heard when the song here ends. What its player does with
 //! the play button is its own matter; when no sound comes, one line asks for a tap.
 //!
+//! **The sleep timer** ends the music, wherever it plays: a phone that stands in for the
+//! internet is paused, and one that waits is not heard.
+//!
 //! **Never against the driver.** Who moves the music back to the phone keeps it there until
 //! Spotify plays here again or the car starts anew.
 //!
@@ -101,6 +104,10 @@ pub struct Look {
     pub stock: Stock,
     /// Counts what the driver wants from the players.
     pub wishes: u64,
+    /// Counts the ends of the sleep timer. Each of them is a wish too.
+    pub slept: u64,
+    /// The driver wants silence after the song here.
+    pub stops_after_song: bool,
     /// The car shows our picture.
     pub car: bool,
 }
@@ -246,6 +253,8 @@ pub struct Handover {
     cut: Option<Cut>,
     /// The phone was asked to play and is not wanted any more.
     late: Option<Late>,
+    /// The ends of the sleep timer until now.
+    slept: u64,
 }
 
 /// A phone that is stopped as soon as it sounds, and not heard before that.
@@ -287,6 +296,7 @@ impl Handover {
     pub fn step(&mut self, now: Instant, look: &Look, answer: Option<Answer>) -> Vec<Act> {
         self.follow(now, look);
         let mut acts = Vec::from_iter(self.stop_late(now, look));
+        acts.extend(self.sleeps(look));
         acts.extend(self.decide(now, look, answer));
         acts
     }
@@ -387,6 +397,14 @@ impl Handover {
             stopped: true,
         });
         Some(Act::Press(PhoneKey::Pause))
+    }
+
+    /// The sleep timer was for the music that the phone goes on with. Music that the driver
+    /// started on the phone is not its matter.
+    fn sleeps(&mut self, look: &Look) -> Option<Act> {
+        let over = std::mem::replace(&mut self.slept, look.slept) != look.slept;
+        let stands_in = self.lost && look.phone_plays && look.phone.playing;
+        (over && stands_in).then_some(Act::Press(PhoneKey::Pause))
     }
 
     /// Keeps what later decisions need.
@@ -534,6 +552,7 @@ impl Handover {
         let ends = look.left_ms().is_none_or(|left| left <= CUE_MS);
         let plays = look.plays_here() && last && (torn || ends);
         !self.cued
+            && !look.stops_after_song
             && !self.late.is_some_and(|late| late.stopped)
             && look.phone.connected
             && !look.phone_plays
@@ -658,7 +677,11 @@ impl Handover {
         }
         // The driver wants silence or something else; the start of the phone was ours.
         let started = hides(&stage) || matches!(stage, Stage::Released { .. });
-        let unwanted = started && look.wishes != self.cue_wishes;
+        let unwanted = started && (look.wishes != self.cue_wishes || look.stops_after_song);
+        if look.stops_after_song {
+            // Without that timer the phone is needed after all.
+            self.cued = false;
+        }
         if self.good_for(now) >= SETTLED || unwanted {
             // The music here goes on.
             self.lost = false;

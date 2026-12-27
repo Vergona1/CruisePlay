@@ -469,7 +469,7 @@ pub async fn start(
         }));
     }
     navigation::spawn_arrival_watch(nav.clone(), deps.vehicle.clone(), shutdown.clone());
-    let wishes = Wishes::default();
+    let wishes = spotify.wishes();
     {
         let (video, events, stop) = (youtube.clone(), deps.events.clone(), shutdown.clone());
         tokio::spawn(keep_running("Shorts guard", shutdown.clone(), move || {

@@ -338,6 +338,24 @@ async fn the_music_sleeps_after_the_time_that_was_chosen() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_end_of_the_timer_is_a_wish_also_while_the_music_waits_for_the_internet() {
+    let car = Car::new(|_| ()).await;
+    let wishes = car.player.wishes();
+    car.plays("s1", Vec::new());
+    let timer = Some(SleepTimer::After { minutes: 1 });
+    car.player.set_sleep(timer).await.unwrap();
+    car.after(1).await;
+    // What was loaded is over.
+    car.local.state.lock().unwrap().moved(200_000, false);
+    car.local.stock.lock().unwrap().dry = true;
+    assert_eq!((wishes.count(), wishes.slept()), (0, 0));
+    car.after(60).await;
+    assert_eq!(car.sleep(), None);
+    assert_eq!(car.sent(), [LocalCommand::Pause], "it does not go on later");
+    assert_eq!((wishes.count(), wishes.slept()), (1, 1));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_music_sleeps_at_the_end_of_the_song() {
     let car = Car::new(|_| ()).await;
     car.plays("s1", Vec::new());

@@ -50,6 +50,8 @@ pub(super) struct Control {
     stays: Mutex<Option<String>>,
     /// Something of this changed.
     news: Notify,
+    /// The end of the sleep timer is a wish of the driver.
+    pub(super) wishes: Wishes,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -528,7 +530,12 @@ impl SpotifyPlayer {
             Some(Sleep::At(_)) => {
                 *sleep = None;
                 drop(sleep);
-                let plays = player.now().is_some_and(|now| now.playing) || player.is_starting();
+                // First, or the phone goes on in place of the music here.
+                self.control.wishes.sleep();
+                // Without internet the music may be silent now and go on later.
+                let plays = player.now().is_some_and(|now| now.playing)
+                    || player.is_starting()
+                    || player.stock().dry;
                 if plays && let Err(e) = player.send(LocalCommand::Pause) {
                     tracing::warn!(kind = e.kind(), "the sleep timer could not stop the music");
                 }
