@@ -171,7 +171,7 @@ pub enum IconKind {
     PlaylistAdd,
     /// A record.
     Album,
-    /// Sliders: how it sounds.
+    /// Bars of a sound: how it sounds.
     Sound,
     /// A gauge with lines of speed.
     Speed,
@@ -1147,7 +1147,14 @@ fn sign(kind: IconKind) -> Drawing {
                 .line(&[(7.2, 8.2), (16.8, 8.2)])
                 .line(&[(7.2, 12.4), (13.4, 12.4)])
         }
-        IconKind::Moon => d.disc(11.4, 12.6, 9.4).cut().disc(16.4, 8.2, 7.6),
+        // Its line is as wide as that of the other signs.
+        IconKind::Moon => {
+            // The outer arc of a disc, and the arc of one that lies over it.
+            let mut line = arc(11.6, 12.4, 8.4, 24.0, 246.0);
+            let from = line[0];
+            curve(&mut line, (6.6, 9.8), (13.6, 17.6), from);
+            d.outline(0.6, &line)
+        }
         IconKind::Devices => d
             .bent(
                 2.0,
@@ -1199,13 +1206,14 @@ fn sign(kind: IconKind) -> Drawing {
             .arc(MID, MID, 5.4, -84.0, -6.0)
             .arc(MID, MID, 5.4, 96.0, 174.0),
         IconKind::Sound => {
-            for (y, x) in [(5.4, 15.6), (12.0, 8.4), (18.6, 13.8)] {
-                d = d
-                    .line(&[(2.8, y), (21.2, y)])
-                    .cut()
-                    .disc(x, y, 3.9)
-                    .draw()
-                    .disc(x, y, 2.5);
+            for (x, high) in [
+                (3.4, 1.8),
+                (7.7, 5.4),
+                (12.0, 8.6),
+                (16.3, 4.4),
+                (20.6, 1.4),
+            ] {
+                d = d.line(&[(x, MID - high), (x, MID + high)]);
             }
             d
         }
@@ -1217,10 +1225,10 @@ fn sign(kind: IconKind) -> Drawing {
             .line(&[(2.2, 12.0), (5.4, 12.0)])
             .line(&[(2.6, 16.6), (6.6, 16.6)]),
         IconKind::Podcast => d
-            .disc(12.0, 10.4, 2.7)
-            .block(10.0, 14.8, 14.0, 21.8, 1.8)
-            .arc(12.0, 10.6, 5.6, 142.0, 398.0)
-            .arc(12.0, 10.6, 9.4, 128.0, 412.0),
+            .disc(12.0, 11.2, 2.7)
+            .block(10.0, 15.6, 14.0, 22.4, 1.8)
+            .arc(12.0, 11.4, 5.4, 142.0, 398.0)
+            .arc(12.0, 11.4, 9.0, 128.0, 412.0),
         IconKind::MinusRing => d
             .disc(MID, MID, 10.0)
             .cut()
