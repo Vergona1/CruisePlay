@@ -175,7 +175,7 @@ impl ShellApp {
         let s = pen.g.sizes;
         // In the small picture it ends above the lower edge.
         let high = (2.0 * (pen.g.height - 12.0 - s.lower_cy)).min(MAIN_TOUCH);
-        let r = around(s.text_cx, s.lower_cy, HERE_WIDE, high);
+        let r = around(middle_of(&s.bar_x), s.lower_cy, HERE_WIDE, high);
         let (response, radius) = (pen.hit(r, "play-here"), high / 2.0);
         pen.fill(r, radius, pen.p.text);
         pen.press_on(r, radius, &response, pen.p.text);
@@ -198,7 +198,7 @@ impl ShellApp {
             .into_iter()
             .enumerate()
         {
-            let cx = s.text_cx + LOWER_STEP * (i as f32 - 1.0);
+            let cx = middle_of(&s.bar_x) + LOWER_STEP * (i as f32 - 1.0);
             let hit = around(cx, cy, playing::LOWER_PITCH, MIN_TOUCH);
             if icon != IconKind::Speed {
                 let response = pen.hit(hit, ("lower", icon));
@@ -531,6 +531,11 @@ fn bar_ends(pen: &Pen<'_>, duration: u64) -> [f32; 2] {
     ]
 }
 
+/// The lower row stands in the middle of the bar above it.
+fn middle_of([left, right]: &[f32; 2]) -> f32 {
+    (left + right) / 2.0
+}
+
 /// Like, shuffle and repeat. Songs that only sound like the list have no order: a tap
 /// then keeps the choice for the next list.
 fn draw_lower_row(pen: &Pen<'_>, track: &NowPlaying, a: &mut Vec<UiAction>) {
@@ -546,8 +551,7 @@ fn draw_lower_row(pen: &Pen<'_>, track: &NowPlaying, a: &mut Vec<UiAction>) {
         (IconKind::Repeat, repeat != RepeatMode::Off),
     ];
     let idle = track.origin == Some(MusicOrigin::Similar);
-    // Below the buttons, and not in the middle of the bar, which goes on below the cover.
-    let first = s.text_cx - LOWER_STEP;
+    let first = middle_of(&s.bar_x) - LOWER_STEP;
     let (cy, room) = (s.lower_cy, playing::LOWER.x);
     for (i, (icon, on)) in row.into_iter().enumerate() {
         let cx = first + LOWER_STEP * i as f32;
