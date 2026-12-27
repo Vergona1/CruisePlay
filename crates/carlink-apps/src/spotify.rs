@@ -38,6 +38,7 @@ use carlink_core::apps::{
 use carlink_core::config::{Config, SpotifyConfig};
 use carlink_core::event::{CoreEvent, EventBus};
 use carlink_core::fsutil;
+use carlink_core::music::{MusicDevice, MusicStatus, PlayOptions, SleepTimer, SoundSettings};
 use carlink_core::services::MusicPlayer;
 use carlink_core::shutdown::Shutdown;
 use futures_util::StreamExt;
@@ -59,6 +60,7 @@ use crate::spotify_pages::{self as pages, Catalog, ITEM_COVER, PLAYING_COVER, Pa
 use crate::spotify_pictures::Pictures;
 use crate::uri::enc;
 
+pub(crate) mod control;
 pub(crate) mod like;
 
 /// Scopes the owner grants once (spec 06 section 2.3). `user-library-modify`
@@ -528,6 +530,7 @@ pub struct SpotifyPlayer {
     like_turn: AsyncMutex<()>,
     /// A change failed: the truth has to be asked for.
     like_doubt: Notify,
+    control: control::Control,
 }
 
 impl std::fmt::Debug for SpotifyPlayer {
@@ -729,6 +732,7 @@ impl SpotifyPlayer {
             like_told: Mutex::default(),
             like_turn: AsyncMutex::default(),
             like_doubt: Notify::new(),
+            control: control::Control::default(),
         }
     }
 
@@ -865,7 +869,9 @@ impl SpotifyPlayer {
         command: LocalCommand,
     ) -> ServiceResult<NowPlaying> {
         let list = match &command {
-            LocalCommand::Play(list) | LocalCommand::PlayIn { context: list, .. } => {
+            LocalCommand::Play(list)
+            | LocalCommand::PlayIn { context: list, .. }
+            | LocalCommand::PlayWith { context: list, .. } => {
                 let known = self.pages.list(list);
                 known.map(|(title, songs)| PlayedList {
                     uri: list.clone(),
@@ -877,7 +883,10 @@ impl SpotifyPlayer {
         };
         player.playing_list(list);
         let now = local::play(player, command.clone()).await?;
-        if let LocalCommand::Play(list) | LocalCommand::PlayIn { context: list, .. } = &command {
+        if let LocalCommand::Play(list)
+        | LocalCommand::PlayIn { context: list, .. }
+        | LocalCommand::PlayWith { context: list, .. } = &command
+        {
             self.pages.started(list);
         }
         self.events.publish(CoreEvent::Foreground(AppId::Spotify));
@@ -1551,18 +1560,7 @@ impl MusicPlayer for SpotifyPlayer {
         {
             let command = self.local_command(&target).await?;
             let now = self.play_locally(player, command).await?;
-            let uri = now.uri.unwrap_or_default();
-            return Ok(MusicItem {
-                kind: parse_spotify_uri(&uri).map_or(MusicKind::Track, |(kind, _)| kind),
-                uri,
-                title: now.title,
-                subtitle: now.artist,
-                duration_ms: now.duration_ms,
-                image_url: now.image_url,
-                artist_uri: now.artist_uri,
-                album_uri: now.album_uri,
-                ..MusicItem::default()
-            });
+            return Ok(control::started(now));
         }
         let context = match &target {
             MusicTarget::InContext { context, .. } if !pages::is_list(context) => {
@@ -1606,6 +1604,17 @@ impl MusicPlayer for SpotifyPlayer {
         self.events.publish(CoreEvent::Foreground(AppId::Spotify));
         self.refresh_now().await;
         Ok(item)
+    }
+
+    async fn play_with(
+        &self,
+        target: MusicTarget,
+        options: PlayOptions,
+    ) -> ServiceResult<MusicItem> {
+        if options == PlayOptions::default() {
+            return self.play(target).await;
+        }
+        self.play_ordered(target, options).await
     }
 
     async fn pause(&self) -> ServiceResult<()> {
@@ -1676,12 +1685,14 @@ impl MusicPlayer for SpotifyPlayer {
             })
         });
         player.playing_list(list);
-        let command = LocalCommand::PlayFrom {
-            context,
-            uri,
-            position_ms: u32::try_from(music.position_ms).unwrap_or(0),
+        let after = music.after.filter(|uri| parse_spotify_uri(uri).is_some());
+        let music = PickUp {
+            uri: Some(uri),
+            context_uri: context,
+            after,
+            ..music
         };
-        local::pick_up(player.as_ref(), command).await
+        local::pick_up(player.as_ref(), LocalCommand::PickUp(music)).await
     }
 
     async fn restart(&self) -> ServiceResult<Option<PickUp>> {
@@ -1691,12 +1702,8 @@ impl MusicPlayer for SpotifyPlayer {
         };
         let played = player.now().filter(|n| n.playing);
         player.restart();
-        Ok(played.map(|played| PickUp {
-            uri: played.uri,
-            context_uri: played.context_uri,
-            position_ms: played.position_ms.unwrap_or(0),
-            ..PickUp::default()
-        }))
+        self.sleep_is_over();
+        Ok(played.map(local::to_pick_up))
     }
 
     async fn is_online(&self) -> bool {
@@ -1737,15 +1744,25 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn seek(&self, to: SeekTo) -> ServiceResult<()> {
         if let Some(player) = self.local().await {
-            let position = loaded(player)?.now().and_then(|n| n.position_ms);
+            let now = loaded(player)?.now();
             let ms = match to {
                 SeekTo::Absolute { seconds } if !seconds.is_finite() || seconds < 0.0 => {
                     return Err(ServiceError::invalid("seek position must be zero or more"));
                 }
-                SeekTo::Absolute { seconds } => seconds * 1000.0,
-                SeekTo::Relative { seconds } => position.unwrap_or(0) as f64 + seconds * 1000.0,
+                SeekTo::Absolute { seconds } => {
+                    // The player ignores what is past the end.
+                    let end = now.and_then(|now| now.duration_ms).unwrap_or(u64::MAX);
+                    ((seconds * 1000.0) as u64).min(end) as u32
+                }
+                SeekTo::Relative { seconds } if !seconds.is_finite() => {
+                    return Err(ServiceError::invalid("that is no step"));
+                }
+                SeekTo::Relative { seconds } => {
+                    let to = player.step((seconds * 1000.0) as i64);
+                    to.ok_or_else(|| ServiceError::unavailable("Nothing is playing"))?
+                }
             };
-            return player.send(LocalCommand::Seek(ms.max(0.0) as u32));
+            return player.send(LocalCommand::Seek(ms));
         }
         let device = self.device_id().await?;
         let position_ms = match to {
@@ -1789,16 +1806,16 @@ impl MusicPlayer for SpotifyPlayer {
                 .into_iter()
                 .next()
                 .ok_or_else(|| ServiceError::not_found("Spotify found no such song"))?;
-            catalog.queue(&song.uri).await?;
+            player.send(LocalCommand::Queue(song.uri.clone()))?;
             return Ok(song);
         }
-        if let (Some(player), Some(catalog)) = (self.local().await, self.catalog())
+        if let Some(player) = self.local().await
             && let MusicTarget::Uri { uri } = &target
             && let Some((kind @ (MusicKind::Track | MusicKind::Episode), _)) =
                 parse_spotify_uri(uri)
         {
             loaded(player)?;
-            catalog.queue(uri).await?;
+            player.send(LocalCommand::Queue(uri.clone()))?;
             return Ok(MusicItem {
                 kind,
                 uri: uri.clone(),
@@ -1904,7 +1921,58 @@ impl MusicPlayer for SpotifyPlayer {
         Ok(())
     }
 
+    async fn skip_to(&self, uri: &str, uid: Option<&str>) -> ServiceResult<()> {
+        self.go_to(uri, uid)
+    }
+
+    async fn remove_queued(&self, uid: &str) -> ServiceResult<()> {
+        self.take_from_queue(uid)
+    }
+
+    async fn move_queued(&self, uid: &str, before: Option<&str>) -> ServiceResult<()> {
+        self.move_in_queue(uid, before)
+    }
+
+    async fn clear_queue(&self) -> ServiceResult<()> {
+        self.empty_queue()
+    }
+
+    async fn devices(&self) -> ServiceResult<Vec<MusicDevice>> {
+        self.known_devices()
+    }
+
+    async fn play_on(&self, device: &str) -> ServiceResult<()> {
+        self.move_to(device).await
+    }
+
+    async fn take_over(&self) -> ServiceResult<()> {
+        self.bring_here().await
+    }
+
+    async fn set_sleep(&self, timer: Option<SleepTimer>) -> ServiceResult<()> {
+        self.sleep_after(timer)
+    }
+
+    async fn set_speed(&self, percent: u16) -> ServiceResult<()> {
+        self.play_faster(percent)
+    }
+
+    fn set_sound(&self, sound: SoundSettings) {
+        if let Some(player) = self.local.get() {
+            player.set_sound(sound);
+        }
+    }
+
+    fn music_status(&self) -> MusicStatus {
+        let mut status = MusicStatus::default();
+        self.player_status(&mut status);
+        status
+    }
+
     async fn browse(&self, uri: &str) -> ServiceResult<MusicPage> {
+        if uri == MusicPage::QUEUE {
+            return self.queue_page().await;
+        }
         if !pages::has_page(uri) {
             return Err(ServiceError::invalid("There is no page for this"));
         }
@@ -1981,7 +2049,7 @@ mod tests {
             player.pick_up(played).await.unwrap();
             assert!(matches!(
                 fake.sent.lock().unwrap().as_slice(),
-                [LocalCommand::PlayFrom { uri: song, .. }] if *song == uri("track", "s1")
+                [LocalCommand::PickUp(music)] if music.uri == Some(uri("track", "s1"))
             ));
         }
     }
@@ -2002,12 +2070,10 @@ mod tests {
             ..PickUp::default()
         };
         player.pick_up(music.clone()).await.unwrap();
-        let from = LocalCommand::PlayFrom {
-            context: music.context_uri.clone(),
-            uri: uri("track", "s1"),
-            position_ms: 61_000,
-        };
-        assert_eq!(*fake.sent.lock().unwrap(), [from]);
+        assert_eq!(
+            *fake.sent.lock().unwrap(),
+            [LocalCommand::PickUp(music.clone())]
+        );
         let now = fake.state.lock().unwrap().now().unwrap();
         assert!(now.playing && now.position_ms.unwrap() >= 61_000);
         while let Ok(event) = rx.try_recv() {
@@ -2021,7 +2087,10 @@ mod tests {
         player.pick_up(music.clone()).await.unwrap();
         assert!(matches!(
             fake.sent.lock().unwrap().last(),
-            Some(LocalCommand::PlayFrom { context: None, .. })
+            Some(LocalCommand::PickUp(PickUp {
+                context_uri: None,
+                ..
+            }))
         ));
         let bad = PickUp {
             uri: Some("file:///etc/passwd".into()),

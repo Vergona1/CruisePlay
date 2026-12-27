@@ -6,16 +6,23 @@
 //! the state that its events build up; it knows nothing of librespot, so it is
 //! tested in every build. `connect.rs` implements it.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use carlink_core::apps::{NowPlaying, RepeatMode};
+use async_trait::async_trait;
+use carlink_core::apps::{NowPlaying, PickUp, RepeatMode};
+use carlink_core::music::{DeviceKind, MusicDevice, SoundSettings};
 use carlink_core::{ServiceError, ServiceResult};
 use tokio::sync::watch;
 
 use crate::spotify_likes::Likes;
-use crate::spotify_pages::{Catalog, TrackRecord, is_list};
+use crate::spotify_pages::{Catalog, TrackRecord};
+
+mod state;
+
+#[cfg(feature = "librespot")]
+pub(crate) use state::page_of;
+pub use state::{Coast, Load, NextSong, Place, Playback, to_pick_up};
 
 /// How long a player may take to start what it was asked for.
 const START_WAIT: Duration = Duration::from_secs(8);
@@ -56,6 +63,41 @@ pub enum LocalCommand {
         /// Where in the item, ms.
         position_ms: u32,
     },
+    /// Play a list in another way than the driver usually has it.
+    PlayWith {
+        /// The list.
+        context: String,
+        /// The song it starts at. Without one: the first, or any in random order.
+        uri: Option<String>,
+        /// Random order or not; `None`: as the driver has it.
+        shuffle: Option<bool>,
+        /// The songs in the order they are to play; empty: the list's own.
+        order: Vec<String>,
+    },
+    /// Go on with music of an earlier drive, and with the driver's choices of it.
+    PickUp(PickUp),
+    /// Go to one of the next songs and play it.
+    SkipTo {
+        /// The song.
+        uri: String,
+        /// Tells two entries of it apart.
+        uid: Option<String>,
+    },
+    /// Add a song to the queue.
+    Queue(String),
+    /// Take a song out of the queue, by its `uid`.
+    RemoveQueued(String),
+    /// Move a song of the queue.
+    MoveQueued {
+        /// Its `uid`.
+        uid: String,
+        /// The song it goes in front of; `None`: to the end of the queue.
+        before: Option<String>,
+    },
+    /// Take all songs out of the queue.
+    ClearQueue,
+    /// Pause when this song is over, or not.
+    StopAfterSong(bool),
     /// Random order on or off.
     Shuffle(bool),
     /// Repeat the list, the song or nothing.
@@ -64,7 +106,76 @@ pub enum LocalCommand {
     TakeOver,
 }
 
+impl LocalCommand {
+    /// It changes what plays, or silences it.
+    pub fn chooses_music(&self) -> bool {
+        match self {
+            Self::Pause
+            | Self::Next
+            | Self::Previous
+            | Self::Play(_)
+            | Self::PlayIn { .. }
+            | Self::PlayFrom { .. }
+            | Self::PlayWith { .. }
+            | Self::PickUp(_)
+            | Self::SkipTo { .. }
+            | Self::TakeOver => true,
+            Self::Resume
+            | Self::Seek(_)
+            | Self::Volume(_)
+            | Self::Queue(_)
+            | Self::RemoveQueued(_)
+            | Self::MoveQueued { .. }
+            | Self::ClearQueue
+            | Self::StopAfterSong(_)
+            | Self::Shuffle(_)
+            | Self::Repeat(_) => false,
+        }
+    }
+}
+
+/// What the player did so far, to know what became of a command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Starts {
+    /// Songs that were loaded and played.
+    pub begun: u64,
+    /// What could not be loaded.
+    pub failed: u64,
+    /// Commands of which [`LocalCommand::chooses_music`] is true.
+    pub asked: u64,
+}
+
+/// What else is to be known of the player. It tells every change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LocalState {
+    /// What plays next, the queue included.
+    pub next: Vec<NextSong>,
+    /// Grows whenever `next` is something else.
+    pub next_rev: u64,
+    /// The page of the list that plays.
+    pub context_uri: Option<String>,
+    /// It pauses when the song is over.
+    pub stops_after_song: bool,
+    /// How it sounds.
+    pub sound: Option<SoundSettings>,
+    /// The devices of the account that can play, this one included.
+    pub devices: Vec<MusicDevice>,
+}
+
+impl LocalState {
+    /// Something else comes next. `false` when it is the same.
+    pub fn comes_next(&mut self, next: Vec<NextSong>) -> bool {
+        let news = self.next != next;
+        if news {
+            self.next = next;
+            self.next_rev += 1;
+        }
+        news
+    }
+}
+
 /// The Connect device in this process.
+#[async_trait]
 pub trait LocalPlayer: Send + Sync {
     /// `true` while it is signed in and connected to Spotify.
     fn online(&self) -> bool;
@@ -102,6 +213,41 @@ pub trait LocalPlayer: Send + Sync {
     /// What plays without the internet.
     fn stock(&self) -> Stock {
         Stock::default()
+    }
+    /// What it did so far.
+    fn starts(&self) -> Starts {
+        Starts::default()
+    }
+    /// What else is to be known of it.
+    fn state(&self) -> watch::Receiver<LocalState> {
+        watch::channel(LocalState::default()).1
+    }
+    /// Where a step of this length in the song leads, ms. Steps in a row add up.
+    fn step(&self, by_ms: i64) -> Option<u32> {
+        let at = self.now()?.position_ms.unwrap_or(0);
+        u32::try_from(at.saturating_add_signed(by_ms)).ok()
+    }
+    /// How fast episodes play, per cent.
+    fn set_speed(&self, _percent: u16) {}
+    /// How it sounds. What plays is not interrupted.
+    fn set_sound(&self, _sound: SoundSettings) {}
+    /// Lets another device of the account go on with the music. `Ok` once it has it,
+    /// `NotSupported` when Spotify does not allow that.
+    async fn hand_to(&self, _device: &str) -> ServiceResult<()> {
+        Err(ServiceError::not_supported("This player cannot do that"))
+    }
+}
+
+/// What a device is, by the name that Spotify has for its kind.
+pub fn device_kind(name: &str) -> DeviceKind {
+    match name {
+        "AUTOMOBILE" | "CAR_THING" => DeviceKind::Car,
+        "SMARTPHONE" => DeviceKind::Phone,
+        "TABLET" => DeviceKind::Tablet,
+        "COMPUTER" | "CHROMEBOOK" => DeviceKind::Computer,
+        "SPEAKER" | "AVR" | "AUDIO_DONGLE" | "CAST_AUDIO" | "HOME_THING" => DeviceKind::Speaker,
+        "TV" | "STB" | "CAST_VIDEO" | "GAME_CONSOLE" => DeviceKind::Tv,
+        _ => DeviceKind::Other,
     }
 }
 
@@ -151,68 +297,6 @@ impl Stock {
     }
 }
 
-/// The songs to go on with after the connection to Spotify is lost, until Spotify has
-/// the queue again.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Coast {
-    /// The list they are from.
-    pub context: Option<String>,
-    next: VecDeque<String>,
-    /// Nothing more was there to play.
-    pub dry: bool,
-    /// The driver wanted silence while nothing played. It does not go on by itself.
-    pub paused: bool,
-}
-
-impl Coast {
-    /// Goes on with these songs of a list.
-    pub fn new(context: Option<String>, next: Vec<String>) -> Self {
-        Self {
-            context,
-            next: next.into(),
-            dry: false,
-            paused: false,
-        }
-    }
-
-    /// The song that comes next, loaded or not.
-    pub fn following(&self) -> Option<&String> {
-        self.next.front()
-    }
-
-    /// The driver pauses. `ended` says that no song is there to go on with.
-    pub fn pause(&mut self, ended: bool) {
-        (self.dry, self.paused) = (ended, true);
-    }
-
-    /// The music ended for want of the internet, and nobody wanted that.
-    pub fn is_missed(&self) -> bool {
-        self.dry && !self.paused
-    }
-
-    /// This song is the next one.
-    pub fn first(&mut self, uri: String) {
-        self.next.push_front(uri);
-    }
-
-    /// Goes to the next song that is there to its end. Without one the player is dry, and
-    /// the next song stays the next.
-    pub fn advance(&mut self, stock: &Stock) -> Option<String> {
-        self.paused = false;
-        let whole = |uri: &String| stock.ahead.iter().any(|s| s.uri == *uri && s.whole);
-        match self.next.iter().position(whole) {
-            Some(at) => {
-                self.dry = false;
-                self.next.drain(..=at).next_back()
-            }
-            None => {
-                self.dry = true;
-                None
-            }
-        }
-    }
-}
-
 /// A list that was started from the car.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlayedList {
@@ -224,18 +308,43 @@ pub struct PlayedList {
     pub songs: Vec<String>,
 }
 
-/// Waits until the player plays something that `accept` agrees with.
-async fn started(
+/// Why nothing started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoStart {
+    /// The player could not load it.
+    Failed,
+    /// Somebody wanted something else meanwhile.
+    Overtaken,
+    /// Nothing came in time.
+    TimedOut,
+}
+
+/// Gives a command to the player and waits until music plays. After a command that loads
+/// something that is only what was loaded since: it may be the song that played before.
+async fn start(
     player: &dyn LocalPlayer,
-    accept: impl Fn(&NowPlaying) -> bool,
-) -> Option<NowPlaying> {
+    command: LocalCommand,
+) -> ServiceResult<Result<NowPlaying, NoStart>> {
+    let goes_on = matches!(command, LocalCommand::Resume | LocalCommand::TakeOver);
+    let before = player.starts();
+    player.send(command)?;
+    let asked = player.starts().asked;
     let deadline = tokio::time::Instant::now() + START_WAIT;
     loop {
-        if let Some(now) = player.now().filter(|n| n.playing && accept(n)) {
-            return Some(now);
+        let starts = player.starts();
+        if (goes_on || starts.begun != before.begun)
+            && let Some(now) = player.now().filter(|now| now.playing)
+        {
+            return Ok(Ok(now));
+        }
+        if starts.failed != before.failed {
+            return Ok(Err(NoStart::Failed));
+        }
+        if starts.asked != asked {
+            return Ok(Err(NoStart::Overtaken));
         }
         if tokio::time::Instant::now() >= deadline {
-            return None;
+            return Ok(Err(NoStart::TimedOut));
         }
         tokio::time::sleep(START_POLL).await;
     }
@@ -243,23 +352,11 @@ async fn started(
 
 /// Starts what a play command names and returns what plays then.
 pub async fn play(player: &dyn LocalPlayer, command: LocalCommand) -> ServiceResult<NowPlaying> {
-    let wanted = match &command {
-        LocalCommand::Play(uri)
-        | LocalCommand::PlayIn { uri, .. }
-        | LocalCommand::PlayFrom { uri, .. } => Some(uri.clone()),
-        _ => None,
-    };
-    let before = player.now().filter(|n| n.playing).and_then(|n| n.uri);
-    player.send(command)?;
-    let other = |n: &NowPlaying| n.uri != before || n.uri == wanted;
-    match started(player, other).await {
-        Some(now) => Ok(now),
-        // The same song may be the answer again.
-        None => player
-            .now()
-            .filter(|n| n.playing)
-            .ok_or_else(|| ServiceError::timeout("Spotify did not start that")),
-    }
+    start(player, command).await?.map_err(|why| match why {
+        NoStart::Failed => ServiceError::unavailable("Spotify could not start that"),
+        NoStart::Overtaken => ServiceError::unavailable("Something else was wanted meanwhile"),
+        NoStart::TimedOut => ServiceError::timeout("Spotify did not start that"),
+    })
 }
 
 /// Goes on with the music: the loaded item, or what the account last played.
@@ -267,10 +364,21 @@ pub async fn resume(player: &dyn LocalPlayer) -> ServiceResult<()> {
     if player.now().is_some() {
         return player.send(LocalCommand::Resume);
     }
-    player.send(LocalCommand::TakeOver)?;
-    started(player, |_| true).await.map(drop).ok_or_else(|| {
+    let taken = start(player, LocalCommand::TakeOver).await?;
+    taken.map(drop).map_err(|_| {
         ServiceError::unavailable("Nothing to continue: start music in the Spotify app")
     })
+}
+
+/// Goes on here with what another device plays. `Ok` once it plays.
+pub async fn take_over(player: &dyn LocalPlayer) -> ServiceResult<()> {
+    if player.now().is_some_and(|now| now.playing) {
+        return Ok(());
+    }
+    let taken = start(player, LocalCommand::TakeOver).await?;
+    taken
+        .map(drop)
+        .map_err(|_| ServiceError::unavailable("The music did not come over: try it again"))
 }
 
 /// Goes on with the music after a start of the car, and waits until it plays: a player
@@ -285,9 +393,12 @@ pub async fn go_on(player: &dyn LocalPlayer) -> ServiceResult<()> {
 
 /// Starts music of an earlier drive. `Denied` when Spotify answers and plays nothing.
 pub async fn pick_up(player: &dyn LocalPlayer, command: LocalCommand) -> ServiceResult<()> {
-    player.send(command)?;
-    if started(player, |_| true).await.is_some() {
-        return Ok(());
+    match start(player, command).await? {
+        Ok(_) => return Ok(()),
+        Err(NoStart::Overtaken) => {
+            return Err(ServiceError::unavailable("Something else was wanted"));
+        }
+        Err(NoStart::Failed | NoStart::TimedOut) => {}
     }
     if answers(player).await {
         Err(ServiceError::denied("Spotify does not play that"))
@@ -311,146 +422,6 @@ pub fn search_uri(query: &str) -> String {
     format!("spotify:search:{}", words.join("+"))
 }
 
-/// What the player's events add up to.
-#[derive(Debug, Default)]
-pub struct Playback {
-    item: Option<NowPlaying>,
-    /// When `position_ms` of the item was true.
-    at: Option<Instant>,
-    volume_pct: Option<u8>,
-    shuffle: Option<bool>,
-    repeat: RepeatMode,
-    list: Option<PlayedList>,
-    likes: Option<Arc<Likes>>,
-}
-
-impl Playback {
-    /// Where a song that starts finds whether it is liked.
-    pub fn attach_likes(&mut self, likes: Arc<Likes>) {
-        self.likes = Some(likes);
-    }
-
-    /// Another item was loaded; it does not play yet.
-    pub fn loaded(&mut self, mut item: NowPlaying) {
-        // Known at once, the sign does not change a moment after the song.
-        if let (Some(likes), Some(uri)) = (&self.likes, &item.uri) {
-            item.liked = likes.shown(uri);
-        }
-        self.item = Some(item);
-        self.at = None;
-    }
-
-    /// The player plays or pauses at a position. Returns the new state when an
-    /// item is loaded.
-    pub fn moved(&mut self, position_ms: u32, playing: bool) -> Option<NowPlaying> {
-        let item = self.item.as_mut()?;
-        item.position_ms = Some(u64::from(position_ms));
-        item.playing = playing;
-        self.at = Some(Instant::now());
-        self.now()
-    }
-
-    /// The position changed; whether it plays did not.
-    pub fn sought(&mut self, position_ms: u32) -> Option<NowPlaying> {
-        let playing = self.item.as_ref()?.playing;
-        self.moved(position_ms, playing)
-    }
-
-    /// The volume changed; `u16::MAX` is full.
-    pub fn volume(&mut self, volume: u16) {
-        self.volume_pct = Some((f64::from(volume) * 100.0 / f64::from(u16::MAX)).round() as u8);
-    }
-
-    /// Random order was turned on or off.
-    pub fn shuffled(&mut self, on: bool) -> Option<NowPlaying> {
-        self.shuffle = Some(on);
-        self.now()
-    }
-
-    /// The repeat mode changed: of the list, and of the song.
-    pub fn repeated(&mut self, list: bool, song: bool) -> Option<NowPlaying> {
-        self.repeat = match (list, song) {
-            (_, true) => RepeatMode::One,
-            (true, false) => RepeatMode::All,
-            (false, false) => RepeatMode::Off,
-        };
-        self.now()
-    }
-
-    /// The list that is about to be started.
-    pub fn playing_list(&mut self, list: Option<PlayedList>) {
-        self.list = list;
-    }
-
-    /// Whether a song is liked. Returns the new state when that is news.
-    pub fn liked(&mut self, uri: &str, liked: Option<bool>) -> Option<NowPlaying> {
-        let item = self.item.as_mut();
-        let item = item.filter(|i| i.uri.as_deref() == Some(uri) && i.liked != liked)?;
-        item.liked = liked;
-        self.now()
-    }
-
-    /// Whether `uri` is to start in random order: a list does when the last one
-    /// did. The player forgets that with every new list and does not say so.
-    pub fn shuffle_for(&mut self, uri: &str) -> bool {
-        let on = self.shuffle == Some(true) && is_list(uri);
-        self.shuffle = Some(on);
-        on
-    }
-
-    /// Adds what the player's events do not tell, when that song is still
-    /// loaded.
-    pub fn learned(&mut self, track: &TrackRecord) -> Option<NowPlaying> {
-        let item = self.item.as_mut();
-        let item = item.filter(|i| i.uri.as_deref() == Some(&track.uri))?;
-        let before = item.clone();
-        let album = track.album.as_ref().filter(|a| !a.uri.is_empty());
-        item.album_uri = album.map(|a| a.uri.clone());
-        let names: Vec<&str> = track.artists.iter().map(|a| a.name.as_str()).collect();
-        if item.artist.is_none() && !names.is_empty() {
-            item.artist = Some(names.join(", "));
-        }
-        let artist = track.artists.first().filter(|a| !a.uri.is_empty());
-        if item.artist_uri.is_none() {
-            item.artist_uri = artist.map(|a| a.uri.clone());
-        }
-        if item.image_url.is_none() {
-            item.image_url = album.and_then(|a| a.image.clone());
-        }
-        let news = *item != before;
-        self.now().filter(|_| news)
-    }
-
-    /// Nothing is loaded any more, or another device took over.
-    pub fn stopped(&mut self) {
-        self.shuffle = None;
-        self.repeat = RepeatMode::Off;
-        self.list = None;
-        self.item = None;
-        self.at = None;
-    }
-
-    /// The state with the position as it is at this moment.
-    pub fn now(&self) -> Option<NowPlaying> {
-        let mut now = self.item.clone()?;
-        if let (true, Some(at), Some(position)) = (now.playing, self.at, now.position_ms) {
-            let position = position + at.elapsed().as_millis() as u64;
-            now.position_ms = Some(position.min(now.duration_ms.unwrap_or(u64::MAX)));
-        }
-        now.volume_pct = self.volume_pct;
-        now.shuffle = self.shuffle;
-        now.repeat = Some(self.repeat);
-        if let (Some(list), Some(uri)) = (&self.list, &now.uri)
-            && list.songs.contains(uri)
-        {
-            now.context_title = Some(list.title.clone());
-            now.context_uri = Some(list.uri.clone());
-        }
-        now.updated_unix_ms = carlink_core::time::unix_ms();
-        Some(now)
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
@@ -466,6 +437,10 @@ pub(crate) mod fake {
         pub(crate) playing: watch::Sender<bool>,
         pub(crate) catalog: Option<Arc<dyn Catalog>>,
         pub(crate) stock: Mutex<Stock>,
+        pub(crate) starts: Mutex<Starts>,
+        pub(crate) more: watch::Sender<LocalState>,
+        /// What comes of handing the music over.
+        pub(crate) hands: ServiceResult<()>,
     }
 
     impl FakeLocal {
@@ -478,6 +453,9 @@ pub(crate) mod fake {
                 playing: watch::channel(false).0,
                 catalog: None,
                 stock: Mutex::default(),
+                starts: Mutex::default(),
+                more: watch::Sender::default(),
+                hands: Ok(()),
             }
         }
 
@@ -495,8 +473,26 @@ pub(crate) mod fake {
             drop(state);
             self.playing.send_replace(playing);
         }
+
+        /// The song is the `of` one in the list, and this comes next.
+        pub(crate) fn place(&self, place: Place, next: Vec<NextSong>) {
+            let context_uri = place.context.clone();
+            self.state.lock().unwrap().placed(place);
+            self.more.send_modify(|state| {
+                state.context_uri = context_uri;
+                state.comes_next(next);
+            });
+        }
+
+        fn starts_with(&self, load: Load) {
+            let uri = load.queued.or(load.track).unwrap_or(load.context);
+            self.starts.lock().unwrap().begun += 1;
+            self.load(&uri, true);
+            self.state.lock().unwrap().moved(load.position_ms, true);
+        }
     }
 
+    #[async_trait]
     impl LocalPlayer for FakeLocal {
         fn online(&self) -> bool {
             !self.offline.load(std::sync::atomic::Ordering::SeqCst)
@@ -514,23 +510,19 @@ pub(crate) mod fake {
 
         fn send(&self, command: LocalCommand) -> ServiceResult<()> {
             self.sent.lock().unwrap().push(command.clone());
+            let load = self.state.lock().unwrap().load(command.clone());
+            if let Some(load) = load.filter(|_| !self.deaf) {
+                self.starts_with(load);
+            }
             match command {
-                LocalCommand::Play(uri) | LocalCommand::PlayIn { uri, .. } if !self.deaf => {
-                    self.load(&uri, true);
-                }
-                LocalCommand::PlayFrom {
-                    uri, position_ms, ..
-                } if !self.deaf => {
-                    self.load(&uri, true);
-                    self.state.lock().unwrap().moved(position_ms, true);
-                }
                 LocalCommand::Shuffle(on) => {
-                    self.state.lock().unwrap().shuffled(on);
+                    self.state.lock().unwrap().choose_shuffle(on);
                 }
                 LocalCommand::Repeat(mode) => {
-                    let song = mode == RepeatMode::One;
-                    let mut state = self.state.lock().unwrap();
-                    state.repeated(mode != RepeatMode::Off, song);
+                    self.state.lock().unwrap().choose_repeat(mode);
+                }
+                LocalCommand::StopAfterSong(on) => {
+                    self.more.send_modify(|state| state.stops_after_song = on);
                 }
                 LocalCommand::TakeOver if !self.deaf => self.load("spotify:track:taken", true),
                 LocalCommand::Pause => {
@@ -571,6 +563,30 @@ pub(crate) mod fake {
         fn stock(&self) -> Stock {
             self.stock.lock().unwrap().clone()
         }
+
+        fn starts(&self) -> Starts {
+            *self.starts.lock().unwrap()
+        }
+
+        fn state(&self) -> watch::Receiver<LocalState> {
+            self.more.subscribe()
+        }
+
+        fn step(&self, by_ms: i64) -> Option<u32> {
+            self.state.lock().unwrap().step(by_ms)
+        }
+
+        fn set_speed(&self, percent: u16) {
+            self.state.lock().unwrap().set_speed(percent);
+        }
+
+        fn set_sound(&self, sound: SoundSettings) {
+            self.more.send_modify(|state| state.sound = Some(sound));
+        }
+
+        async fn hand_to(&self, _device: &str) -> ServiceResult<()> {
+            self.hands.clone()
+        }
     }
 }
 
@@ -578,95 +594,6 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::FakeLocal;
     use super::*;
-
-    #[test]
-    fn the_position_runs_on_only_while_it_plays() {
-        let fake = FakeLocal::new(false);
-        fake.load("spotify:track:a", false);
-        let mut state = fake.state.into_inner().unwrap();
-        state.moved(5_000, false);
-        state.at = Instant::now().checked_sub(Duration::from_secs(3));
-        assert_eq!(state.now().unwrap().position_ms, Some(5_000));
-        state.moved(5_000, true);
-        state.at = Instant::now().checked_sub(Duration::from_secs(3));
-        assert!(state.now().unwrap().position_ms.unwrap() >= 8_000);
-        // Never past the end.
-        state.sought(199_999);
-        state.at = Instant::now().checked_sub(Duration::from_secs(3));
-        assert_eq!(state.now().unwrap().position_ms, Some(200_000));
-        state.volume(u16::MAX / 2);
-        assert_eq!(state.now().unwrap().volume_pct, Some(50));
-        state.stopped();
-        assert!(state.now().is_none());
-        assert!(state.moved(1, true).is_none());
-    }
-
-    #[test]
-    fn what_the_events_lack_is_added_to_the_same_song_only() {
-        let fake = FakeLocal::new(false);
-        fake.load("spotify:track:a", true);
-        let mut state = fake.state.into_inner().unwrap();
-        let mut track = TrackRecord {
-            uri: "spotify:track:a".into(),
-            artists: vec![crate::spotify_pages::fake::artist("Tom")],
-            album: Some(crate::spotify_pages::AlbumRecord {
-                uri: "spotify:album:w".into(),
-                ..Default::default()
-            }),
-            ..TrackRecord::default()
-        };
-        let now = state.learned(&track).unwrap();
-        assert_eq!(now.album_uri.as_deref(), Some("spotify:album:w"));
-        assert_eq!(now.artist.as_deref(), Some("Tom"));
-        assert!(now.artist_uri.is_some());
-        assert!(state.learned(&track).is_none(), "no news");
-        track.uri = "spotify:track:b".into();
-        assert!(state.learned(&track).is_none());
-    }
-
-    #[test]
-    fn without_a_connection_the_loaded_songs_play_in_their_order() {
-        let song = |uri: &str, whole| Loaded {
-            uri: uri.into(),
-            whole,
-            ..Loaded::default()
-        };
-        let stock = Stock {
-            playing: Some(song("a", true)),
-            ahead: vec![song("b", true), song("c", true), song("d", false)],
-            dry: false,
-        };
-        assert!(stock.has("a") && !stock.has("d") && stock.goes_on());
-        let next = ["b", "c", "d", "e"].map(String::from).to_vec();
-        let mut coast = Coast::new(Some("list".into()), next);
-        assert_eq!(coast.advance(&stock).as_deref(), Some("b"));
-        assert_eq!(coast.advance(&stock).as_deref(), Some("c"));
-        // Half a song is no song. It is the first one when the connection is back.
-        assert_eq!(coast.advance(&stock), None);
-        assert!(coast.dry);
-        assert_eq!(coast.following().map(String::as_str), Some("d"));
-        // A pause is no music that is missed, until the driver goes on.
-        assert!(coast.is_missed());
-        coast.pause(true);
-        assert!(coast.dry && !coast.is_missed());
-        assert_eq!(coast.advance(&stock), None);
-        assert!(coast.is_missed());
-        // A song that cannot be had at all is left out.
-        let mut coast = Coast::new(None, vec!["x".into(), "c".into(), "d".into()]);
-        assert_eq!(coast.advance(&stock).as_deref(), Some("c"));
-        assert_eq!(coast.following().map(String::as_str), Some("d"));
-    }
-
-    #[test]
-    fn random_order_stays_for_lists() {
-        let list = "spotify:collection";
-        let mut state = Playback::default();
-        assert!(!state.shuffle_for(list));
-        state.shuffled(true);
-        assert!(state.shuffle_for(list));
-        assert!(!state.shuffle_for("spotify:search:x"));
-        assert!(!state.shuffle_for(list));
-    }
 
     #[test]
     fn searches_are_translated() {
@@ -696,6 +623,49 @@ mod tests {
             deaf.sent.lock().unwrap().last(),
             Some(&LocalCommand::TakeOver)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_song_again_counts_and_a_refusal_is_told_at_once() {
+        let song = || LocalCommand::Play("spotify:track:a".into());
+        let fake = FakeLocal::new(false);
+        fake.load("spotify:track:a", true);
+        let began = tokio::time::Instant::now();
+        play(&fake, song()).await.unwrap();
+        assert!(began.elapsed() < START_POLL, "it is there at once");
+
+        // The old music goes on: that is no start.
+        let deaf = Arc::new(FakeLocal::new(true));
+        deaf.load("spotify:track:b", true);
+        assert_eq!(play(&*deaf, song()).await.unwrap_err().kind(), "timeout");
+        let after = |change: fn(&mut Starts)| {
+            let player = Arc::clone(&deaf);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                change(&mut player.starts.lock().unwrap());
+            })
+        };
+        for change in [(|s: &mut Starts| s.failed += 1) as fn(&mut Starts), |s| {
+            s.asked += 1
+        }] {
+            let began = tokio::time::Instant::now();
+            let changed = after(change);
+            let end = play(&*deaf, song()).await.unwrap_err();
+            assert_eq!(end.kind(), "unavailable");
+            assert!(
+                began.elapsed() < Duration::from_secs(2),
+                "nobody waits for it"
+            );
+            changed.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn devices_have_a_kind() {
+        assert_eq!(device_kind("AUTOMOBILE"), DeviceKind::Car);
+        assert_eq!(device_kind("SMARTPHONE"), DeviceKind::Phone);
+        assert_eq!(device_kind("CAST_VIDEO"), DeviceKind::Tv);
+        assert_eq!(device_kind("fridge"), DeviceKind::Other);
     }
 
     #[tokio::test(start_paused = true)]

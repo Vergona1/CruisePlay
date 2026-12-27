@@ -579,6 +579,12 @@ pub async fn start(
              another Connect device with this name is online"
         );
     }
+    {
+        let (music, stop) = (spotify.clone(), shutdown.clone());
+        tokio::spawn(keep_running("music state", shutdown.clone(), move || {
+            spotify::control::follow(music.clone(), stop.clone())
+        }));
+    }
     if spotify.configured() {
         // One reminder at start when Spotify is set up but nobody signed in.
         let player = spotify.clone();

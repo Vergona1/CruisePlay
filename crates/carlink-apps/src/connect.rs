@@ -49,12 +49,13 @@ use std::time::{Duration, Instant};
 use carlink_core::apps::{MediaSource, NowPlaying, RepeatMode};
 use carlink_core::config::Config;
 use carlink_core::event::{CoreEvent, EventBus};
+use carlink_core::music::{MusicDevice, MusicOrigin, SoundSettings};
 use carlink_core::patience::{Patience, Say};
 use carlink_core::shutdown::Shutdown;
 use carlink_core::{ServiceError, ServiceResult, ToastLevel, fsutil};
 use librespot_connect::{
-    ConnectConfig, LoadContextOptions, LoadRequest, LoadRequestOptions, Options, PlayingTrack,
-    Spirc, SpircView,
+    ConnectConfig, LoadContextOptions, LoadRequest, LoadRequestOptions, NextTrack, Options,
+    PlayingTrack, Spirc, SpircView, TrackOrigin,
 };
 use librespot_core::authentication::Credentials;
 use librespot_core::config::DeviceType;
@@ -73,6 +74,7 @@ use librespot_playback::player::{LoadedSong, Player, PlayerEvent, PlayerEventCha
 use librespot_protocol::authentication::AuthenticationType;
 use serde_json::Value;
 use tokio::net::TcpListener;
+use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot, watch};
 
 use crate::accounts::{LoginEnd, LoginStarted, SignIn};
@@ -87,7 +89,8 @@ use crate::spotify_catalog::{Saved, SessionCatalog};
 use crate::spotify_device as plan;
 use crate::spotify_likes::Likes;
 use crate::spotify_local::{
-    Coast, Elsewhere, Loaded, LocalCommand, LocalPlayer, Playback, PlayedList, Stock,
+    Coast, Elsewhere, Load, Loaded, LocalCommand, LocalPlayer, LocalState, NextSong, Place,
+    Playback, PlayedList, Starts, Stock, device_kind, page_of,
 };
 use crate::spotify_pages::{Catalog, PLAYING_COVER, TrackRecord, best_picture};
 use crate::spotify_pictures::picture_address;
@@ -111,6 +114,12 @@ const CARE: Duration = Duration::from_secs(5);
 /// How long a new session may take to start the next song after the connection was lost.
 const ADOPT_WAIT: Duration = Duration::from_secs(6);
 
+/// How long another device may take to go on with the music.
+const HAND_OVER: Duration = Duration::from_secs(10);
+
+/// What librespot calls a list that it was given song by song.
+const SONG_BY_SONG: &str = "spotify:web-api";
+
 /// How long the Connect event loop gets to say goodbye at shutdown.
 const SPIRC_GOODBYE: Duration = Duration::from_secs(3);
 
@@ -119,6 +128,8 @@ const TOKEN_BUDGET: Duration = Duration::from_secs(20);
 
 /// Longest wait for a connection to Spotify.
 const CONNECT_BUDGET: Duration = Duration::from_secs(40);
+
+const NOT_NEXT: &str = "That song is not up next any more";
 
 /// What the stored refresh token gave.
 enum Refreshed {
@@ -299,6 +310,8 @@ pub(crate) struct ConnectDevice {
     spirc: Mutex<Option<Spirc>>,
     /// Looks things up through the running session.
     catalog: Mutex<Option<Arc<SessionCatalog>>>,
+    /// The running session itself, and the runtime it belongs to.
+    session: Mutex<Option<(Session, Handle)>>,
     /// The library as it was read last. A new session asks only for what changed.
     saved: Arc<Saved>,
     /// Outlives a session that lost its connection.
@@ -321,6 +334,17 @@ pub(crate) struct ConnectDevice {
     playback: Mutex<Playback>,
     /// Whether it plays.
     playing: watch::Sender<bool>,
+    /// What comes next, the devices and how it sounds.
+    state: watch::Sender<LocalState>,
+    starts: Mutex<Starts>,
+    /// The player got something new that did not begin yet.
+    loads: AtomicBool,
+    /// Loads that failed in this session, as far as they were counted.
+    failed: AtomicU64,
+    /// The list that was given song by song, in another order than its own.
+    ordered: Mutex<Option<PlayedList>>,
+    /// Pause at the end of the song: asked for (`false`), or known to the session (`true`).
+    stop_after: Mutex<Option<bool>>,
     /// Wakes the device thread when `fresh` was filled.
     signed_in: Notify,
     /// The owner wants a new connection.
@@ -337,19 +361,28 @@ impl std::fmt::Debug for ConnectDevice {
 }
 
 impl ConnectDevice {
-    /// Starts the device on its own thread. It stops when `shutdown` fires.
-    pub(crate) fn spawn(
+    fn new(
         cfg: Arc<Config>,
         env: ChildEnv,
         events: EventBus,
         http: reqwest::Client,
-        shutdown: Shutdown,
-    ) -> Arc<Self> {
+        players: mpsc::UnboundedSender<PlayerEventChannel>,
+    ) -> Self {
         let dir = plan::state_dir(&cfg);
         let stored =
             plan::credentials_file(&dir).is_file() || plan::refresh_token_file(&dir).is_file();
-        let (players, new_players) = mpsc::unbounded_channel();
-        let device = Arc::new(Self {
+        let state = LocalState {
+            sound: Some(in_steps(cfg.apps.spotify.sound())),
+            ..LocalState::default()
+        };
+        Self {
+            session: Mutex::new(None),
+            state: watch::Sender::new(state),
+            starts: Mutex::default(),
+            loads: AtomicBool::new(false),
+            failed: AtomicU64::new(0),
+            ordered: Mutex::new(None),
+            stop_after: Mutex::new(None),
             player: Mutex::new(None),
             players,
             broken: Notify::new(),
@@ -373,7 +406,19 @@ impl ConnectDevice {
             signed_in: Notify::new(),
             anew: Notify::new(),
             login: AsyncMutex::new(None),
-        });
+        }
+    }
+
+    /// Starts the device on its own thread. It stops when `shutdown` fires.
+    pub(crate) fn spawn(
+        cfg: Arc<Config>,
+        env: ChildEnv,
+        events: EventBus,
+        http: reqwest::Client,
+        shutdown: Shutdown,
+    ) -> Arc<Self> {
+        let (players, new_players) = mpsc::unbounded_channel();
+        let device = Arc::new(Self::new(cfg, env, events, http, players));
         let runner = Arc::clone(&device);
         let started = std::thread::Builder::new()
             .name("spotify-connect".into())
@@ -734,6 +779,7 @@ impl ConnectDevice {
             }
             let end = self.session(credentials, refresh, &mut shutdown).await;
             *lock(&self.catalog) = None;
+            *lock(&self.session) = None;
             self.session_over(matches!(end, SessionEnd::Lost));
             // The mark is still there when the sign-in was not stored yet.
             let unproven = new && self.mark_trying(false).await;
@@ -867,7 +913,10 @@ impl ConnectDevice {
         };
         lock(&self.patience).over();
         tracing::info!(device = %spotify_cfg.device_name, "Spotify Connect device is online");
+        let mut changes = spirc.changes();
+        self.prepare_session(&spirc);
         *lock(&self.spirc) = Some(spirc);
+        *lock(&self.session) = Some((session.clone(), Handle::current()));
         *lock(&self.catalog) = Some(Arc::new(SessionCatalog::new(
             session.clone(),
             Arc::clone(&self.saved),
@@ -878,6 +927,10 @@ impl ConnectDevice {
         let mut proof = tokio::time::interval(PROOF_POLL);
         loop {
             tokio::select! {
+                Ok(()) = changes.changed() => {
+                    let view = changes.borrow_and_update().clone();
+                    self.on_view(&view);
+                }
                 _ = proof.tick(), if to_keep.is_some() => {
                     // librespot sets this after it accepted the account.
                     if session.get_user_attribute("type").as_deref() == Some("premium")
@@ -940,13 +993,10 @@ impl ConnectDevice {
             player.set_session(session.clone());
             return Arc::clone(player);
         }
+        let sound = self.sound();
         let config = PlayerConfig {
-            bitrate: match plan::bitrate_kbps(self.cfg.apps.spotify.bitrate_kbps) {
-                320 => Bitrate::Bitrate320,
-                160 => Bitrate::Bitrate160,
-                _ => Bitrate::Bitrate96,
-            },
-            normalisation: false,
+            bitrate: bitrate(sound),
+            normalisation: sound.same_loudness,
             ..PlayerConfig::default()
         };
         let program = self.cfg.media.pw_cat_path.clone();
@@ -959,9 +1009,130 @@ impl ConnectDevice {
             Box::new(NoOpVolume),
             move || Box::new(PwCatSink::new(program, &target, env)) as Box<dyn Sink>,
         );
+        player.set_episode_speed(lock(&self.playback).speed());
         let _ = self.players.send(player.get_player_event_channel());
         *kept = Some(Arc::clone(&player));
         player
+    }
+
+    fn sound(&self) -> SoundSettings {
+        let sound = self.state.borrow().sound;
+        sound.unwrap_or_else(|| self.cfg.apps.spotify.sound())
+    }
+
+    /// Tells a new session what the owner set.
+    fn prepare_session(&self, spirc: &Spirc) {
+        self.failed.store(0, Ordering::SeqCst);
+        // It is offline when one of these fails, and that shows by itself.
+        let _ = spirc.set_autoplay(self.sound().similar_songs);
+        let _ = spirc.set_episode_speed(lock(&self.playback).speed());
+        if let Some(known) = lock(&self.stop_after).as_mut() {
+            *known = false;
+            let _ = spirc.stop_after_track(true);
+        }
+    }
+
+    /// The session changed something, or tells what became of a command.
+    fn on_view(&self, view: &SpircView) {
+        self.settle(view);
+        let before = self.failed.swap(view.loads_failed, Ordering::SeqCst);
+        lock(&self.starts).failed += view.loads_failed.saturating_sub(before);
+
+        // Until the session has the queue again it knows nothing of what plays.
+        let coasts = lock(&self.coast).is_some() || lock(&self.adopting).is_some();
+        let place = self.place(view).filter(|_| view.active && !coasts);
+        let context = place.as_ref().and_then(|place| place.context.clone());
+        if let Some(place) = place {
+            let news = lock(&self.playback).placed(place);
+            self.tell(news);
+        }
+
+        let me = plan::device_id(&self.cfg.apps.spotify.device_name);
+        let devices = view.devices.iter().map(|d| MusicDevice {
+            here: d.id == me,
+            id: d.id.clone(),
+            name: d.name.clone(),
+            kind: device_kind(&d.kind),
+            active: d.active,
+        });
+        let devices: Vec<_> = devices.collect();
+        let next = view.next.iter().filter(|_| view.active).map(next_song);
+        let next: Vec<_> = next.collect();
+        self.state.send_if_modified(|state| {
+            let mut news = state.devices != devices;
+            state.devices = devices;
+            if !coasts {
+                news |= state.context_uri != context;
+                state.context_uri = context;
+                news |= state.comes_next(next);
+            }
+            news
+        });
+
+        let mut stop_after = lock(&self.stop_after);
+        match *stop_after {
+            Some(_) if view.stops_after_track => *stop_after = Some(true),
+            // The song is over.
+            Some(true) => {
+                *stop_after = None;
+                self.tell_stop(false);
+            }
+            _ => {}
+        }
+    }
+
+    fn tell_stop(&self, on: bool) {
+        self.state.send_if_modified(|state| {
+            let news = state.stops_after_song != on;
+            state.stops_after_song = on;
+            news
+        });
+    }
+
+    /// Where the current song of a session stands.
+    fn place(&self, view: &SpircView) -> Option<Place> {
+        let context = match view.context_uri.as_deref()? {
+            SONG_BY_SONG => self.own_order(view).map(|list| list.uri),
+            context => page_of(context),
+        };
+        Some(Place {
+            uri: view.current.clone()?,
+            context,
+            origin: origin(view.from),
+            last_of_list: view.last_of_list.clone(),
+            shuffle: view.shuffle,
+            repeat: repeat(view),
+        })
+    }
+
+    /// The list of a session that was given its songs one by one, when it was from here.
+    fn own_order(&self, view: &SpircView) -> Option<PlayedList> {
+        let ordered = lock(&self.ordered);
+        let of_it = |list: &&PlayedList| {
+            let last = view.last_of_list.as_ref();
+            last.is_some_and(|last| list.songs.contains(last))
+        };
+        ordered.as_ref().filter(of_it).cloned()
+    }
+
+    /// What a session leaves behind that lost its connection.
+    fn left_by(&self, view: SpircView) -> Coast {
+        let ordered = match view.context_uri.as_deref() {
+            Some(SONG_BY_SONG) => Some(self.own_order(&view)),
+            _ => None,
+        };
+        let (context, order) = match ordered {
+            None => (view.context_uri.clone(), Vec::new()),
+            Some(Some(list)) => (Some(list.uri), list.songs),
+            Some(None) => (None, Vec::new()),
+        };
+        Coast {
+            order,
+            last_of_list: view.last_of_list.clone(),
+            shuffle: view.shuffle,
+            repeat: repeat(&view),
+            ..Coast::new(context, view.next.iter().map(next_song).collect())
+        }
     }
 
     /// The session ended. What is loaded plays on when only the connection was `lost`.
@@ -975,12 +1146,7 @@ impl ConnectDevice {
             let mut coast = lock(&self.coast);
             if coast.is_none() {
                 let active = view.filter(|view| view.active);
-                *coast = back.or(active.map(|view| {
-                    Coast::new(
-                        view.context_uri,
-                        view.next.into_iter().map(|t| t.uri).collect(),
-                    )
-                }));
+                *coast = back.or_else(|| active.map(|view| self.left_by(view)));
             }
             let coasts = coast.is_some();
             let dry = coast.as_ref().is_some_and(|coast| coast.dry);
@@ -1089,6 +1255,66 @@ impl ConnectDevice {
         }
     }
 
+    /// The song is over, and no session has the queue: does what it would do.
+    fn song_over(&self, spirc: Option<&Spirc>, whole: bool) {
+        let stops = {
+            let mut held = lock(&self.coast);
+            let Some(coast) = held.as_mut() else {
+                return;
+            };
+            let stops = lock(&self.stop_after).take().is_some();
+            if stops {
+                coast.pause(true);
+            }
+            stops
+        };
+        if stops {
+            if let Some(spirc) = spirc {
+                let _ = spirc.stop_after_track(false);
+            }
+            self.tell_stop(false);
+            self.ran_dry();
+            return;
+        }
+        let song = self.current_song().filter(|_| whole);
+        if let Some((song, _)) = song.filter(|(song, _)| {
+            let repeats = lock(&self.coast).as_ref().map(|coast| coast.repeat);
+            repeats == Some(RepeatMode::One) && self.stock().has(&song.uri)
+        }) {
+            return self.go_on_with(spirc, &song, 0);
+        }
+        self.advance(spirc);
+    }
+
+    /// The song that is loaded, and where in it.
+    fn current_song(&self) -> Option<(NextSong, u32)> {
+        let now = lock(&self.playback).now()?;
+        let song = NextSong {
+            uri: now.uri?,
+            uid: None,
+            origin: now.origin.unwrap_or(MusicOrigin::List),
+        };
+        let at = now.position_ms.unwrap_or(0);
+        Some((song, u32::try_from(at).unwrap_or(0)))
+    }
+
+    /// Plays this song of the old queue: through a new session if there is one, else what is
+    /// loaded of it.
+    fn go_on_with(&self, spirc: Option<&Spirc>, song: &NextSong, position_ms: u32) {
+        if let Some(spirc) = spirc {
+            let coast = lock(&self.coast).take().unwrap_or_default();
+            let load = coast.load(song, position_ms);
+            *lock(&self.adopting) = Some((Instant::now(), coast));
+            self.adopt(spirc, load);
+            return;
+        }
+        if let (Some(player), Ok(uri)) =
+            (lock(&self.player).as_ref(), SpotifyUri::from_uri(&song.uri))
+        {
+            player.load(uri, true, position_ms);
+        }
+    }
+
     /// Goes to the next song after the connection was lost: through a new session if there
     /// is one, else with what is loaded. The caller holds no lock but that of `spirc`.
     fn advance(&self, spirc: Option<&Spirc>) {
@@ -1098,45 +1324,49 @@ impl ConnectDevice {
             return;
         };
         if let Some(spirc) = spirc
-            && let Some(uri) = coast.following().cloned()
+            && let Some(load) = coast.load_next()
         {
-            let context = coast.context.clone();
             let kept = held.take().unwrap_or_default();
             drop(held);
             *lock(&self.adopting) = Some((Instant::now(), kept));
-            self.adopt(spirc, context, uri, 0);
+            self.adopt(spirc, load);
             return;
         }
         let next = coast.advance(&stock);
         let torn = stock.playing.filter(|song| next.is_none() && !song.whole);
         if let Some(song) = &torn {
             // It broke off in the middle, and is heard from its start later.
-            coast.first(song.uri.clone());
+            let origin = lock(&self.playback).now().and_then(|now| now.origin);
+            coast.first(NextSong {
+                uri: song.uri.clone(),
+                uid: None,
+                origin: origin.unwrap_or(MusicOrigin::List),
+            });
         }
+        let place = next.as_ref().map(|song| coast.place(song));
+        let following = coast.next.iter().cloned().collect();
         drop(held);
         if torn.is_some()
             && let Some(player) = lock(&self.player).as_ref()
         {
             player.pause();
         }
-        match next.and_then(|uri| SpotifyUri::from_uri(&uri).ok()) {
-            Some(uri) => {
-                if let Some(player) = lock(&self.player).as_ref() {
-                    player.load(uri, true, 0);
-                }
-            }
+        self.state
+            .send_if_modified(|state| state.comes_next(following));
+        if let Some(place) = place {
+            // The song is not there yet, so this is no news.
+            let _ = lock(&self.playback).placed(place);
+        }
+        match next {
+            Some(song) => self.go_on_with(None, &song, 0),
             None => self.ran_dry(),
         }
     }
 
-    /// Gives the queue back to Spotify, at this song.
-    fn adopt(&self, spirc: &Spirc, context: Option<String>, uri: String, position_ms: u32) {
+    /// Gives the queue back to Spotify.
+    fn adopt(&self, spirc: &Spirc, load: Load) {
         tracing::info!("Spotify is connected again and goes on");
-        let loaded = match context {
-            Some(context) => self.load(spirc, &context, Some(uri), position_ms),
-            None => self.load(spirc, &uri, None, position_ms),
-        };
-        if let Err(e) = loaded {
+        if let Err(e) = self.load(spirc, load) {
             tracing::debug!(kind = ?e.kind, "the new session did not take the queue");
         }
     }
@@ -1175,30 +1405,21 @@ impl ConnectDevice {
             return None;
         }
         let player = lock(&self.player).clone()?;
-        let (dry, context) = {
-            let held = lock(&self.coast);
-            let coast = held.as_ref()?;
-            (coast.dry, coast.context.clone())
-        };
+        let dry = lock(&self.coast).as_ref()?.dry;
         let over = || ServiceError::unavailable("No internet, and nothing more is loaded");
         match command {
             LocalCommand::Resume if dry => {
-                if spirc.is_none() {
+                if spirc.is_none() && !self.stock().goes_on() {
                     return Some(Err(over()));
                 }
                 self.advance(spirc);
             }
             LocalCommand::Resume => {
-                let now = lock(&self.playback).now().filter(|now| !now.playing);
-                let at = now.and_then(|now| Some((now.uri?, now.position_ms.unwrap_or(0))));
-                match (spirc, at) {
+                let paused = lock(&self.playback).now().is_some_and(|now| !now.playing);
+                match self.current_song().filter(|_| paused && spirc.is_some()) {
                     // Silent anyway: the best moment.
-                    (Some(spirc), Some((uri, at))) => {
-                        let coast = lock(&self.coast).take().unwrap_or_default();
-                        *lock(&self.adopting) = Some((Instant::now(), coast));
-                        self.adopt(spirc, context, uri, u32::try_from(at).unwrap_or(0));
-                    }
-                    _ => player.play(),
+                    Some((song, at)) => self.go_on_with(spirc, &song, at),
+                    None => player.play(),
                 }
             }
             LocalCommand::Pause => player.pause(),
@@ -1207,9 +1428,33 @@ impl ConnectDevice {
             LocalCommand::Next if spirc.is_none() && !self.stock().goes_on() => {
                 return Some(Err(over()));
             }
-            LocalCommand::Next => self.advance(spirc),
+            LocalCommand::Next => {
+                if let Some(coast) = lock(&self.coast).as_mut()
+                    && coast.repeat == RepeatMode::One
+                {
+                    coast.repeat = RepeatMode::All;
+                }
+                self.advance(spirc);
+            }
+            LocalCommand::SkipTo { uri, .. } if spirc.is_none() && !self.stock().has(uri) => {
+                return Some(Err(over()));
+            }
+            LocalCommand::SkipTo { uri, uid } => {
+                let mut held = lock(&self.coast);
+                if !held.as_mut()?.go_to(uri, uid.as_deref()) {
+                    return Some(Err(ServiceError::not_found(NOT_NEXT)));
+                }
+                drop(held);
+                self.advance(spirc);
+            }
             _ if spirc.is_none() => return Some(Err(over())),
-            LocalCommand::Shuffle(_) | LocalCommand::Repeat(_) | LocalCommand::Volume(_) => {
+            LocalCommand::Shuffle(_)
+            | LocalCommand::Repeat(_)
+            | LocalCommand::Volume(_)
+            | LocalCommand::Queue(_)
+            | LocalCommand::RemoveQueued(_)
+            | LocalCommand::MoveQueued { .. }
+            | LocalCommand::ClearQueue => {
                 return Some(Err(ServiceError::unavailable(
                     "Spotify can do that from the next song on",
                 )));
@@ -1232,9 +1477,12 @@ impl ConnectDevice {
     /// Follows the player and publishes what changed, ahead of the next Web
     /// API poll and also without one.
     fn on_player(&self, event: PlayerEvent) {
+        let begins = matches!(event, PlayerEvent::Playing { .. });
+        let placed = begins || matches!(event, PlayerEvent::TrackChanged { .. });
         match &event {
             PlayerEvent::PlayRequestIdChanged { play_request_id } => {
                 self.request.store(*play_request_id, Ordering::SeqCst);
+                self.loads.store(true, Ordering::SeqCst);
             }
             // A song for later that cannot be had stops nothing.
             PlayerEvent::Unavailable { .. } if self.stock().playing.is_some() => {}
@@ -1251,7 +1499,8 @@ impl ConnectDevice {
                     if let Some(spirc) = spirc.as_ref() {
                         self.settle(&spirc.view());
                     }
-                    self.advance(spirc.as_ref());
+                    let whole = matches!(event, PlayerEvent::EndOfTrack { .. });
+                    self.song_over(spirc.as_ref(), whole);
                 }
             }
             PlayerEvent::Playing { .. } => {
@@ -1275,8 +1524,6 @@ impl ConnectDevice {
                     state.volume(volume);
                     state.now()
                 }
-                PlayerEvent::ShuffleChanged { shuffle } => state.shuffled(shuffle),
-                PlayerEvent::RepeatChanged { context, track } => state.repeated(context, track),
                 PlayerEvent::Stopped { .. } | PlayerEvent::SessionDisconnected { .. } => {
                     drop(state);
                     self.stopped();
@@ -1291,11 +1538,29 @@ impl ConnectDevice {
                 .publish(CoreEvent::NowPlaying(Some(Arc::new(now))));
             self.set_playing(playing);
         }
+        if placed {
+            // The session may have told this before the player had the song.
+            let view = lock(&self.spirc).as_ref().map(Spirc::view);
+            if let Some(view) = view {
+                self.on_view(&view);
+            }
+        }
+        // Last: whoever waits for it looks at the song then.
+        if begins && self.loads.swap(false, Ordering::SeqCst) {
+            lock(&self.starts).begun += 1;
+        }
     }
 
     /// Nothing is loaded in this player any more.
     fn stopped(&self) {
         *lock(&self.coast) = None;
+        *lock(&self.stop_after) = None;
+        self.state.send_if_modified(|state| {
+            let had = state.stops_after_song || state.context_uri.is_some();
+            state.stops_after_song = false;
+            state.context_uri = None;
+            state.comes_next(Vec::new()) || had
+        });
         self.ended.store(false, Ordering::SeqCst);
         if let Some(player) = lock(&self.player).as_ref() {
             // They take room.
@@ -1313,33 +1578,43 @@ impl ConnectDevice {
         self.set_playing(false);
     }
 
-    /// Plays a context, from one of its songs on when that is given, and its
-    /// first item from a position on.
-    fn load(
-        &self,
-        spirc: &Spirc,
-        context: &str,
-        track: Option<String>,
-        seek_to: u32,
-    ) -> Result<(), librespot_core::Error> {
-        let shuffle = lock(&self.playback).shuffle_for(context);
+    /// Plays a list or a song. What plays goes on until the new one is there.
+    fn load(&self, spirc: &Spirc, load: Load) -> Result<(), librespot_core::Error> {
         let options = LoadRequestOptions {
             start_playing: true,
-            seek_to,
+            seek_to: load.position_ms,
             context_options: Some(LoadContextOptions::Options(Options {
-                shuffle,
-                ..Options::default()
+                shuffle: load.shuffle,
+                repeat: load.repeat != RepeatMode::Off,
+                repeat_track: load.repeat == RepeatMode::One,
             })),
-            playing_track: track.map(PlayingTrack::Uri),
-            ..Default::default()
+            playing_track: load.track.map(PlayingTrack::Uri),
+            queued_track: load.queued,
+            queue: load.queue,
+            similar: load.similar,
         };
+        if !load.order.is_empty() {
+            *lock(&self.ordered) = Some(PlayedList {
+                uri: load.context,
+                title: String::new(),
+                songs: load.order.clone(),
+            });
+            return spirc.load(LoadRequest::from_tracks(load.order, options));
+        }
         let uri = match lock(&self.catalog).as_ref() {
-            Some(catalog) => catalog.context_uri(context),
-            None => context.to_string(),
+            Some(catalog) => catalog.context_uri(&load.context),
+            None => load.context,
         };
-        // Without effect when this is the active device already.
-        spirc.activate()?;
         spirc.load(LoadRequest::from_context_uri(uri, options))
+    }
+
+    /// Pauses at the end of the song, or not. Works without a session too.
+    fn stop_after(&self, spirc: Option<&Spirc>, on: bool) {
+        *lock(&self.stop_after) = on.then_some(false);
+        if let Some(spirc) = spirc {
+            let _ = spirc.stop_after_track(on);
+        }
+        self.tell_stop(on);
     }
 
     /// Publishes what was learned about the song.
@@ -1359,6 +1634,7 @@ impl ConnectDevice {
     }
 }
 
+#[async_trait::async_trait]
 impl LocalPlayer for ConnectDevice {
     fn online(&self) -> bool {
         lock(&self.spirc).is_some()
@@ -1373,13 +1649,26 @@ impl LocalPlayer for ConnectDevice {
     }
 
     fn send(&self, command: LocalCommand) -> ServiceResult<()> {
+        let gone = || ServiceError::unavailable("Spotify is not connected");
         let guard = lock(&self.spirc);
+        if let LocalCommand::StopAfterSong(on) = command {
+            self.stop_after(guard.as_ref(), on);
+            return Ok(());
+        }
+        if command.chooses_music() {
+            lock(&self.starts).asked += 1;
+        }
         if let Some(done) = self.send_coasting(guard.as_ref(), &command) {
             return done;
         }
-        let spirc = guard
-            .as_ref()
-            .ok_or_else(|| ServiceError::unavailable("Spotify is not connected"))?;
+        let spirc = guard.as_ref().ok_or_else(gone)?;
+        let load = lock(&self.playback).load(command.clone());
+        if let Some(load) = load {
+            if let LocalCommand::PickUp(music) = &command {
+                lock(&self.playback).chose_before(music);
+            }
+            return self.load(spirc, load).map_err(|_| gone());
+        }
         let sent = match command {
             LocalCommand::Resume => spirc.play(),
             LocalCommand::Pause => spirc.pause(),
@@ -1392,22 +1681,32 @@ impl LocalPlayer for ConnectDevice {
                 ));
             }
             LocalCommand::TakeOver => spirc.transfer(None),
-            LocalCommand::Shuffle(on) => spirc.shuffle(on),
-            LocalCommand::Repeat(mode) => spirc
-                .repeat(mode != RepeatMode::Off)
-                .and_then(|()| spirc.repeat_track(mode == RepeatMode::One)),
-            LocalCommand::Play(uri) => self.load(spirc, &uri, None, 0),
-            LocalCommand::PlayIn { context, uri } => self.load(spirc, &context, Some(uri), 0),
-            LocalCommand::PlayFrom {
-                context,
-                uri,
-                position_ms,
-            } => match context {
-                Some(context) => self.load(spirc, &context, Some(uri), position_ms),
-                None => self.load(spirc, &uri, None, position_ms),
-            },
+            LocalCommand::Shuffle(on) => {
+                let later = lock(&self.playback).choose_shuffle(on);
+                if later.is_some() {
+                    self.tell(later);
+                    return Ok(());
+                }
+                spirc.shuffle(on)
+            }
+            LocalCommand::Repeat(mode) => {
+                let later = lock(&self.playback).choose_repeat(mode);
+                if later.is_some() {
+                    self.tell(later);
+                    return Ok(());
+                }
+                spirc
+                    .repeat(mode != RepeatMode::Off)
+                    .and_then(|()| spirc.repeat_track(mode == RepeatMode::One))
+            }
+            LocalCommand::SkipTo { uri, uid } => spirc.skip_to(uri, uid),
+            LocalCommand::Queue(uri) => spirc.add_to_queue(uri),
+            LocalCommand::RemoveQueued(uid) => spirc.remove_queued(uid),
+            LocalCommand::MoveQueued { uid, before } => spirc.move_queued(uid, before),
+            LocalCommand::ClearQueue => spirc.clear_queue(),
+            _ => return Err(ServiceError::invalid("That cannot be played")),
         };
-        sent.map_err(|_| ServiceError::unavailable("Spotify is not connected"))
+        sent.map_err(|_| gone())
     }
 
     fn playing(&self) -> watch::Receiver<bool> {
@@ -1418,6 +1717,7 @@ impl LocalPlayer for ConnectDevice {
         tracing::info!("the owner starts Spotify anew");
         self.say_goodbye();
         *lock(&self.spirc) = None;
+        self.stop_after(None, false);
         if lock(&self.coast).take().is_some()
             && let Some(player) = lock(&self.player).as_ref()
         {
@@ -1432,7 +1732,97 @@ impl LocalPlayer for ConnectDevice {
     }
 
     fn playing_list(&self, list: Option<PlayedList>) {
-        lock(&self.playback).playing_list(list);
+        let news = lock(&self.playback).playing_list(list);
+        self.tell(news);
+    }
+
+    fn starts(&self) -> Starts {
+        *lock(&self.starts)
+    }
+
+    fn state(&self) -> watch::Receiver<LocalState> {
+        self.state.subscribe()
+    }
+
+    fn step(&self, by_ms: i64) -> Option<u32> {
+        lock(&self.playback).step(by_ms)
+    }
+
+    fn set_speed(&self, percent: u16) {
+        let news = lock(&self.playback).set_speed(percent);
+        if let Some(player) = lock(&self.player).as_ref() {
+            player.set_episode_speed(percent);
+        }
+        if let Some(spirc) = lock(&self.spirc).as_ref() {
+            let _ = spirc.set_episode_speed(percent);
+        }
+        self.tell(news);
+    }
+
+    fn set_sound(&self, sound: SoundSettings) {
+        let sound = in_steps(sound);
+        let news = self.state.send_if_modified(|state| {
+            let news = state.sound != Some(sound);
+            state.sound = Some(sound);
+            news
+        });
+        if !news {
+            return;
+        }
+        if let Some(player) = lock(&self.player).as_ref() {
+            player.set_sound(bitrate(sound), sound.same_loudness);
+        }
+        if let Some(spirc) = lock(&self.spirc).as_ref() {
+            let _ = spirc.set_autoplay(sound.similar_songs);
+        }
+    }
+
+    /// ASSUMED: this was never tried with the real service.
+    async fn hand_to(&self, device: &str) -> ServiceResult<()> {
+        let running = lock(&self.session).clone();
+        let (session, runtime) =
+            running.ok_or_else(|| ServiceError::unavailable("Spotify is not connected"))?;
+        let mut state = self.state.subscribe();
+        let has_it = |state: &LocalState, id: &str| {
+            let device = state.devices.iter().find(|d| d.id == id);
+            device.is_some_and(|d| d.active)
+        };
+        let from = state
+            .borrow()
+            .devices
+            .iter()
+            .find(|d| d.active)
+            .map(|d| d.id.clone());
+        let from = from.unwrap_or_else(|| session.device_id().to_string());
+        let to = device.to_string();
+        let asked = runtime.spawn(async move {
+            let asked = session.spclient().transfer(&from, &to, None);
+            asked.await.map(drop)
+        });
+        // The request goes on when nobody waits any more: it may still arrive.
+        let late = || ServiceError::timeout("The other device did not take the music");
+        let moves = async {
+            match asked.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::info!(kind = ?e.kind, "Spotify did not move the music");
+                    return Err(match e.kind {
+                        ErrorKind::PermissionDenied
+                        | ErrorKind::NotFound
+                        | ErrorKind::Unimplemented => {
+                            ServiceError::not_supported("Spotify does not allow that")
+                        }
+                        _ => ServiceError::unavailable("Spotify did not move the music"),
+                    });
+                }
+                Err(_) => return Err(ServiceError::unavailable("Spotify is not connected")),
+            }
+            // It is there once Spotify says so.
+            let there = state.wait_for(|state| has_it(state, device)).await;
+            there.map(drop).map_err(|_| late())
+        };
+        let moved = tokio::time::timeout(HAND_OVER, moves).await;
+        moved.unwrap_or_else(|_| Err(late()))
     }
 
     fn elsewhere(&self) -> Option<Elsewhere> {
@@ -1487,6 +1877,46 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// One of the qualities that Spotify has.
+fn in_steps(sound: SoundSettings) -> SoundSettings {
+    SoundSettings {
+        quality_kbps: plan::bitrate_kbps(sound.quality_kbps),
+        ..sound
+    }
+}
+
+fn bitrate(sound: SoundSettings) -> Bitrate {
+    match sound.quality_kbps {
+        320 => Bitrate::Bitrate320,
+        160 => Bitrate::Bitrate160,
+        _ => Bitrate::Bitrate96,
+    }
+}
+
+fn origin(from: TrackOrigin) -> MusicOrigin {
+    match from {
+        TrackOrigin::List => MusicOrigin::List,
+        TrackOrigin::Queue => MusicOrigin::Queue,
+        TrackOrigin::Similar => MusicOrigin::Similar,
+    }
+}
+
+fn next_song(track: &NextTrack) -> NextSong {
+    NextSong {
+        uri: track.uri.clone(),
+        uid: Some(track.uid.clone()).filter(|uid| !uid.is_empty()),
+        origin: origin(track.from),
+    }
+}
+
+fn repeat(view: &SpircView) -> RepeatMode {
+    match (view.repeat_track, view.repeat_context) {
+        (true, _) => RepeatMode::One,
+        (false, true) => RepeatMode::All,
+        (false, false) => RepeatMode::Off,
+    }
+}
+
 /// An item as the car screen shows it.
 fn describe(item: &AudioItem) -> NowPlaying {
     let artist_uri = match &item.unique_fields {
@@ -1528,3 +1958,6 @@ fn describe(item: &AudioItem) -> NowPlaying {
         ..NowPlaying::default()
     }
 }
+
+#[cfg(test)]
+mod tests;
