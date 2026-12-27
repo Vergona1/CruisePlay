@@ -36,6 +36,9 @@ Only on request:
   --dock-width PX   space for the dock beside apps (default 148, for screens 882 high)
   --arm-freq MHZ    cap the CPU clock, for example 1500; "off" removes the cap
   --hdmi on|off     "off" disables both HDMI outputs to save a little power
+  --aac on|off      "on" builds the AAC codec for the music of the phone from the
+                    source of PipeWire. Read "Music of the phone" in
+                    deploy/README.md first: licence, and what to test
   --wifi-country XX set the Wi-Fi country on the kernel command line
   --start           also start the services now
   --force           skip the check for a Pi 5 with trixie
@@ -44,7 +47,7 @@ EOF
 }
 
 STEPS=$DEFAULT_STEPS SKIP="" PREBUILT="" BUILD_USER=${SUDO_USER:-} JOBS=4
-LIBRESPOT=1 WIFI_COUNTRY="" START=0 FORCE=0 ARM_FREQ="" HDMI=""
+LIBRESPOT=1 WIFI_COUNTRY="" START=0 FORCE=0 ARM_FREQ="" HDMI="" AAC=""
 DOCK_WIDTH=$(option_get DOCK_WIDTH)
 # Not a choice of yours: earlier versions stored their default here.
 [ "$DOCK_WIDTH" != 116 ] || DOCK_WIDTH=""
@@ -62,6 +65,7 @@ while [ $# -gt 0 ]; do
         --dock-width) need_value "$@"; DOCK_WIDTH=$2; shift ;;
         --arm-freq) need_value "$@"; ARM_FREQ=$2; shift ;;
         --hdmi) need_value "$@"; HDMI=$2; shift ;;
+        --aac) need_value "$@"; AAC=$2; shift ;;
         --wifi-country) need_value "$@"; WIFI_COUNTRY=$2; shift ;;
         --start) START=1 ;;
         --force) FORCE=1 ;;
@@ -77,6 +81,7 @@ DOCK_WIDTH=${DOCK_WIDTH:-148}
 [[ $DOCK_WIDTH =~ ^[0-9]{1,3}$ ]] || die "--dock-width must be 0 to 999"
 [ -z "$ARM_FREQ" ] || [[ $ARM_FREQ =~ ^(off|1[0-9]{3}|2[0-4][0-9]{2})$ ]] || die "--arm-freq must be 1000 to 2499, or off"
 [ -z "$HDMI" ] || [[ $HDMI =~ ^(on|off)$ ]] || die "--hdmi must be on or off"
+[ -z "$AAC" ] || [[ $AAC =~ ^(on|off)$ ]] || die "--aac must be on or off"
 [ -z "$WIFI_COUNTRY" ] || [[ $WIFI_COUNTRY =~ ^[A-Z]{2}$ ]] || die "--wifi-country must be two capital letters"
 for s in $STEPS $SKIP; do
     [[ " $DEFAULT_STEPS $OPTIONAL_STEPS " == *" $s "* ]] || die "unknown step: $s"
@@ -318,6 +323,84 @@ step_bluetooth() {
     restart_if_changed bluetooth
 }
 
+AAC_PLUGIN=/usr/local/lib/carlink/spa-0.2/bluez5/libspa-codec-bluez5-aac.so
+AAC_DROPIN=/etc/systemd/user/wireplumber.service.d/60-carlink-aac.conf
+
+# The SHA-256 that Debian names for the source of this version of PipeWire. Only versions
+# whose codec was read and compiled are here; with any other one the phone keeps SBC.
+pipewire_sha() { # <upstream version>
+    case $1 in
+        1.4.2) echo aa9098001e1bc2f7742140727e19bcd57812b686840923afda2be6c227b88bf0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Loads the plugin once, with everything that it needs, without the sound server.
+aac_loads() { python3 -I -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]).spa_handle_factory_enum' "$1" 2>/dev/null; }
+
+# Debian leaves this codec out because of the licence of its library, so nothing of it is
+# in this repository. Every way out of here with an error leaves the sound as it was.
+aac_build() { # <directory> <upstream version>
+    local dir=$1 version=$2 sha src
+    sha=$(pipewire_sha "$version") || { say "AAC: not known for PipeWire ${version:-(not installed)}"; return 1; }
+    if [ -n "$PREBUILT" ] && [ "$(cat "$PREBUILT/aac/pipewire-version" 2>/dev/null)" = "$version" ]; then
+        run apt-get install -y --no-remove --no-install-recommends libfdk-aac2t64 || return 1
+        cp "$PREBUILT/aac/libspa-codec-bluez5-aac.so" "$dir/plugin.so" || return 1
+        return 0
+    fi
+    run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends \
+        gcc libc6-dev curl bzip2 libfdk-aac-dev ||
+        { say "AAC: libfdk-aac-dev comes from the non-free part of Debian; is that in the list of sources?"; return 1; }
+    src=pipewire_$version.orig.tar.bz2
+    curl -fsSL --proto '=https' -m 300 -o "$dir/$src" "https://deb.debian.org/debian/pool/main/p/pipewire/$src" || return 1
+    echo "$sha  $dir/$src" | sha256sum -c --quiet - || { say "AAC: $src is not the file that Debian names"; return 1; }
+    tar -xjf "$dir/$src" -C "$dir" "pipewire-$version/spa/include" "pipewire-$version/spa/plugins/bluez5" || return 1
+    src=$dir/pipewire-$version/spa
+    # What meson does with -Dbluez5-codec-aac=enabled (spa/plugins/bluez5/meson.build).
+    gcc -shared -fPIC -O2 -std=gnu11 -fvisibility=hidden -fno-strict-aliasing \
+        -D_GNU_SOURCE -DFASTPATH -DCODEC_PLUGIN -I"$src/include" -I"$src/plugins/bluez5" \
+        "$src/plugins/bluez5/a2dp-codec-aac.c" "$src/plugins/bluez5/media-codecs.c" \
+        -lfdk-aac -Wl,-z,defs -o "$dir/plugin.so" || return 1
+}
+
+# The AAC codec as the option says. After an update of PipeWire the next run builds it anew.
+aac_codec() {
+    local want dir version
+    want=$(option_get AAC)
+    case $AAC in on) want=1 ;; off) want="" ;; esac
+    option_set AAC "$want"
+    if [ "$want" != 1 ]; then
+        unput "$AAC_DROPIN"
+        unput "$AAC_PLUGIN"
+        option_set AAC_FOR ""
+        return 0
+    fi
+    if pretend; then
+        say "would build: $AAC_PLUGIN"
+        put 0644 root:root "$DEPLOY/audio/60-carlink-aac.conf" "$AAC_DROPIN"
+        return 0
+    fi
+    # shellcheck disable=SC2016 # filled in by dpkg-query
+    version=$(dpkg-query -W -f '${source:Upstream-Version}' libspa-0.2-bluetooth 2>/dev/null || true)
+    if [ "$(option_get AAC_FOR)" != "$version" ] || ! aac_loads "$DEST$AAC_PLUGIN"; then
+        dir=$(mktemp -d)
+        if aac_build "$dir" "$version" && aac_loads "$dir/plugin.so"; then
+            put_ready 0644 root:root "$dir/plugin.so" "$AAC_PLUGIN"
+            option_set AAC_FOR "$version"
+            say "AAC is ready for PipeWire $version. The phone uses it from the next start of the Pi."
+        else
+            warn "no AAC: the music of the phone goes on with SBC"
+            unput "$AAC_DROPIN"
+            unput "$AAC_PLUGIN"
+            option_set AAC_FOR ""
+            rm -rf "$dir"
+            return 0
+        fi
+        rm -rf "$dir"
+    fi
+    put 0644 root:root "$DEPLOY/audio/60-carlink-aac.conf" "$AAC_DROPIN"
+}
+
 step_audio() {
     local home=/var/lib/carlink/.config u
     put 0644 carlink:carlink "$DEPLOY/audio/50-carlink-wireplumber.conf" $home/wireplumber/wireplumber.conf.d/50-carlink.conf
@@ -326,6 +409,7 @@ step_audio() {
     for u in pipewire pipewire-pulse wireplumber; do
         put 0644 root:root "$DEPLOY/systemd/keep-running/user.conf" "/etc/systemd/user/$u.service.d/50-carlink.conf"
     done
+    aac_codec
     # A session that already runs reads them now, the others when they start.
     run systemctl --user -M carlink@ daemon-reload || true
     run systemctl --global enable pipewire.socket pipewire-pulse.socket wireplumber.service

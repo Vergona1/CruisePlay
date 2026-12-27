@@ -340,6 +340,38 @@ for s in bluetooth network; do
     check "$d that does not run is started" "restart $d" "$(restarts $s dead)"
 done
 
+# --- the AAC codec comes only when it fits, and leaves nothing behind when it does not ---
+aac() { # <version of PipeWire> <sha256sum: 0 or 1> <plugin loads: 0 or 1> <on|off>
+    (
+        . lib/common.sh
+        # shellcheck disable=SC2034 # read by the functions below
+        DEST=$work/aac STATE=$work/aac/state MANIFEST=$work/aac/state/manifest OPTIONS=$work/aac/state/options
+        # shellcheck disable=SC2034
+        DEPLOY=$PWD PREBUILT="" AAC=$4 pipewire=$1 sum=$2 loads=$3
+        pretend() { false; }
+        dpkg-query() { echo "$pipewire"; }
+        env() { :; }
+        curl() { echo "fetched" >&3; }
+        sha256sum() { return "$sum"; }
+        tar() { :; }
+        gcc() { while [ "$1" != -o ]; do shift; done; echo plugin >"$2"; }
+        eval "$(sed -n -e '/^AAC_[A-Z]*=/p' -e '/^pipewire_sha() {/,/^}/p' -e '/^aac_build() {/,/^}/p' -e '/^aac_codec() {/,/^}/p' install.sh)"
+        aac_loads() { [ -f "$1" ] && return "$loads"; }
+        aac_codec
+    ) 3>&1 >/dev/null 2>&1
+    (cd "$work/aac" && find etc usr -type f 2>/dev/null | sort) || true
+}
+mkdir "$work/aac"
+there=$'etc/systemd/user/wireplumber.service.d/60-carlink-aac.conf\nusr/local/lib/carlink/spa-0.2/bluez5/libspa-codec-bluez5-aac.so'
+check "AAC is built for a known PipeWire" $'fetched\n'"$there" "$(aac 1.4.2 0 0 on)"
+check "and not again while nothing changed" "$there" "$(aac 1.4.2 0 0 '')"
+check "another PipeWire takes it away" "" "$(aac 1.6.9 0 0 '')"
+check "it comes back with a known one" $'fetched\n'"$there" "$(aac 1.4.2 0 0 '')"
+check "off takes it away" "" "$(aac 1.4.2 0 0 off)"
+check "and it stays away" "" "$(aac 1.4.2 0 0 '')"
+check "a source that is not the one of Debian is not built" fetched "$(aac 1.4.2 1 0 on)"
+check "a plugin that does not load is not installed" fetched "$(aac 1.4.2 0 1 on)"
+
 # --- the signing key of the location app ---
 helper=$work/new/android/location-helper old=$work/pi/FordPiLink/android/location-helper/signing
 mkdir -p "$helper" "$old" "$work/tools"
@@ -440,6 +472,16 @@ check "the installer warns of a new BlueZ" 1 "$(grep -c '^warning: BlueZ 5\.86 '
 check "and changes nothing for it" "$old" "$(snapshot)"
 check "nor does it run other commands" "$(sed -n '/^== bluetooth$/,/^$/{/^would run/p}' "$work/log1")" "$(grep '^would run' "$work/log5")"
 
+dropin=$root/etc/systemd/user/wireplumber.service.d/60-carlink-aac.conf
+check "no AAC unless it is asked for" no "$([ -f "$dropin" ] && echo yes || echo no)"
+bash install.sh --steps audio --aac on >"$work/log6" 2>&1
+check "AAC looks in our folder and in the one of the package" \
+    "Environment=SPA_PLUGIN_DIR=/usr/local/lib/carlink/spa-0.2:/usr/lib/aarch64-linux-gnu/spa-0.2" "$(grep '^Env' "$dropin")"
+bash install.sh --steps audio >/dev/null 2>&1
+check "that choice stays" yes "$([ -f "$dropin" ] && echo yes || echo no)"
+bash install.sh --steps audio --aac off >/dev/null 2>&1
+check "AAC goes away again" "$old" "$(snapshot)"
+
 printf '[usb]\nncm = "kernel"\n' >>"$root/etc/carlink/carlink.toml"
 bash install.sh --steps modules >/dev/null
 check "cdc_ncm is free in kernel mode" no "$([ -f "$root/etc/modprobe.d/carlink-cdc-ncm.conf" ] && echo yes || echo no)"
@@ -472,7 +514,7 @@ printf '%s\n' "$line" >"$root/boot/firmware/cmdline.txt"
 check "uninstall restores everything else" "$before" "$(snapshot)"
 unset FPL_DESTDIR
 
-for bad in '--steps nope' '--arm-freq 9000' '--dock-width x' '--wifi-country usa' '--hdmi maybe' '--steps'; do
+for bad in '--steps nope' '--arm-freq 9000' '--dock-width x' '--wifi-country usa' '--hdmi maybe' '--aac maybe' '--steps'; do
     # shellcheck disable=SC2086
     if bash install.sh --dry-run $bad >/dev/null 2>&1; then check "refuses $bad" refused accepted; else echo "ok    refuses $bad"; fi
 done
