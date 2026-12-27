@@ -720,6 +720,13 @@ fn the_phone_goes_on_with_the_next_song_when_the_loaded_ones_are_over() {
 
 #[test]
 fn in_random_order_the_phone_goes_on_with_what_it_has() {
+    // Not to know the order is no reason to skip a song either.
+    for order in [Some(true), None] {
+        the_phone_skips_nothing(order);
+    }
+}
+
+fn the_phone_skips_nothing(order: Option<bool>) {
     let mut world = World::moved();
     world.here.at_ms = LENGTH - 60_000;
     world.lose_internet(0);
@@ -729,7 +736,7 @@ fn in_random_order_the_phone_goes_on_with_what_it_has() {
         let mut look = world.look();
         world.here.at_ms = (world.here.at_ms + STEP).min(LENGTH);
         if let Some(here) = &mut look.here {
-            here.shuffle = Some(true);
+            here.shuffle = order;
         }
         let now = world.start + Duration::from_millis(world.ms);
         for act in world.handover.step(now, &look, None) {

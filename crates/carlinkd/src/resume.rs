@@ -26,7 +26,7 @@ use async_trait::async_trait;
 use carlink_apps::DestinationRouter;
 use carlink_apps::focus::Wishes;
 use carlink_apps::waydroid::{AndroidHost, AndroidMusic};
-use carlink_core::apps::{AssistantPhase, PickUp};
+use carlink_core::apps::{AssistantPhase, PickUp, RepeatMode};
 use carlink_core::fsutil::{self, read_optional, write_atomic_private};
 use carlink_core::intro::BAR_MS;
 use carlink_core::time::unix_ms;
@@ -165,6 +165,40 @@ struct Item {
     uri: Option<String>,
     context_uri: Option<String>,
     position_ms: u64,
+    /// The song of the list after which it goes on, for one that is not in it.
+    after: Option<String>,
+    /// The driver's choice, from the last list that has an order of its own.
+    shuffle: Option<bool>,
+    repeat: Option<RepeatMode>,
+}
+
+impl Item {
+    /// What plays now. `before` is what was kept until then.
+    fn of(now: &NowPlaying, position_ms: u64, before: Option<&Self>) -> Self {
+        // A song alone and a podcast say nothing about the choice.
+        let list = now.context_uri.as_deref();
+        let chosen = list.is_some_and(|list| !list.starts_with("spotify:show:"));
+        let kept = || before.cloned().unwrap_or_default();
+        Self {
+            uri: now.uri.clone(),
+            context_uri: now.context_uri.clone(),
+            position_ms,
+            after: now.after_uri.clone(),
+            shuffle: now.shuffle.filter(|_| chosen).or_else(|| kept().shuffle),
+            repeat: now.repeat.filter(|_| chosen).or_else(|| kept().repeat),
+        }
+    }
+
+    fn pick_up(self) -> PickUp {
+        PickUp {
+            uri: self.uri,
+            context_uri: self.context_uri,
+            position_ms: self.position_ms,
+            after: self.after,
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1120,12 +1154,7 @@ impl Resume {
             .hub
             .read(|s| s.local.as_ref().and_then(|n| n.uri.clone()));
         match song {
-            Some(song) if song.uri.is_some() && song.uri != held => PickUp {
-                uri: song.uri,
-                context_uri: song.context_uri,
-                position_ms: song.position_ms,
-                ..PickUp::default()
-            },
+            Some(song) if song.uri.is_some() && song.uri != held => song.pick_up(),
             _ => PickUp::default(),
         }
     }
@@ -1294,11 +1323,10 @@ impl Ear {
         self.silent_since = None;
         // The Web API may name the song that the app in Android plays.
         let spotify = matches!(player, Player::Spotify | Player::SpotifyApp);
-        let item = here.filter(|_| spotify).map(|now| Item {
-            uri: now.uri.clone(),
-            context_uri: now.context_uri.clone(),
-            position_ms,
-        });
+        let before = saved.song.as_ref();
+        let item = here
+            .filter(|_| spotify)
+            .map(|now| Item::of(now, position_ms, before));
         if item.as_ref().is_some_and(|i| i.uri.is_some()) {
             saved.song.clone_from(&item);
         }

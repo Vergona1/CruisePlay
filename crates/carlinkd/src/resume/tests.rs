@@ -411,8 +411,8 @@ fn song(player: Player) -> Option<Music> {
         player,
         item: Item {
             uri: Some("spotify:track:one".into()),
-            context_uri: None,
             position_ms: 61_000,
+            ..Item::default()
         },
         playing: true,
     })
@@ -457,6 +457,65 @@ fn a_damaged_or_foreign_file_is_a_normal_start() {
     }
     assert!(Saved::read(br#"{"version":2,"front":{"app":"waze"}}"#).is_none());
     assert!(Saved::read(&[0; 64]).is_none());
+}
+
+#[test]
+fn a_file_without_the_order_of_the_list_still_counts() {
+    let old = br#"{"version":1,"front":{"app":"home"},
+        "song":{"uri":"spotify:track:one","context_uri":"spotify:album:a","position_ms":7}}"#;
+    let music = Saved::read(old).unwrap().song.unwrap().pick_up();
+    assert_eq!(music.context_uri.as_deref(), Some("spotify:album:a"));
+    assert_eq!(
+        (music.shuffle, music.repeat, music.after),
+        (None, None, None)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_song_keeps_its_place_in_the_list_and_the_choice_of_the_driver() {
+    let mut ear = Ear::default();
+    let mut saved = Saved::default();
+    let mut hears = |now: NowPlaying| {
+        let seen = Seen {
+            front: AppId::Home,
+            here: Some(now),
+            phone_plays: false,
+            video_plays: false,
+            talks: false,
+            route: None,
+        };
+        ear.hear(&seen, true, AndroidMusic::Nothing, &mut saved);
+        // Through the file, as after a power cut.
+        let file = serde_json::to_vec(&saved).unwrap();
+        Saved::read(&file).unwrap().song.unwrap().pick_up()
+    };
+    let queued = NowPlaying {
+        context_uri: Some("spotify:playlist:p".into()),
+        after_uri: Some("spotify:track:four".into()),
+        shuffle: Some(true),
+        repeat: Some(RepeatMode::All),
+        ..playing("spotify:track:queued", 9_000, true)
+    };
+    let music = hears(queued);
+    assert_eq!(music.uri.as_deref(), Some("spotify:track:queued"));
+    assert_eq!(music.context_uri.as_deref(), Some("spotify:playlist:p"));
+    assert_eq!(music.after.as_deref(), Some("spotify:track:four"));
+    assert_eq!(music.position_ms, 9_000);
+    let chosen = (Some(true), Some(RepeatMode::All));
+    assert_eq!((music.shuffle, music.repeat), chosen);
+
+    // A podcast plays in its order, and the choice for music stays.
+    for context_uri in [Some("spotify:show:s".to_string()), None] {
+        let episode = NowPlaying {
+            context_uri,
+            shuffle: Some(false),
+            repeat: Some(RepeatMode::Off),
+            ..playing("spotify:episode:e", 0, true)
+        };
+        let music = hears(episode);
+        assert_eq!((music.shuffle, music.repeat), chosen);
+        assert_eq!(music.after, None);
+    }
 }
 
 #[test]
