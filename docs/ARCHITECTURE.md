@@ -412,7 +412,7 @@ After the car shows its first picture:
 
 | From | What | Only when |
 |---|---|---|
-| 2 s | our own screen that was in front. With a start intro it comes at the moment where the intro lands (3.9a) | nothing was touched, home is in front |
+| 2 s | our own screen that was in front. With a start intro it comes at the moment where the intro lands (3.9a), at most 3 s later | nothing was touched, home is in front |
 | 5 s | the last song of our own player, at its position (`MusicPlayer::pick_up`) | `general.play_at_start`; see below |
 | 10 s | the Android app or YouTube that was in front; behind one of our own screens Waze | Android is on; no touch; no destination on its way; up to 2 min |
 | 12 s | the card "Continue to ...?" (`ShellEvent::ContinueRoute`), for 60 s | the route is less than 2 h old, no route runs |
@@ -446,7 +446,7 @@ The music has a switch of its own, `general.play_at_start` ("Play music at start
 - A tap on Continue brings Waze to the front first and watches it for up to 15 s. When Waze guides by
   itself again, no second route is sent. The question that Waze itself may ask after a start is not
   known to the label table yet (UNCONFIRMED). The route stays in the file until it runs, 3 min at most.
-- Every app is written down before it is brought back and struck out after a healthy minute. After
+- Every app is written down before it is brought back and struck out after it has run well for 20 s. After
   two starts in a row that broke off in that time the apps are left out once. Their route is kept for
   the start after that, and the app in front until the driver touches the screen.
 - When only the daemon starts again (same boot id), there is no card and nothing is started behind
@@ -525,7 +525,7 @@ What one sees is in the [style guide, 13a](design/STYLEGUIDE.md#13a-the-start). 
   written beside everything else, after the busy seconds.
 * A shell without this message, or a daemon that never sends it, starts with the home screen. If the shell waits and nobody
   speaks, it begins 600 ms after `Streaming`; without a car it gives the screen back after 10 s; a stream without a picture (the
-  car shows its camera) cancels it after 3 s. A shell that comes more than 250 ms late only fades. One that fell behind and gets
+  car shows its camera) cancels it after 3 s. A shell that comes more than 250 ms late plays it from its beginning, and not from its middle. One that fell behind and gets
   the whole state again is told `off`: it may have ended the intro itself.
 * The shown name is `carlink_core::SHOWN_NAME`, in this one place.
 * **The name of the owner** (`shell.greet_name`, empty by default) is a `GreetName`: trimmed, without control and direction
@@ -704,7 +704,7 @@ pairing with the car, phone book, tiles, cost of the assistant, turn shapes, USB
 was written in place; it is not any more. Logs are appended with `fsync`, and a line that was cut off is ended first.
 
 **A long life for the card.** It is an SD card (`SM128`), ext4 with `noatime` and a journal. What is written in an hour was *not measured*;
-`power-check.sh` shows it per hour and per program. What can be said from the code:
+`power-check.sh` shows it per hour and per program (a script of the owner that is not in this repository, like `wifi-check.sh` in section 11). What can be said from the code:
 
 | Who | At most | Why it is like this |
 |---|---|---|
@@ -779,6 +779,11 @@ module; the summary below is what other crates may rely on.
 | `nav` | `NavApp`, `GeoPoint` (+ `distance_m`, `bearing_deg`), `Destination`, `DestinationSource`, `NavAction`, `NavRequest`, `NavOutcome`, `NavDelivery`, `NavStatus`, `ReportKind`, `RoutePreferences`, `RouteOption`, `RouteProgress`, `Place`, `PlaceSuggestion`, `PlaceQuery`, `FuelQuery` |
 | `android` | `AndroidPhase { Off, Starting, Restarting, Up, Stuck }`, `AndroidStatus { phase, opening, drawing }`: how far Android is, and which of its apps is on its way |
 | `patience` | `Patience`, `Say`: a failure that is tried again is info at first and a warning only when it lasts |
+| `task` | `catch`, `keep_running`: a long task that panics starts again instead of being gone |
+| `pictures` | `PictureMeter`: how smoothly the picture for the car moves. The capture counts, and "Automatic" map quality reads it |
+| `routine` | `UsualPlace`, `PlaceCard`, `Suggested`, `RoutineCommand`, trait `LearnedPlaces`: usual places for the screen and the assistant, without a coordinate (3.9.1) |
+| `starlink` | `StarlinkStatus`, `StarlinkHistory`, `StarlinkMap`: what the page of the dish shows |
+| `wifi` | `WifiState`, `WifiNetwork`, `WifiCommand`, `WifiPassword` (never printed): Wi-Fi as the car screen shows it |
 | `apps` | `AppId`, `AppInfo`, `MusicKind`, `MusicItem`, `MusicTarget`, `NowPlaying`, `MediaSource`, `VideoItem`, `VideoTarget`, `VideoStatus`, `SeekTo`, `CallState` (+ `waiting: Option<WaitingCall>`), `CallStatus`, `ContactsRead`, `Contact`, `PhoneNumber`, `PhoneLists`, `CallRecord`, `CallKind`, `SpotifyAccount`, `SignInState`, `SpotifyStatus`, `AssistantPhase`, `AssistantUiState`, `AssistantSpend` |
 | `music` | `MusicStatus { can: MusicAbilities, sleep, sound, next_rev, library_rev }`, `SleepTimer`, `SleepLeft`, `SoundSettings`, `SPEEDS`, `PlayOptions { shuffle, sort }`, `MusicSort`, `PageRequest { uri, from, sort, find, fresh }`, `MusicOrigin { List, Queue, Similar }`, `Lyrics`, `LyricLine`, `MusicDevice`, `DeviceKind`, `MusicSearches`. See "What the music screen may offer" in 5.5 |
 | `services` | traits `Navigator`, `MusicPlayer`, `VideoPlayer`, `Telephony`, `AppLauncher`, `VehicleDataSource`, `SpeechAudio`, `SpeechControl`, `LocalAudio`; `SpeechStream`, `SpeechRequest`, `SpeechKind`, `SpeechDirection`, `SpeechCloseReason`, `AudioNode`. Methods with a `NotSupported` default body: `Telephony::{reject_waiting, swap_calls, hang_up_all, read_lists}`, `AppLauncher::open_sign_in_page`, `LocalAudio::find_nodes_by_property`, `Navigator::{add_stop, remove_stops, route_options, choose_route, set_route_preferences, turn_map_with_car, report, progress}`, `AppLauncher::restart_all`, `MusicPlayer::restart` and everything of `MusicPlayer` that is not needed to play |
@@ -1316,6 +1321,9 @@ Android always does. The apps publish `NowPlaying`, `Video`, `Nav`, `Foreground`
 the in-process Connect device and its announcement through avahi; without it Spotify is controlled
 through the Web API on whatever Connect device carries `apps.spotify.device_name`.
 
+A connection of the network at home stays open and dead on the road ([P21](SYNC4-GUIDE.md#p21-an-online-service-is-dead-after-the-truck-has-left-home)). So the Connect device
+looks which own address leads to the internet (`way_out.rs`) and connects anew when another one does at two looks in a row. No way out at all is no other network.
+
 ### 5.6 `carlink-phone`
 
 ```rust
@@ -1345,7 +1353,8 @@ The HFP audio nodes are found in this order: `phone.hfp_input_node_pattern` /
 downloaded on connect and again every `phone.contacts_refresh_min` while the phone stays connected.
 
 The same PBAP session reads the favourites (`fav`) and the newest 50 calls (`cch`), without photos. Each list
-has its own result and pauses, because the iPhone has a switch for each. The calls are read again 5 s after a
+has its own result and pauses, because the iPhone has a switch for each. A phone that refuses, for example while it is locked, is asked
+again as long as it is connected ([the pauses](../crates/carlink-phone/README.md)). The calls are read again 5 s after a
 call; nothing is read during one. `CoreEvent::PhoneLists` carries both. They are in memory only and go when
 another phone connects. A call without a name gets it from the contacts, else from the favourites.
 `Telephony::all_contacts` is the whole book for the screen, while `find_contacts("")` finds nobody, so that
@@ -1623,8 +1632,8 @@ telephony format) nothing preempts media, so the daemon pauses the active player
 
 ### 6.1 Turns on the car's own displays
 
-`directions.rs` decides whether turns may go to the car. Nobody has seen a car take them from us, so the first ones of
-each connection are a **trial**. They wait until the switch (`iap2.guidance`) is on, the car has asked, a route runs, CarPlay has a picture,
+`directions.rs` decides whether turns may go to the car. The truck took them once and CarPlay ran on (SEEN), but one car on one day is little, so the first ones of
+each connection are still a **trial**. What a display makes of them is [not known](SYNC4-REFERENCE.md#35-turns-on-the-cars-own-displays). They wait until the switch (`iap2.guidance`) is on, the car has asked, a route runs, CarPlay has a picture,
 and the trial is noted in `<data_dir>/car-directions.json`. When the card does not take the note, no turns go out.
 The trial is passed when the car acknowledged the first turns and CarPlay went on for 30 s; then the note says so. A link that the car starts over has a new trial.
 
@@ -1699,16 +1708,16 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 |---|---|---|
 | `[general]` | all | `data_dir`, `runtime_dir`, `secrets_dir`, `enforce_secret_permissions`, `log_level`, `log_dir`, `units`, `locale`, `pick_up = true` (go on where the last drive stopped), `play_at_start = true` (the last song after each start of the car) |
 | `[safety]` | daemon, shell, assistant, apps | `allow_video_in_motion = true`, `allow_keyboard_in_motion = true`, `moving_threshold_mps` |
-| `[usb]`, `[usb.identity]`, `[usb.power]` | usb | identity (VID/PID/bcdDevice/strings/serial format and rotation), configfs paths, UDC and role-switch method/path, `uac1_*`, `hide_carplay`, `usbmux_mode_reply`, `unknown_vendor_out`, `role_switch_on_any_value`, all timers of spec 01 §8.4, `ncm = "userspace" \| "kernel"`, TAP name, NCM alt-setting delay and NTB caps, `car_device_ids`, `reattach_wait_ms`, `reattach_max`, `transfer_retries`, `known_cars_path`, probe log and sampling, brown-out loop limit, `supply = "car_vbus" \| "car_vbus_holdup" \| "separate5v"` |
-| `[iap2]`, `[iap2.link]` | iap2 | `start_strategy = "reject_start_session" \| "modern"`, strategy persistence, `device_name = "CruisePlay"`, device UUID and its file, optional transport identifiers, the UNCONFIRMED protocol switches (`send_gate`, `auth_first`, `advertised_*`, `ack_session_mode`, `echo_detect_when_open`, `eak_without_unacked_is_fatal`, `challenge_ladder_rsa`), time update and offsets, location sentences, vehicle status request, fake battery, deadlines, link parameters, trace switches |
+| `[usb]`, `[usb.identity]`, `[usb.power]` | usb | identity (VID/PID/bcdDevice/strings/serial format and rotation), configfs paths, UDC and role-switch method/path, `uac1_*`, `hide_carplay`, `usbmux_mode_reply`, `unknown_vendor_out`, `role_switch_on_any_value`, all timers of spec 01 §8.4, when to present the phone again (`role_switch_quiet_ms = 3000`, `role_switch_grace_ms = 45000`), `ncm = "userspace" \| "kernel"`, TAP name, NCM alt-setting delay and NTB caps, `car_device_ids`, `reattach_wait_ms`, `reattach_max`, `transfer_retries`, `known_cars_path`, probe log and sampling, brown-out loop limit, `supply = "car_vbus" \| "car_vbus_holdup" \| "separate5v"` |
+| `[iap2]`, `[iap2.link]` | iap2 | `start_strategy = "reject_start_session" \| "modern"`, strategy persistence, `device_name = "CruisePlay"`, device UUID and its file, optional transport identifiers, the UNCONFIRMED protocol switches (`send_gate`, `auth_first`, `advertised_*`, `ack_session_mode`, `echo_detect_when_open`, `eak_without_unacked_is_fatal`, `challenge_ladder_rsa`), time update and offsets, location sentences, vehicle status request, fake battery, deadlines, link parameters, `guidance = true` (turns on the car's own displays), `guidance_demo = false`, trace switches |
 | `[carplay]`, `.identity`, `.video`, `.audio`, `.voice` | airplay | identity constants of spec 03 §13, `security_order`, `pairing_pin = "3939"`, pairing store, `start_trigger`, `setup_path`, `record_before_streams`, `initial_screen_sync`, `audio_sync_packets`, `view_areas`, `always_content_length`, `identity.name = "CruisePlay"`, forced size / fps / bitrate / keyframe interval / `extended_video_config = false`, RTP packet size, rate preferences, jitter, gesture and speech timers, `single_speech_mode` |
 | `[media]` | media | Wayland socket, capture and encoder back ends, encoder core/threads, `ffmpeg_path`, `x264_preset`, captured `output_name` and its rate `output_hz` (0: as the car), uinput device, `pw-*` paths, sink and source names, block size, silence gate |
-| `[shell]` | shell, daemon | `title = "CruisePlay"`, `ipc_addr` (loopback only), spawn command, bench size, theme, `map_quality = "automatic"` (or `sharp`, `balanced`, `smooth`), scale, minimum touch target, banner time, `intro = true`, `greet_name = ""` |
+| `[shell]` | shell, daemon | `title = "CruisePlay"`, `ipc_addr` (loopback only), spawn command, bench size, theme, `map_quality = "automatic"` (or `sharp`, `balanced`, `smooth`), scale, `app_size_pct` (how large Android draws), minimum touch target, banner time, `touch_beside_cards = false`, `intro = true`, `greet_name = ""` |
 | `[apps.waydroid]`, `[apps.youtube]`, `[apps.spotify]` | apps | commands, timeouts, `dock_px = 148`, intent method, mock location method (`auto`, `companion`, `shell`) and companion package, `smooth_location = true`, `location_hz = 2` (1 to 5), `car_position_delay_ms = 800` (0 to 3000), `quiet_apps = true` (no banners, no floating maps), `redraw_after_resize = false`, `bitrate_kbps = 320` (96, 160 or 320), `same_loudness = false`, `similar_songs` (unset: as the account says), Chromium profile / DevTools port / allowed hosts / quality cap, `shorts_autoplay = false` (the next Short comes by itself; the switch in the page and in Settings changes it), Spotify client id, `refresh_token_file`, device name, Connect device switch |
 | `[apps.starlink]` | apps, daemon | `account_url`, `profile_dir`, `dish_addr = "192.168.100.1:9200"`, `page_scale_pct`, `dark`, `close_after_min = 10` |
-| `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules; `.control`: operating the apps by voice (`enabled`), corrected Waze labels (`waze_labels`), `diagnostic` |
+| `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules, `suggest_places = true`, `look_up_streets = false`; `.control`: operating the apps by voice (`enabled`), `turns = true` (reading the next turn), corrected Waze labels (`waze_labels`), `diagnostic` |
 | `[http]` | apps | interface / bind address, port 8787, hostname, pairing code TTL and lockout, token store, rate limits, body limits |
-| `[phone]` | phone | backend (`auto`, `pipewire_telephony`, `ofono`), adapter, `alias = "CruisePlay"`, pairing timeout, `bluetooth`, `auto_connect`, `play_audio` and `to_spotify` (switches in Settings), PBAP and its refresh, ringtone, `bridge_audio`, `hfp_input_node_pattern` / `hfp_output_node_pattern` |
+| `[phone]` | phone | backend (`auto`, `pipewire_telephony`, `ofono`), adapter, `alias = "CruisePlay"`, pairing timeout, `bluetooth`, `bluetooth_with_car = false`, `auto_connect`, `play_audio` and `to_spotify` (switches in Settings), PBAP and its refresh, ringtone, `bridge_audio`, `hfp_input_node_pattern` / `hfp_output_node_pattern` |
 | `[vehicle]`, `.obd`, `.gpsd` | vehicle | staleness, tank size, default consumption, range estimate, low-range threshold, iAP2 unit knobs (`iap2_range_unit`, `iap2_temperature_divisor`, `iap2_temperature_unit`), NMEA FIFO, ELM327 device / baud / protocol / intervals (`engine_off_interval_ms`) / extra PIDs, gpsd address |
 | `[assistant]`, `.pricing`, `.transcription`, `.vad`, `.responses`, `.tts`, `.live`, `.realtime`, `.tools` | assistant | `backend = "live"` (or `pipeline`), `daily_budget_usd`, `usage_path` and the prices behind the estimate, `.live`: URL, model, voice, `speech_eagerness`, `start_timeout_ms`, `fallback_to_pipeline`, `hold_reply_until_quiet`; `api_key_file`, `allowed_hosts`, sample rate, half duplex, timers; transcription model `gpt-live-transcribe` and its WebSocket URL, delay, languages, keywords; local VAD (`end_silence_ms = 2000`); Responses model `gpt-6-luna`, URL, reasoning effort, web search, tool rounds, instructions; TTS mode, voice, models and URLs; Realtime back end (not implemented); tool timeouts, call confirmation, disabled tools |
 | `[mcp]` | assistant | optional loopback HTTP transport for the tool server |
@@ -1721,7 +1730,8 @@ Keys without a default value are not in the generated reference:
 | `[usb.identity]` | `serial` |
 | `[iap2]` | `usb_transport_identifier`, `bluetooth_address`, `device_uuid` |
 | `[carplay.video]` | `force_width`, `force_height` (pixels) |
-| `[media]` | `xdg_runtime_dir` |
+| `[media]` | `xdg_runtime_dir`, `encoder_core` |
+| `[apps.spotify]` | `similar_songs` (unset: as the account says) |
 | `[shell]` | `scale` (for example `1.2`) |
 | `[nav]` | `home`, `work` (addresses as text) |
 | `[http]` | `bind_addr` |
