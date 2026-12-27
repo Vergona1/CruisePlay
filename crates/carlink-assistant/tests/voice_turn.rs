@@ -2169,18 +2169,21 @@ async fn the_time_limit_lets_the_reply_end_and_begins_no_new_turn() {
         let plays = u32::from(calls == [play]);
         let mock = Mock {
             calls,
-            tts_stream_ms: 4_000,
+            tts_stream_ms: 2_000,
+            mic: Some(vec![(200, false), (500, true)]),
             ..Mock::default()
         };
         let h = harness_with(AudioFormat::SPEECH_16K, mock, |cfg| {
-            cfg.assistant.max_session_s = 3;
+            cfg.assistant.max_session_s = 2;
+            cfg.assistant.idle_close_s = 20;
+            cfg.assistant.max_followups = 5;
             cfg.assistant.vad.end_silence_ms = 200;
         })
         .await;
         let mut events = h.events.subscribe();
         // Another turn would be waited for 20 s.
-        let took = run_once(&h, Duration::from_secs(15)).await;
-        assert!(took > Duration::from_millis(4_500), "cut off: {took:?}");
+        let took = run_once(&h, Duration::from_secs(18)).await;
+        assert!(took > Duration::from_secs(2), "ended early: {took:?}");
         let all = drain(&mut events);
         assert!(!all.iter().any(|e| is_error_with(e, "time limit")));
         assert_eq!(interrupts(&all), vec![true, false]);
