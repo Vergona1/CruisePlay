@@ -121,8 +121,10 @@ pub(crate) struct Shared {
     /// The car lists a usable duplex format for the assistant / for calls.
     pub(crate) speech_ok: AtomicBool,
     pub(crate) telephony_ok: AtomicBool,
-    /// Failed sessions in a row in which we asked for view areas.
-    pub(crate) area_failures: AtomicU32,
+    /// How much the failed sessions in a row speak against asking for view areas.
+    pub(crate) area_doubt: AtomicU32,
+    /// The same for the dial that runs now. It counts when that ends in a failure.
+    pub(crate) area_doubt_now: AtomicU32,
     /// Pauses between refused pair-setups.
     pairing: Mutex<pairing::PairingGate>,
     /// The audio task of the live session.
