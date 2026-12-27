@@ -27,6 +27,7 @@ use carlink_core::{
     ToastLevel, VideoPlayer,
 };
 use carlink_phone::{PhoneKey, PhoneMusic, PhoneMusicState};
+use tokio::runtime::Handle;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
@@ -35,6 +36,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::handover::{Act, Answer, Handover, Look, Song};
 use crate::hub::Hub;
+use crate::relay;
 
 /// Samples up to this are silence: noise of the codec.
 const QUIET: i16 = 64;
@@ -63,6 +65,8 @@ const RESUME_DELAY: Duration = Duration::from_secs(1);
 const ONLINE_LOOK: Duration = Duration::from_millis(250);
 const ONLINE_SOON: Duration = Duration::from_secs(40);
 const GO_ON_LIMIT: Duration = Duration::from_secs(600);
+/// After Pause was pressed here the phone is silent at once, however long it takes to follow.
+const HUSH: Duration = Duration::from_secs(1);
 /// How often an app is asked to be silent, and how long it gets.
 const SILENCE_TRIES: u32 = 3;
 const SILENCE_WAIT: Duration = Duration::from_secs(3);
@@ -229,6 +233,8 @@ pub struct PhoneSound {
     player: Option<Arc<dyn LocalPlayer>>,
     settings: CurrentConfig,
     arbiter: Mutex<Arbiter>,
+    /// Silent until then, because its pause was asked for.
+    hushed: Mutex<Option<Instant>>,
     /// When the phone sounded last, heard in the car or not.
     sounded: Mutex<Option<Instant>>,
     /// The phone plays, but its turn has not come.
@@ -268,6 +274,7 @@ impl PhoneSound {
             player: deps.player,
             settings: deps.settings,
             arbiter: Mutex::default(),
+            hushed: Mutex::default(),
             sounded: Mutex::default(),
             hidden: AtomicBool::new(false),
             moving: AtomicBool::new(false),
@@ -285,6 +292,10 @@ impl PhoneSound {
 
     fn sounded(&self) -> MutexGuard<'_, Option<Instant>> {
         self.sounded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hushed(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.hushed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The phone is not to be heard now, though it sounds.
@@ -539,9 +550,11 @@ impl PhoneSound {
         plays
     }
 
-    /// Follows the phone and passes its sound on until shutdown.
+    /// Follows the phone and passes its sound on until shutdown. The sound itself runs on
+    /// `runtime`.
     pub async fn run(
         self: Arc<Self>,
+        runtime: Handle,
         graph: Arc<dyn LocalAudio>,
         sink: String,
         mut events: Receiver<CoreEvent>,
@@ -558,6 +571,7 @@ impl PhoneSound {
         // Stopped by us for the time of an interruption, and the wishes then.
         let mut stopped: Option<u64> = None;
         let mut resume_at: Option<Instant> = None;
+        let mut was_playing = false;
         loop {
             let mut block = None;
             tokio::select! {
@@ -593,7 +607,8 @@ impl PhoneSound {
                 if audible {
                     *self.sounded() = Some(now);
                 }
-                if self.is_muted() {
+                let hushed = self.hushed().is_some_and(|until| now < until);
+                if self.is_muted() || (hushed && phone.playing) {
                     car = None;
                     continue;
                 }
@@ -608,7 +623,8 @@ impl PhoneSound {
                     continue;
                 }
                 if car.is_none() {
-                    car = graph.playback(&sink, AudioFormat::MEDIA).await.ok();
+                    let cushion_ms = self.settings.get().phone.music_buffer_ms;
+                    car = relay::open(&runtime, &graph, &sink, cushion_ms).await;
                 }
                 if let Some(out) = &car
                     && let Err(TrySendError::Closed(_)) = out.try_send(chunk)
@@ -619,7 +635,9 @@ impl PhoneSound {
             }
 
             let plays = self.turn(&phone, held);
-            if !plays || held || !phone.streaming {
+            // It was paused on the phone: what still waits is not played any more.
+            let paused = std::mem::replace(&mut was_playing, phone.playing) && !phone.playing;
+            if !plays || held || !phone.streaming || paused {
                 car = None;
             }
             if !phone.streaming {
@@ -628,7 +646,7 @@ impl PhoneSound {
             } else if sound.is_none() && now >= again.0 {
                 sound = tokio::select! {
                     () = shutdown.wait() => return,
-                    opened = open_sound(&graph) => opened,
+                    opened = open_sound(&runtime, &graph) => opened,
                 };
                 if sound.is_none() {
                     again = (Instant::now() + again.1, (again.1 * 2).min(RETRY.1));
@@ -669,7 +687,10 @@ async fn next(sound: &mut Option<mpsc::Receiver<PcmChunk>>) -> Option<PcmChunk> 
     }
 }
 
-async fn open_sound(graph: &Arc<dyn LocalAudio>) -> Option<mpsc::Receiver<PcmChunk>> {
+async fn open_sound(
+    runtime: &Handle,
+    graph: &Arc<dyn LocalAudio>,
+) -> Option<mpsc::Receiver<PcmChunk>> {
     let node = match carlink_phone::music::find_node(graph).await {
         Ok(Some(node)) => node,
         Ok(None) => {
@@ -681,7 +702,10 @@ async fn open_sound(graph: &Arc<dyn LocalAudio>) -> Option<mpsc::Receiver<PcmChu
             return None;
         }
     };
-    let opened = graph.capture(&node, AudioFormat::MEDIA).await;
+    // There the program that records gets the priority of the sound.
+    let graph = graph.clone();
+    let opened = runtime.spawn(async move { graph.capture(&node, AudioFormat::MEDIA).await });
+    let opened = opened.await.ok()?;
     opened
         .inspect_err(|e| tracing::warn!(error = %e, "the sound of the phone was not opened"))
         .ok()
@@ -735,6 +759,7 @@ impl MusicPlayer for EitherMusic {
         if self.0.plays() {
             // Nothing that is under way starts it again.
             self.0.wishes.note();
+            *self.0.hushed() = Some(Instant::now() + HUSH);
             return self.0.phone.press(PhoneKey::Pause).await;
         }
         if waited {
@@ -747,6 +772,7 @@ impl MusicPlayer for EitherMusic {
 
     async fn resume(&self) -> ServiceResult<()> {
         if self.0.plays() {
+            self.0.hushed().take();
             return self.0.phone.press(PhoneKey::Play).await;
         }
         if self.0.goes_on().is_some() {
@@ -1197,6 +1223,13 @@ mod tests {
         }
     }
 
+    /// Each block reaches the car at once.
+    fn without_cushion() -> CurrentConfig {
+        let mut config = carlink_core::Config::default();
+        config.phone.music_buffer_ms = 0;
+        Arc::new(config).into()
+    }
+
     async fn next<T>(keys: &mut mpsc::Receiver<T>) -> T {
         let key = tokio::time::timeout(Duration::from_secs(5), keys.recv());
         key.await.expect("the phone is asked").unwrap()
@@ -1408,7 +1441,7 @@ mod tests {
             wishes: wishes.clone(),
             events: EventBus::default(),
             player: None,
-            settings: Arc::<carlink_core::Config>::default().into(),
+            settings: without_cushion(),
         });
         let (phone_tx, phone_rx) = mpsc::channel(4);
         let (car, mut heard) = mpsc::channel(64);
@@ -1418,9 +1451,13 @@ mod tests {
         });
         let events = EventBus::default();
         let (stop, shutdown) = ShutdownHandle::new();
-        let run = sound
-            .clone()
-            .run(graph, "carlink_media".into(), events.subscribe(), shutdown);
+        let run = sound.clone().run(
+            Handle::current(),
+            graph,
+            "carlink_media".into(),
+            events.subscribe(),
+            shutdown,
+        );
         let task = tokio::spawn(run);
 
         state.send_replace(phone("Song"));
@@ -1545,7 +1582,7 @@ mod tests {
             wishes: Wishes::default(),
             events: EventBus::default(),
             player: Some(here.clone()),
-            settings: Arc::<carlink_core::Config>::default().into(),
+            settings: without_cushion(),
         });
         let (phone_tx, phone_rx) = mpsc::channel(4);
         let (car, mut heard) = mpsc::channel(64);
@@ -1556,6 +1593,7 @@ mod tests {
         let events = EventBus::default();
         let (stop, shutdown) = ShutdownHandle::new();
         let run = sound.clone().run(
+            Handle::current(),
             graph,
             "carlink_media".into(),
             events.subscribe(),
@@ -1601,6 +1639,72 @@ mod tests {
         stop.trigger();
         for task in tasks {
             task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pause_silences_what_still_waits() {
+        for on_the_phone in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (to, _stop_apps) = crate::ipc::tests::services(dir.path()).await;
+            let (phone_music, state, _keys) = PhoneMusic::channel();
+            let sound = PhoneSound::new(Deps {
+                hub: Hub::new(20),
+                phone: phone_music,
+                music: to.music.clone(),
+                video: to.video.clone(),
+                android: Arc::new(FakeAndroid::default()),
+                wishes: Wishes::default(),
+                events: EventBus::default(),
+                player: None,
+                settings: Arc::<carlink_core::Config>::default().into(),
+            });
+            let (phone_tx, phone_rx) = mpsc::channel(16);
+            let (car, mut heard) = mpsc::channel(2_000);
+            let graph = Arc::new(Graph {
+                phone: Mutex::new(Some(phone_rx)),
+                car,
+            });
+            let events = EventBus::default();
+            let (stop, shutdown) = ShutdownHandle::new();
+            state.send_replace(phone("Song"));
+            tokio::time::pause();
+            let (to_car, bus) = ("carlink_media".into(), events.subscribe());
+            let run = sound
+                .clone()
+                .run(Handle::current(), graph, to_car, bus, shutdown);
+            let task = tokio::spawn(run);
+            for _ in 0..100 {
+                let chunk = PcmChunk::new(AudioFormat::MEDIA, vec![900; 960]);
+                phone_tx.send(chunk).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let loud = |heard: &mut mpsc::Receiver<PcmChunk>| {
+                let all = std::iter::from_fn(|| heard.try_recv().ok());
+                all.filter(|c| c.samples.contains(&900)).count()
+            };
+            assert!((60..85).contains(&loud(&mut heard)));
+
+            // The cushion still holds 200 ms.
+            if on_the_phone {
+                let mut paused = phone("Song");
+                paused.playing = false;
+                state.send_replace(paused);
+            } else {
+                let music = EitherMusic(sound.clone());
+                tokio::spawn(async move { music.pause().await });
+                tokio::task::yield_now().await;
+                // The phone sends a little more before it follows.
+                for _ in 0..10 {
+                    let chunk = PcmChunk::new(AudioFormat::MEDIA, vec![900; 960]);
+                    phone_tx.send(chunk).await.unwrap();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert!(loud(&mut heard) <= 1, "on the phone: {on_the_phone}");
+            stop.trigger();
+            task.await.unwrap();
+            tokio::time::resume();
         }
     }
 }
