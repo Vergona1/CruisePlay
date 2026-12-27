@@ -344,7 +344,7 @@ impl PhoneSound {
     /// What there is to see for [`Handover`].
     fn look(&self, player: &dyn LocalPlayer) -> Look {
         // Before who plays: a phone that takes the car counts as a wish.
-        let wishes = self.wishes.count();
+        let (wishes, slept) = (self.wishes.count(), self.wishes.slept());
         let (internet, video, car) = self.hub.read(|s| {
             let car = s.link.phase == LinkPhase::Streaming;
             // A muted preview holds nothing up.
@@ -372,6 +372,7 @@ impl PhoneSound {
             stock: player.stock(),
             ends_here,
             wishes,
+            slept,
             car,
         }
     }

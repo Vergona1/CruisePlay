@@ -763,7 +763,10 @@ impl SpircTask {
                     && self.transfer_state.is_none()
                     && self.wants_autoplay()
                     && !self.connect_state.repeat_context();
-                if !is_over && self.context_resolver.try_page_again(&why) {
+                // music that was moved here has no list yet, and nobody else asks for it
+                let moved = self.transfer_state.is_some()
+                    && self.connect_state.active_context == ContextType::Default;
+                if !is_over && self.context_resolver.try_page_again(&why, moved) {
                     // what was moved here goes on in the part of the list that is there
                     let known = self.connect_state.is_track_in_list();
                     return known && self.finish_transfer();
@@ -1221,11 +1224,10 @@ impl SpircTask {
                 && cluster.active_device_id != self.session.device_id();
             if became_inactive {
                 info!("device became inactive");
-                // Without a good connection the farewell fails. The music must end here all the
-                // same, and the next state must not take it back from the other device.
+                // the other device plays, whether or not Spotify can be told of this
+                self.player.stop();
                 let told = self.handle_disconnect().await;
                 self.handle_stop();
-                self.connect_state.set_active(false);
                 told?;
             } else if self.connect_state.is_active() {
                 // fixme: workaround fix, because of missing information why it behaves like it does
@@ -1602,15 +1604,20 @@ impl SpircTask {
         self.play_status = SpircPlayStatus::Stopped {};
         self.connect_state
             .update_position_in_relation(self.now_ms());
-        self.notify().await?;
+        let told = self.notify().await;
 
-        self.connect_state.became_inactive(&self.session).await?;
+        // without an answer it is inactive here all the same
+        let inactive = self.connect_state.became_inactive(&self.session);
+        let inactive = tokio::time::timeout(NOTIFY_TIMEOUT, inactive).await;
         self.show_state();
 
         self.player
             .emit_session_disconnected_event(self.session.connection_id(), self.session.username());
 
-        Ok(())
+        told?;
+        inactive
+            .map_err(|_| Error::deadline_exceeded("no answer to the goodbye"))?
+            .map(|_| ())
     }
 
     fn handle_stop(&mut self) {
@@ -2172,6 +2179,14 @@ impl SpircTask {
 
     fn handle_next(&mut self, play: bool) -> Result<(), Error> {
         if !self.connect_state.has_next_tracks(None) && self.context_resolver.is_page_missed() {
+            if self.transfer_state.is_some()
+                && self.connect_state.get_context(ContextType::Default).is_err()
+            {
+                info!("The list of the track that was moved here did not come yet.");
+                // the track stays the current one, so its list still finds its place
+                self.handle_stop();
+                return Ok(());
+            }
             self.finish_transfer();
         }
         let state = &mut self.connect_state;

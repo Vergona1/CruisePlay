@@ -1193,6 +1193,65 @@ async fn music_that_was_moved_here_goes_on_without_the_whole_list() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_list_of_music_that_was_moved_here_is_asked_for_again() {
+    async fn moved(lost: Duration) -> Bench {
+        let mut bench = Bench::with(|task| {
+            gap(task, &[LONG], lost);
+            let mut transfer = TransferState::new();
+            transfer.playback.mut_or_insert_default().current_track =
+                MessageField::some(page(3..4).tracks.remove(0));
+            let session = transfer.current_session.mut_or_insert_default();
+            session.context.mut_or_insert_default().uri = Some(LONG.into());
+            // these were queued on the phone
+            transfer.queue.mut_or_insert_default().tracks = page(300..302).tracks;
+            task.handle_transfer(transfer).unwrap();
+        })
+        .await;
+        bench.sounds().await;
+        assert_eq!(bench.now(), 3);
+        bench
+    }
+
+    for seconds in [0, 3, 150] {
+        let mut bench = moved(Duration::from_secs(seconds)).await;
+        sleep(Duration::from_secs(150)).await;
+        assert_eq!(bench.next()[..4], [300, 301, 4, 5], "{seconds} s");
+        bench.ends().await;
+        assert_eq!(bench.now(), 300);
+    }
+
+    // The song is over first. Its list still finds its place.
+    let mut bench = moved(Duration::from_secs(600)).await;
+    bench.heard();
+    bench.ends().await;
+    assert!(bench.heard().2);
+    assert_eq!(bench.now(), 3);
+    sleep(Duration::from_secs(600)).await;
+    assert_eq!(bench.next()[..3], [300, 301, 4]);
+
+    // Another list was picked meanwhile.
+    let mut bench = moved(Duration::from_secs(600)).await;
+    bench.plays(LIST, plain()).await;
+    sleep(Duration::from_secs(900)).await;
+    assert_eq!((bench.now(), bench.next()[0]), (0, 1));
+    assert_eq!(bench.view().context_uri.as_deref(), Some(LIST));
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_device_ends_the_music_here_also_without_an_answer() {
+    let mut bench = Bench::new().await;
+    bench.plays(LIST, plain()).await;
+    bench.heard();
+    let mut update = ClusterUpdate::new();
+    update.cluster.mut_or_insert_default().active_device_id = "speaker".into();
+    // each message to Spotify fails here
+    bench.cluster.send(Ok(update)).unwrap();
+    bench.settle().await;
+    assert!(!bench.view().active);
+    assert!(bench.heard().2, "the player was stopped");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_list_with_a_missing_page_has_an_end() {
     let forever = Duration::from_secs(1_000_000);
     let no_more = |task: &mut SpircTask| gap(task, &[SECOND, THIRD], forever);

@@ -844,6 +844,74 @@ fn a_sleep_timer_at_the_end_of_the_last_song_leaves_the_phone_silent() {
 }
 
 #[test]
+fn the_sleep_timer_is_not_answered_by_the_phone() {
+    let mut world = World::moved();
+    world.here.at_ms = LENGTH - 45_000;
+    world.lose_internet(0);
+    world.run(20);
+    assert!(world.handover.hides_phone());
+    // As `spotify/control.rs` ends it.
+    (world.look.wishes, world.look.slept) = (1, 1);
+    world.here.plays = false;
+    world.run(60);
+    assert_eq!(world.count(&Act::Press(PhoneKey::Play)), 1);
+    assert!(!world.phone.plays && !world.phone_plays);
+}
+
+#[test]
+fn silence_after_the_song_is_not_answered_by_the_phone() {
+    // Asked for before the phone was started, and when it waits already.
+    for (before, starts) in [(0, 0), (12, 1)] {
+        let mut world = World::moved();
+        world.here.at_ms = LENGTH - 45_000;
+        world.lose_internet(0);
+        world.run(before);
+        world.look.ends_here = true;
+        world.run(44 - before);
+        // The player stops there without a wish, and is not dry.
+        world.look.ends_here = false;
+        (world.here.plays, world.here.dry) = (false, false);
+        world.run(60);
+        assert_eq!(world.count(&Act::Press(PhoneKey::Play)), starts);
+        assert!(!world.phone.plays && !world.phone_plays);
+    }
+
+    // The driver changes his mind: the phone is started again.
+    let mut world = World::moved();
+    world.here.at_ms = LENGTH - 45_000;
+    world.lose_internet(0);
+    world.run(12);
+    world.look.ends_here = true;
+    world.run(2);
+    world.look.ends_here = false;
+    world.run(60);
+    assert!(world.phone_plays && world.phone.plays, "{:?}", world.done);
+}
+
+#[test]
+fn the_sleep_timer_ends_the_music_of_the_phone_only_where_that_stands_in() {
+    let mut world = World::moved();
+    world.here.at_ms = LENGTH - 45_000;
+    world.lose_internet(0);
+    world.run(60);
+    assert!(world.phone_plays && world.phone.plays);
+    world.done.clear();
+    (world.look.wishes, world.look.slept) = (world.look.wishes + 1, 1);
+    world.run(60);
+    assert_eq!(world.acts(), [Act::Press(PhoneKey::Pause)]);
+    assert!(!world.phone.plays && !world.here.plays);
+
+    // The driver chose the phone himself.
+    let mut world = World::moved();
+    world.here.song = None;
+    world.phone_takes();
+    world.run(10);
+    (world.look.wishes, world.look.slept) = (1, 1);
+    world.run(10);
+    assert!(world.phone.plays && world.done.is_empty());
+}
+
+#[test]
 fn after_a_loss_the_music_returns_late_and_only_with_a_new_song() {
     let mut world = World::moved();
     world.here.at_ms = LENGTH - 30_000;

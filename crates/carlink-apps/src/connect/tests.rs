@@ -287,6 +287,96 @@ async fn a_connection_that_breaks_again_at_once_still_has_the_queue() {
     assert_eq!((song.uri, at), (uri(1), 40_000));
 }
 
+/// A song plays from the store, and the new session has no queue yet.
+fn coasting() -> Bench {
+    use TrackOrigin::List;
+    let mut bench = Bench::new();
+    bench.plays(1);
+    let was = view(1, List, &[(2, List), (3, List)]);
+    bench.told(was.clone());
+    *lock(&bench.device.coast) = Some(bench.device.left_by(was));
+    bench
+}
+
+/// A session that has nothing, with this many loads that failed.
+fn empty(loads_failed: u64) -> SpircView {
+    SpircView {
+        loads_failed,
+        ..SpircView::default()
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_had_gives_the_old_queue_back() {
+    for ends_before in [false, true] {
+        let mut bench = coasting();
+        bench.device.chose_other();
+        bench.device.on_view(&empty(0));
+        assert_eq!(bench.next().len(), 2, "still what plays");
+        if ends_before {
+            bench.ends(1);
+            assert!(bench.now().playing, "the new list may come at once");
+        }
+        bench.device.on_view(&empty(1));
+        if !ends_before {
+            assert!(bench.now().playing);
+            bench.ends(1);
+        }
+        assert!(!bench.now().playing, "nothing is loaded, and that shows");
+        assert!(bench.device.stock().dry, "it goes on with the internet");
+        assert_eq!(bench.next().len(), 2);
+    }
+
+    // The connection is gone before anything came.
+    let bench = coasting();
+    bench.device.chose_other();
+    bench.device.session_over(true);
+    let coast = lock(&bench.device.coast).clone().expect("the old queue");
+    assert_eq!(coast.next.len(), 2);
+
+    // It came: the old queue is over.
+    let mut bench = coasting();
+    bench.device.chose_other();
+    bench.plays(8);
+    bench.told(view(8, TrackOrigin::List, &[(9, TrackOrigin::List)]));
+    assert!(lock(&bench.device.coast).is_none() && lock(&bench.device.chosen).is_none());
+    assert_eq!(bench.next(), [(uri(9), MusicOrigin::List)]);
+}
+
+#[tokio::test]
+async fn a_pause_holds_while_another_list_is_waited_for() {
+    for ended in [false, true] {
+        let mut bench = coasting();
+        bench.device.chose_other();
+        if ended {
+            bench.ends(1);
+        }
+        // The session is asked as well, to give the list up.
+        let done = bench.device.send_coasting(None, &LocalCommand::Pause);
+        assert!(done.is_none());
+        let coast = lock(&bench.device.coast).clone().expect("the old queue");
+        assert_eq!((coast.paused, coast.dry), (true, ended));
+        assert!(!bench.device.stock().dry, "this silence was wanted");
+        if ended {
+            assert!(!bench.now().playing);
+        }
+        assert!(lock(&bench.device.chosen).is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_pause_after_the_last_loaded_song_holds() {
+    let mut bench = coasting();
+    bench.ends(1);
+    assert!(bench.device.stock().dry);
+    bench.device.send(LocalCommand::Pause).unwrap();
+    assert!(!bench.device.stock().dry);
+    // The driver can still go on with the next song.
+    let coast = lock(&bench.device.coast).clone().unwrap();
+    assert!(coast.dry);
+    assert_eq!(coast.following().unwrap().uri, uri(2));
+}
+
 #[tokio::test]
 async fn a_list_in_the_order_of_the_screen_keeps_its_page() {
     let mut bench = Bench::new();

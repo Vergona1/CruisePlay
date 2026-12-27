@@ -328,6 +328,8 @@ pub(crate) struct ConnectDevice {
     coast: Mutex<Option<Coast>>,
     /// A new session was asked to go on, and with what if it does not.
     adopting: Mutex<Option<(Instant, Coast)>>,
+    /// The old queue while something else was picked and did not come yet.
+    chosen: Mutex<Option<Coast>>,
     /// The song is over and no other one came yet.
     ended: AtomicBool,
     /// The last play request that was over.
@@ -392,6 +394,7 @@ impl ConnectDevice {
             broken: Notify::new(),
             coast: Mutex::new(None),
             adopting: Mutex::new(None),
+            chosen: Mutex::new(None),
             ended: AtomicBool::new(false),
             over: AtomicU64::new(u64::MAX),
             request: AtomicU64::new(u64::MAX),
@@ -1070,9 +1073,14 @@ impl ConnectDevice {
         self.settle(view);
         let before = self.failed.swap(view.loads_failed, Ordering::SeqCst);
         lock(&self.starts).failed += view.loads_failed.saturating_sub(before);
+        if view.loads_failed > before {
+            self.choice_failed();
+        }
 
         // Until the session has the queue again it knows nothing of what plays.
-        let coasts = lock(&self.coast).is_some() || lock(&self.adopting).is_some();
+        let coasts = lock(&self.coast).is_some()
+            || lock(&self.adopting).is_some()
+            || lock(&self.chosen).is_some();
         let place = self.place(view).filter(|_| view.active && !coasts);
         let context = place.as_ref().and_then(|place| place.context.clone());
         if let Some(place) = place {
@@ -1176,6 +1184,7 @@ impl ConnectDevice {
         if lost && loaded && healthy {
             // The new session had no time to take the queue.
             let back = lock(&self.adopting).take().map(|(_, coast)| coast);
+            let back = back.or_else(|| lock(&self.chosen).take());
             let mut coast = lock(&self.coast);
             if coast.is_none() {
                 let active = view.filter(|view| view.active);
@@ -1285,6 +1294,29 @@ impl ConnectDevice {
         let at = self.request.load(Ordering::SeqCst);
         if view.active && view.play_request_id.is_some_and(|own| own >= at) {
             *lock(&self.coast) = None;
+            *lock(&self.chosen) = None;
+        }
+    }
+
+    /// Something else was picked. The old queue counts again when that cannot be had.
+    fn chose_other(&self) {
+        let old = lock(&self.coast).take();
+        if old.is_some() {
+            *lock(&self.chosen) = old;
+        }
+    }
+
+    /// What was picked cannot be had: the old song and its queue go on.
+    fn choice_failed(&self) {
+        let Some(coast) = lock(&self.chosen).take() else {
+            return;
+        };
+        let over = self.ended.load(Ordering::SeqCst) && !coast.dry;
+        *lock(&self.coast) = Some(coast);
+        if over {
+            // The old song ended while the new music was waited for.
+            let spirc = lock(&self.spirc);
+            self.song_over(spirc.as_ref(), true);
         }
     }
 
@@ -1305,8 +1337,9 @@ impl ConnectDevice {
             if let Some(spirc) = spirc {
                 let _ = spirc.stop_after_track(false);
             }
-            self.tell_stop(false);
+            // In this order: whoever sees no timer any more sees the silence too.
             self.ran_dry();
+            self.tell_stop(false);
             return;
         }
         let song = self.current_song().filter(|_| whole);
@@ -1444,6 +1477,20 @@ impl ConnectDevice {
             *lock(&self.coast) = Some(coast);
             return None;
         }
+        if matches!(command, LocalCommand::Pause)
+            && let Some(mut coast) = lock(&self.chosen).take()
+        {
+            // The session gives up what was picked, and does not know what still plays.
+            let ended = self.ended.load(Ordering::SeqCst);
+            coast.pause(ended);
+            *lock(&self.coast) = Some(coast);
+            if ended {
+                self.ran_dry();
+            } else {
+                self.pause_player();
+            }
+            return None;
+        }
         let player = lock(&self.player).clone()?;
         let dry = lock(&self.coast).as_ref()?.dry;
         let over = || ServiceError::unavailable("No internet, and nothing more is loaded");
@@ -1460,6 +1507,12 @@ impl ConnectDevice {
                     // Silent anyway: the best moment.
                     Some((song, at)) => self.go_on_with(spirc, &song, at),
                     None => player.play(),
+                }
+            }
+            LocalCommand::Pause if dry => {
+                // It is silent already, and does not go on with the internet.
+                if let Some(coast) = lock(&self.coast).as_mut() {
+                    coast.pause(true);
                 }
             }
             LocalCommand::Pause => player.pause(),
@@ -1499,13 +1552,23 @@ impl ConnectDevice {
                     "Spotify can do that from the next song on",
                 )));
             }
-            // Other music: the old queue is over.
-            _ => {
+            // Nobody tells when that fails.
+            LocalCommand::TakeOver => {
                 *lock(&self.coast) = None;
                 return None;
             }
+            // Other music, see `chose_other`.
+            _ => return None,
         }
         Some(Ok(()))
+    }
+
+    /// Pauses what the player plays, whoever started it.
+    fn pause_player(&self) {
+        let plays = lock(&self.playback).now().is_some_and(|now| now.playing);
+        if let Some(player) = lock(&self.player).as_ref().filter(|_| plays) {
+            player.pause();
+        }
     }
 
     fn say_goodbye(&self) {
@@ -1546,6 +1609,9 @@ impl ConnectDevice {
             PlayerEvent::Playing { .. } => {
                 self.ended.store(false, Ordering::SeqCst);
                 *lock(&self.adopting) = None;
+                if self.loads.load(Ordering::SeqCst) {
+                    *lock(&self.chosen) = None;
+                }
             }
             _ => {}
         }
@@ -1594,6 +1660,7 @@ impl ConnectDevice {
     /// Nothing is loaded in this player any more.
     fn stopped(&self) {
         *lock(&self.coast) = None;
+        *lock(&self.chosen) = None;
         *lock(&self.stop_after) = None;
         self.state.send_if_modified(|state| {
             let had = state.stops_after_song || state.context_uri.is_some();
@@ -1707,11 +1774,18 @@ impl LocalPlayer for ConnectDevice {
             if let LocalCommand::PickUp(music) = &command {
                 lock(&self.playback).chose_before(music);
             }
+            self.chose_other();
             return self.load(spirc, load).map_err(|_| gone());
         }
         let sent = match command {
             LocalCommand::Resume => spirc.play(),
-            LocalCommand::Pause => spirc.pause(),
+            LocalCommand::Pause => {
+                if !spirc.view().active {
+                    // It ignores this then, and the player may still have a song.
+                    self.pause_player();
+                }
+                spirc.pause()
+            }
             LocalCommand::Next => spirc.next(),
             LocalCommand::Previous => spirc.prev(),
             LocalCommand::Seek(ms) => spirc.set_position_ms(ms),

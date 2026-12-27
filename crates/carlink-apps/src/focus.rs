@@ -31,6 +31,8 @@ use crate::youtube::YouTubePlayer;
 #[derive(Debug, Clone, Default)]
 pub struct Wishes {
     count: Arc<AtomicU64>,
+    /// How often the sleep timer was over.
+    slept: Arc<AtomicU64>,
     /// How many are being worked on: nobody knows yet whether they fail.
     undecided: Arc<AtomicU64>,
     /// The count when music was asked to move here from the phone, until it is here.
@@ -46,6 +48,17 @@ impl Wishes {
     /// The driver chose who plays.
     pub fn note(&self) {
         self.count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The sleep timer is over: silence was wanted for now.
+    pub fn sleep(&self) {
+        self.slept.fetch_add(1, Ordering::SeqCst);
+        self.note();
+    }
+
+    /// Another count than before says that the sleep timer is over.
+    pub fn slept(&self) -> u64 {
+        self.slept.load(Ordering::SeqCst)
     }
 
     /// Music is on its way here from the phone since this count; `None`: none is.

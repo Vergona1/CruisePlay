@@ -683,12 +683,15 @@ What it can do beyond play and pause (`spotify/control.rs`):
 - **Speed of podcasts**: 80 to 200 % at the same pitch (`stretch.rs` in `vendor/librespot-playback`). Position
   and length stay those of the episode. One hour of speech takes about 14 s of one core of a PC; the Pi was not measured.
 - **Sleep timer**: after 1 to 720 minutes, or at the end of the song. It is only in memory and ends with the player.
-  Its end counts as a wish for silence: music that a call has paused does not go on after it, and the phone does not
-  take over when the last loaded song ends with it.
+  Its end counts as a wish of the driver for silence: music that a call has paused, or that waits for the internet,
+  does not go on after it, and the phone does not take over. A phone that stands in for the internet already is
+  paused when the minutes are over.
 - **Other devices** come from the connection to Spotify, and the music moves there and back. ASSUMED: never
   tried with an account. When Spotify refuses it, the list goes away until somebody else signs in.
 
-A list that cannot be had changes nothing: what played goes on, and the screen gets an error within 8 s.
+A list that cannot be had changes nothing: what played goes on, and the screen gets an error within 8 s. That is
+also so right after a new connection, while the old song still plays from the store: its queue is kept until the new
+music is there.
 
 Without internet the player goes on: while a song plays, the next 6 of its list are loaded
 (from 8 s into the song, one after the other, about 2.4 MB a minute at 320 kbit/s, in

@@ -528,9 +528,13 @@ impl SpotifyPlayer {
             Some(Sleep::At(_)) => {
                 *sleep = None;
                 drop(sleep);
-                // Also when a call has paused the music: it does not go on after that.
-                self.wishes.note();
-                let plays = player.now().is_some_and(|now| now.playing) || player.is_starting();
+                // First, or the phone goes on in place of the music here. Also when a call has
+                // paused the music: it does not go on after that.
+                self.wishes.sleep();
+                // Without internet the music may be silent now and go on later.
+                let plays = player.now().is_some_and(|now| now.playing)
+                    || player.is_starting()
+                    || player.stock().dry;
                 if plays && let Err(e) = player.send(LocalCommand::Pause) {
                     tracing::warn!(kind = e.kind(), "the sleep timer could not stop the music");
                 }
