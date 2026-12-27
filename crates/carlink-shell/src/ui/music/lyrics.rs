@@ -115,7 +115,7 @@ impl ShellApp {
         let again = match &words {
             Some(Ok(words)) if words.lines.iter().any(|l| !l.text.trim().is_empty()) => {
                 match words.timed {
-                    true => self.draw_sung(pen, a, words, now_ms),
+                    true => self.draw_sung(pen, a, words),
                     false => self.draw_text(pen, l, words),
                 }
                 if let Some(by) = &words.provider {
@@ -150,7 +150,7 @@ impl ShellApp {
     }
 
     /// Words with times: they go with the song, and a tap on a line goes there.
-    fn draw_sung(&mut self, pen: &Pen<'_>, a: &mut Vec<UiAction>, words: &Lyrics, now_ms: u64) {
+    fn draw_sung(&mut self, pen: &Pen<'_>, a: &mut Vec<UiAction>, words: &Lyrics) {
         let position = self.state.now_position_ms(crate::app::unix_ms());
         let position = position.unwrap_or(0);
         // Lines without words are rests: nothing is sung then.
@@ -220,7 +220,6 @@ impl ShellApp {
             let seen = FADES_FROM + (1.0 - FADES_FROM) * share;
             motion::shift(pen.ui, mark, down, seen);
         }
-        let _ = now_ms;
     }
 
     /// Words without times: a list to move by hand.

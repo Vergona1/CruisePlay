@@ -941,13 +941,8 @@ fn a_song_without_words_says_so_and_a_failure_can_be_repeated() {
 #[test]
 fn a_song_from_similar_songs_keeps_the_order_for_the_next_list() {
     let mut stage = page(1334, "player");
-    let shade = |stage: &mut Stage| {
-        let mark = stage.target("(\"lower\", Shuffle").center();
-        let _ = mark;
-        stage.app.song().and_then(|t| t.origin)
-    };
-    assert_eq!(shade(&mut stage), Some(MusicOrigin::List));
     let mut now = stage.app.state.now_playing.clone().expect("a song");
+    assert_eq!(now.origin, Some(MusicOrigin::List));
     now.origin = Some(MusicOrigin::Similar);
     let now = Some(now);
     stage.app.show_event(ShellEvent::NowPlaying { now });

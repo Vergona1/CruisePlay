@@ -861,20 +861,12 @@ impl ShellApp {
                 list.width(),
                 FOOT,
             );
-            self.draw_foot(ink, r, foot, sheet, &reach, now_ms);
+            self.draw_foot(ink, r, foot, sheet, &reach);
         }
     }
 
     /// Says why a list ends here, with a button that helps.
-    fn draw_foot(
-        &mut self,
-        ink: &Pen<'_>,
-        r: Rect,
-        foot: Foot,
-        sheet: &Sheet<'_>,
-        reach: &Reach,
-        now_ms: u64,
-    ) {
+    fn draw_foot(&mut self, ink: &Pen<'_>, r: Rect, foot: Foot, sheet: &Sheet<'_>, reach: &Reach) {
         if reach.misses(r) {
             return;
         }
@@ -902,7 +894,6 @@ impl ShellApp {
             }
             _ => {}
         }
-        let _ = now_ms;
     }
 
     /// Opens what a tile or a cover stands for. A song plays.
