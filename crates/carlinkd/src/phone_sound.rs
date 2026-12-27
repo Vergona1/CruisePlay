@@ -650,10 +650,11 @@ impl PhoneSound {
                 }
             } else if let Some(wishes) = stopped {
                 let at = *resume_at.get_or_insert(now + RESUME_DELAY);
-                if !plays || self.wishes.count() != wishes {
+                let undecided = self.wishes.is_undecided();
+                if !plays || (self.wishes.count() != wishes && !undecided) {
                     // Another one plays, or the driver chose something else meanwhile.
                     stopped = None;
-                } else if now >= at {
+                } else if now >= at && !undecided {
                     stopped = None;
                     if !phone.playing {
                         self.press(PhoneKey::Play);
@@ -1377,6 +1378,22 @@ mod tests {
             let (key, _) = next(&mut keys).await;
             assert_eq!(key, PhoneKey::Play);
         }
+
+        // So it does when the video that he asked for does not start.
+        state.send_replace(phone("Song"));
+        events.publish(CoreEvent::MediaInterrupted(true));
+        assert_eq!(next(&mut keys).await.0, PhoneKey::Pause);
+        let mut paused = phone("Song");
+        paused.playing = false;
+        state.send_replace(paused);
+        let video = wishes.unless_failed(async {
+            events.publish(CoreEvent::MediaInterrupted(false));
+            tokio::time::sleep(RESUME_DELAY * 3).await;
+            assert!(keys.try_recv().is_err(), "nobody knows yet");
+            Err::<(), _>(ServiceError::not_found("no video matched"))
+        });
+        assert!(video.await.is_err());
+        assert_eq!(next(&mut keys).await.0, PhoneKey::Play);
 
         // "Pause the music" to the assistant holds.
         state.send_replace(phone("Song"));
