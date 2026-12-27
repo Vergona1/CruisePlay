@@ -251,9 +251,12 @@ impl Arranging {
         !self.undo.is_empty()
     }
 
-    /// The layout to save, if it changed.
-    pub fn finish(self) -> Option<HomeLayout> {
-        (self.layout != self.saved).then_some(self.layout)
+    /// The layout to save, if it changed since the last time.
+    pub fn unsaved(&mut self) -> Option<HomeLayout> {
+        (self.layout != self.saved).then(|| {
+            self.saved = self.layout.clone();
+            self.saved.clone()
+        })
     }
 }
 
@@ -408,9 +411,12 @@ mod tests {
             [AppId::Search, AppId::Settings, AppId::Waze],
             "back at the end"
         );
+        assert!(a.unsaved().is_some());
+        assert_eq!(a.unsaved(), None, "each change once");
         a.undo();
         a.undo();
         assert_eq!(a.layout, saved);
-        assert_eq!(a.finish(), None);
+        assert_eq!(a.unsaved(), Some(saved), "taking it back is a change too");
+        assert_eq!(a.unsaved(), None);
     }
 }
