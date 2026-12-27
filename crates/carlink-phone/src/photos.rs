@@ -33,6 +33,12 @@ const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 /// A photo that was changed on the phone changes nothing in its lists, so all of them are
 /// looked at again after this time.
 const AGAIN_AFTER_S: u64 = 7 * 24 * 60 * 60;
+/// The same after a pass that was given up.
+const AFTER_GIVING_UP_S: u64 = 24 * 60 * 60;
+/// So often the phone may send nothing where it must have more, until a pass is given up.
+const MOST_EMPTY: u32 = 3;
+/// The same for cards that cannot be read: a phone with so many of them has another trouble.
+const MOST_MISSED: usize = 12;
 /// Most favourites that are asked for.
 pub const MAX_FAVOURITES: u16 = 50;
 /// So far behind the end of the known book it is given up to wait for its last slice.
@@ -65,15 +71,20 @@ pub struct Place {
     pub from: u16,
     /// In which pass. An answer that comes after another phone took over has an old one.
     pass: u32,
+    /// The second try of a card that could not be read.
+    #[serde(default)]
+    again: bool,
 }
 
 impl Place {
     /// How many cards there may be from here on.
     pub fn left(self) -> u16 {
-        match self.part {
-            Part::Favourites => MAX_FAVOURITES.saturating_sub(self.from).max(1),
+        let left = match self.part {
+            _ if self.again => 1,
+            Part::Favourites => MAX_FAVOURITES.saturating_sub(self.from),
             Part::Contacts => u16::MAX - self.from,
-        }
+        };
+        left.max(1)
     }
 }
 
@@ -118,13 +129,32 @@ struct Index {
     pass: u32,
     /// Where the pass goes on. `None`: it is over.
     at: Option<Place>,
-    /// When the last whole pass ended, seconds since 1970.
+    /// When the last pass ended, seconds since 1970.
     done_s: Option<u64>,
-    /// Cards were stepped over in this pass: nothing can be said of what it did not see.
+    /// It ended before the end of the book.
+    gave_up: bool,
+    /// The places of the cards that this pass has stepped over. They are tried once more at
+    /// its end: it may have been the radio and not the card.
+    missed: Vec<u16>,
+    /// Some cards were not read at all: nothing can be said of what this pass did not see.
     skipped: bool,
     read: Totals,
     /// By [`card_key`].
     cards: BTreeMap<String, Kept>,
+}
+
+impl Index {
+    fn new(phone: &str) -> Self {
+        Self {
+            version: VERSION,
+            phone: phone.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    fn is_of(&self, phone: &str) -> bool {
+        self.phone.eq_ignore_ascii_case(phone)
+    }
 }
 
 /// The book that the phone gave last.
@@ -137,8 +167,26 @@ struct Book {
 #[derive(Debug, Default)]
 struct State {
     index: Index,
+    /// How far another phone was asked that has given no photo yet. In memory only: until it
+    /// gives one, those of the last phone stay.
+    guest: Option<Index>,
     /// `None` until the contacts were read since the start.
     book: Option<Book>,
+    /// The number of the newest pass, of whichever phone.
+    pass: u32,
+    /// Where the phone sent nothing although there must be more, and how often in a row.
+    empty: Option<(Place, u32)>,
+    /// Counts the times when photos were new, changed or gone.
+    changes: u64,
+}
+
+impl State {
+    /// The index whose next slice is at `place`.
+    fn at(&mut self, place: Place) -> Option<&mut Index> {
+        let both = [Some(&mut self.index), self.guest.as_mut()];
+        let mut both = both.into_iter().flatten();
+        both.find(|index| index.at == Some(place))
+    }
 }
 
 /// The stored photos. One that is [`off`](Self::off) has none and asks for none.
@@ -238,9 +286,14 @@ impl PhotoStore {
             only_for_us(&dir);
             sweep(&dir, &index);
         }
+        let state = State {
+            pass: index.pass,
+            index,
+            ..State::default()
+        };
         Self {
             dir: Some(dir),
-            state: Mutex::new(State { index, book: None }),
+            state: Mutex::new(state),
             writing: Mutex::default(),
         }
     }
@@ -264,12 +317,18 @@ impl PhotoStore {
     pub fn known(&self, phone: Option<&str>) -> Known {
         let state = locked(&self.state);
         let index = &state.index;
-        if phone.is_some_and(|phone| !phone.eq_ignore_ascii_case(&index.phone)) {
+        if phone.is_some_and(|phone| !index.is_of(phone)) {
             return Known::default();
         }
         let cards = index.cards.iter();
         let cards = cards.map(|(card, kept)| (card.clone(), kept.photo.clone()));
         Known(Arc::new(cards.collect()))
+    }
+
+    /// Another number than before when photos are new, changed or gone. Whoever shows them
+    /// looks at it: a read may be dropped before it could tell anybody.
+    pub fn changes(&self) -> u64 {
+        locked(&self.state).changes
     }
 
     /// The picture file behind an address, or `None` when there is none.
@@ -307,30 +366,48 @@ impl PhotoStore {
     pub fn next(&self, phone: &str, favourites: bool, now_s: u64) -> Option<Place> {
         self.dir.as_ref()?;
         let mut state = locked(&self.state);
-        let State { index, book } = &mut *state;
+        let State {
+            index,
+            guest,
+            book,
+            pass,
+            ..
+        } = &mut *state;
         let book = book.as_ref()?;
-        if !index.phone.eq_ignore_ascii_case(phone) {
-            // Like the phone book: the one of the last phone is kept.
-            *index = Index {
-                version: VERSION,
-                phone: phone.to_owned(),
-                pass: index.pass,
-                ..Index::default()
-            };
+        if !index.is_of(phone) && index.cards.is_empty() {
+            *index = Index::new(phone);
         }
+        let index = if index.is_of(phone) {
+            *guest = None;
+            index
+        } else {
+            if guest.as_ref().is_some_and(|guest| !guest.is_of(phone)) {
+                *guest = None;
+            }
+            guest.get_or_insert_with(|| Index::new(phone))
+        };
         if index.at.is_none() {
+            let wait = if index.gave_up {
+                AFTER_GIVING_UP_S
+            } else {
+                AGAIN_AFTER_S
+            };
             // A clock that was wrong counts as a long time too.
-            let old = |done: u64| now_s.abs_diff(done) >= AGAIN_AFTER_S;
+            let old = |done: u64| now_s.abs_diff(done) >= wait;
             if index.book == book.print && !index.done_s.is_none_or(old) {
                 return None;
             }
-            index.pass = index.pass.wrapping_add(1);
+            *pass = pass.wrapping_add(1);
+            index.pass = *pass;
             index.book.clone_from(&book.print);
-            (index.read, index.skipped) = (Totals::default(), false);
+            index.read = Totals::default();
+            (index.skipped, index.gave_up) = (false, false);
+            index.missed.clear();
             index.at = Some(Place {
                 part: Part::Favourites,
                 from: 0,
                 pass: index.pass,
+                again: false,
             });
         }
         if let Some(at) = index.at.as_mut()
@@ -343,7 +420,9 @@ impl PhotoStore {
     }
 
     /// Takes in the cards from `place` on, of which `asked` were asked for, and writes them
-    /// down. `true` when a photo is new, changed or gone. Blocks.
+    /// down. `true` when a photo is new, changed or gone. The place stays the same when the
+    /// phone sent nothing although there must be more: a link that breaks can look like that.
+    /// Blocks.
     pub fn take(
         &self,
         place: Place,
@@ -355,12 +434,12 @@ impl PhotoStore {
         let Some(dir) = &self.dir else { return false };
         let _one = locked(&self.writing);
         let (mut stored, mut total) = {
-            let state = locked(&self.state);
-            if state.index.at != Some(place) {
+            let mut state = locked(&self.state);
+            let Some(index) = state.at(place) else {
                 // From a read that was given up, or of another phone.
                 return false;
-            }
-            let photos = state.index.cards.values();
+            };
+            let photos = index.cards.values();
             let stored: BTreeMap<String, u64> =
                 photos.map(|k| (k.photo.clone(), k.bytes)).collect();
             let total: u64 = stored.values().sum();
@@ -399,10 +478,36 @@ impl PhotoStore {
         }
 
         let mut state = locked(&self.state);
-        let State { index, book } = &mut *state;
-        if index.at != Some(place) {
-            return false;
+        let gives = seen.iter().any(|(_, photo)| photo.is_some());
+        if gives && let Some(guest) = state.guest.take_if(|guest| guest.at == Some(place)) {
+            // Like the phone book: only those of one phone are kept.
+            state.index = guest;
         }
+        let known = state.book.as_ref().map_or(0, |book| book.len);
+        let from = usize::from(place.from) + returned;
+        let nothing = returned == 0 && place.part == Part::Contacts && !place.again;
+        let mut gives_up = false;
+        if nothing && from < known {
+            let before = state.empty.filter(|(at, _)| *at == place);
+            let times = before.map_or(1, |(_, times)| times + 1);
+            state.empty = Some((place, times));
+            if times < MOST_EMPTY {
+                return false;
+            }
+            gives_up = true;
+        }
+        let kept = state.index.at == Some(place);
+        let State {
+            index,
+            guest,
+            book,
+            changes,
+            ..
+        } = &mut *state;
+        let index = if kept { Some(index) } else { guest.as_mut() };
+        let Some(index) = index.filter(|index| index.at == Some(place)) else {
+            return false;
+        };
         let pass = index.pass;
         let mut changed = false;
         for (card, photo) in seen {
@@ -424,26 +529,63 @@ impl PhotoStore {
         index.read.unusable += unusable;
         index.read.bytes += cost.bytes;
         index.read.ms += u64::try_from(cost.took.as_millis()).unwrap_or(u64::MAX);
-        let over = go_on(index, book.as_ref(), place, asked, returned);
+        // It says nothing of the cards that it did not send.
+        index.skipped |= returned == 0 && (place.again || gives_up);
+        let whole = returned == usize::from(asked);
+        let ends = match place.part {
+            Part::Favourites => !whole,
+            // The phone may count cards that name nobody, so its book can be longer than ours.
+            Part::Contacts => returned == 0 || (!whole && from >= known),
+        };
+        let over = gives_up || go_on(index, known, place, from, ends);
         if over {
-            changed |= finish(index, book.as_ref(), now_s);
+            changed |= finish(index, book.as_ref(), gives_up, now_s);
         }
-        self.write_down(dir, state, over);
+        *changes += u64::from(changed);
+        if kept {
+            self.write_down(dir, state, over);
+        }
         changed
     }
 
-    /// Steps over the card at `place`, which cannot be read. Blocks.
-    pub fn skip(&self, place: Place) {
+    /// Whether the cards at `place` are still those to ask for.
+    pub fn waits_at(&self, place: Place) -> bool {
+        locked(&self.state).at(place).is_some()
+    }
+
+    /// Steps over the card at `place`, which cannot be read. It is tried once more at the end
+    /// of the pass. Blocks.
+    pub fn skip(&self, place: Place, now_s: u64) {
         let Some(dir) = &self.dir else { return };
         let _one = locked(&self.writing);
         let mut state = locked(&self.state);
-        if state.index.at == Some(place) {
-            state.index.skipped = true;
-            state.index.at = Some(Place {
-                from: place.from.saturating_add(1),
-                ..place
-            });
-            self.write_down(dir, state, false);
+        let kept = state.index.at == Some(place);
+        let State {
+            index,
+            guest,
+            book,
+            changes,
+            ..
+        } = &mut *state;
+        let index = if kept { Some(index) } else { guest.as_mut() };
+        let Some(index) = index.filter(|index| index.at == Some(place)) else {
+            return;
+        };
+        if place.part == Part::Contacts && !place.again {
+            index.missed.push(place.from);
+        } else {
+            // A favourite is in the contacts too, but maybe with fewer numbers there.
+            index.skipped = true;
+        }
+        let gives_up = index.missed.len() >= MOST_MISSED;
+        index.skipped |= gives_up;
+        let known = book.as_ref().map_or(0, |book| book.len);
+        let over = gives_up || go_on(index, known, place, usize::from(place.from) + 1, false);
+        if over {
+            *changes += u64::from(finish(index, book.as_ref(), gives_up, now_s));
+        }
+        if kept {
+            self.write_down(dir, state, over);
         }
     }
 
@@ -460,51 +602,43 @@ impl PhotoStore {
     }
 }
 
-/// Moves the place behind a slice. `true` at the end of the book.
-fn go_on(
-    index: &mut Index,
-    book: Option<&Book>,
-    place: Place,
-    asked: u16,
-    returned: usize,
-) -> bool {
-    let from = usize::from(place.from) + returned;
-    let whole = returned == usize::from(asked);
-    if place.part == Part::Favourites {
-        let more = whole && from < usize::from(MAX_FAVOURITES);
-        index.at = Some(if more {
-            Place {
-                from: u16::try_from(from).unwrap_or(MAX_FAVOURITES),
-                ..place
-            }
-        } else {
-            Place {
+/// Goes on at the card `from`, or with what comes next when this part of the book `ends`
+/// before it: after the favourites the contacts, and after them the cards that were stepped
+/// over. `known` is the length of our book. `true` when nothing is left.
+fn go_on(index: &mut Index, known: usize, place: Place, from: usize, ends: bool) -> bool {
+    let (most, then) = match place.part {
+        // One card, wherever it is.
+        _ if place.again => (0, None),
+        Part::Favourites => {
+            let contacts = Place {
                 part: Part::Contacts,
                 from: 0,
                 ..place
-            }
-        });
-        return false;
-    }
-    // The phone may count cards that name nobody, so its book can be longer than ours.
-    let known = book.map_or(0, |book| book.len);
-    let end = returned == 0
-        || (!whole && from >= known)
-        || from >= (known + BEHIND_THE_END).min(MAX_CONTACTS);
-    if returned == 0 && from < known {
-        // It says nothing of the cards that it did not send.
-        index.skipped = true;
-    }
-    index.at = (!end).then(|| Place {
-        from: u16::try_from(from).unwrap_or(u16::MAX),
-        ..place
-    });
-    end
+            };
+            (MAX_FAVOURITES.into(), Some(contacts))
+        }
+        Part::Contacts => ((known + BEHIND_THE_END).min(MAX_CONTACTS), None),
+    };
+    index.at = if !ends && from < most {
+        Some(Place {
+            from: u16::try_from(from).unwrap_or(u16::MAX),
+            ..place
+        })
+    } else {
+        then.or_else(|| {
+            Some(Place {
+                from: index.missed.pop()?,
+                again: true,
+                ..place
+            })
+        })
+    };
+    index.at.is_none()
 }
 
 /// The pass is over: what it did not see is gone from the phone. `true` when there was
-/// such a photo.
-fn finish(index: &mut Index, book: Option<&Book>, now_s: u64) -> bool {
+/// such a photo. `gave_up`: it did not come to the end of the book.
+fn finish(index: &mut Index, book: Option<&Book>, gave_up: bool, now_s: u64) -> bool {
     let before = index.cards.len();
     let pass = index.pass;
     // When somebody was added or removed meanwhile the places have moved, and a card can be
@@ -512,7 +646,8 @@ fn finish(index: &mut Index, book: Option<&Book>, now_s: u64) -> bool {
     if !index.skipped && book.is_some_and(|book| book.print == index.book) {
         index.cards.retain(|_, kept| kept.pass == pass);
     }
-    index.done_s = Some(now_s);
+    (index.at, index.done_s, index.gave_up) = (None, Some(now_s), gave_up);
+    index.missed.clear();
     let Totals {
         cards,
         unusable,
@@ -525,6 +660,7 @@ fn finish(index: &mut Index, book: Option<&Book>, now_s: u64) -> bool {
         unusable,
         bytes,
         seconds = ms.div_ceil(1000),
+        all = !index.skipped,
         "photos of the contacts read"
     );
     index.cards.len() < before
@@ -540,6 +676,11 @@ fn store_file(dir: &Path, address: &str, file: &[u8]) -> bool {
     let Some(path) = file_of(dir, address) else {
         return false;
     };
+    let len = std::fs::metadata(&path).map(|m| if m.is_file() { m.len() } else { 0 });
+    if len.is_ok_and(|len| len == file.len() as u64) {
+        // From another phone, or from before a power cut: the card is spared.
+        return true;
+    }
     let written = make_folder(dir).and_then(|()| {
         fsutil::write_atomic_private(&path, file)?;
         Ok(())
@@ -841,11 +982,109 @@ pub(crate) mod tests {
         let new = store.next(OTHER_PHONE, false, NOW).unwrap();
         assert_eq!((new.part, new.from), (old.part, old.from));
         assert_eq!(store.known(Some(OTHER_PHONE)), Known::default());
+        // It gives its own, and those of the first one go.
+        let first = vec![card(&who[1], Some(2)), card(&who[2], None)];
+        assert!(store.take(new, 2, first, Cost::default(), NOW));
         assert_eq!(store.known(Some(PHONE)), Known::default());
         // The last answer of the first phone comes when the other one is asked already.
         let late = vec![card(&who[0], Some(1))];
         assert!(!store.take(old, 2, late, Cost::default(), NOW));
-        assert_eq!(store.known(None), Known::default());
+        assert_eq!(store.known(None).photo_of(&who[0]), None);
+        assert_eq!(store.known(None).photo_of(&who[1]), Some(address(2)));
+    }
+
+    #[test]
+    fn a_phone_that_gives_no_photo_costs_the_last_one_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        let who = people();
+        let store = PhotoStore::open(dir.clone());
+        store.book_is(&who);
+        let book: Vec<_> = who.iter().cloned().zip([Some(1), None, Some(2)]).collect();
+        assert!(pass(&store, &book, NOW));
+        let (known, changes) = (store.known(None), store.changes());
+        // It is asked for all of its cards, and once only.
+        let mut reads = 0;
+        while let Some(at) = store.next(OTHER_PHONE, false, NOW) {
+            let slice = who.iter().skip(at.from.into()).take(2);
+            let slice = slice.map(|who| card(who, None)).collect();
+            assert!(!store.take(at, 2, slice, Cost::default(), NOW));
+            reads += 1;
+        }
+        assert_eq!(reads, 2);
+        assert_eq!(store.known(Some(OTHER_PHONE)), Known::default());
+        // The first one is back, also after a restart: nothing is read again.
+        for store in [store, PhotoStore::open(dir.clone())] {
+            store.book_is(&who);
+            assert_eq!(store.known(Some(PHONE)), known);
+            assert_eq!(store.next(PHONE, false, NOW), None);
+            assert!(store.changes() == changes || store.changes() == 0);
+        }
+        // A file that is there is not written again.
+        let before = std::fs::metadata(dir.join(file(1))).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(store_file(&dir, &address(1), &picture(1)));
+        let after = std::fs::metadata(dir.join(file(1))).unwrap();
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    }
+
+    #[test]
+    fn nothing_in_the_middle_of_the_book_is_not_its_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = PhotoStore::open(tmp.path().join("p"));
+        let who = people();
+        store.book_is(&who);
+        let book: Vec<_> = who.iter().cloned().zip([Some(1), None, Some(2)]).collect();
+        let nothing = |at| store.take(at, 2, vec![], Cost::default(), NOW);
+        let first = store.next(PHONE, false, NOW).unwrap();
+        assert!(!nothing(first) && store.waits_at(first));
+        assert!(!nothing(first) && store.waits_at(first));
+        // It was the link: all goes on, and what was empty before does not count any more.
+        assert!(pass(&store, &book, NOW));
+        assert_eq!(store.next(PHONE, false, NOW + 6 * DAY), None);
+
+        // A phone that has nothing there each time is asked again on the next day.
+        let later = NOW + 7 * DAY;
+        let first = store.next(PHONE, false, later).unwrap();
+        for _ in 0..MOST_EMPTY {
+            assert!(store.waits_at(first));
+            store.take(first, 2, vec![], Cost::default(), later);
+        }
+        assert_eq!(store.next(PHONE, false, later + DAY / 2), None);
+        assert!(store.next(PHONE, false, later + DAY).is_some());
+        assert_eq!(store.known(None).photo_of(&who[0]), Some(address(1)));
+    }
+
+    #[test]
+    fn many_cards_that_cannot_be_read_end_the_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = PhotoStore::open(tmp.path().join("p"));
+        let who: Vec<Contact> = (0..828)
+            .map(|i| contact(&format!("Person {i}"), &format!("555 01{i:05}")))
+            .collect();
+        store.book_is(&who);
+        let mut skipped = 0;
+        while let Some(at) = store.next(PHONE, false, NOW) {
+            assert!(at.left() > 0);
+            store.skip(at, NOW);
+            skipped += 1;
+            assert!(skipped <= MOST_MISSED);
+        }
+        assert!(store.next(PHONE, false, NOW + DAY).is_some());
+        // Not for ever either behind the end of the book, and with a place from anywhere.
+        let state = || locked(&store.state);
+        for (part, from) in [(Part::Contacts, 927), (Part::Contacts, u16::MAX)] {
+            let at = store.next(PHONE, false, NOW + DAY).unwrap();
+            let at = Place { part, from, ..at };
+            state().index.at = Some(at);
+            assert!(at.left() > 0);
+            store.skip(at, NOW);
+            let again = state().index.at.unwrap();
+            assert!(again.again && again.from == from && again.left() == 1);
+            store.skip(again, NOW);
+            assert_eq!(state().index.at, None);
+            state().index.done_s = None;
+        }
     }
 
     #[test]
@@ -879,7 +1118,7 @@ pub(crate) mod tests {
         let who = people();
         // The slices of a phone that ignores the first card and the number that were asked
         // for, one that sends nothing, and one with many cards that name nobody.
-        for (n, (sends, most)) in [(3, 60), (0, 1), (2, 60)].into_iter().enumerate() {
+        for (n, (sends, most)) in [(3, 60), (0, MOST_EMPTY), (2, 60)].into_iter().enumerate() {
             let store = PhotoStore::open(tmp.path().join(n.to_string()));
             store.book_is(&who);
             let mut reads = 0;
@@ -905,9 +1144,16 @@ pub(crate) mod tests {
         assert!(pass(&store, &book, NOW));
         let later = NOW + 7 * DAY;
         let first = store.next(PHONE, false, later).unwrap();
-        store.skip(first);
-        assert_eq!(store.next(PHONE, false, later).unwrap().from, 1);
-        assert!(!pass(&store, &book, later));
+        store.skip(first, later);
+        let second = store.next(PHONE, false, later).unwrap();
+        assert_eq!(second.from, 1);
+        let slice = vec![card(&who[1], Some(2)), card(&who[2], None)];
+        store.take(second, 3, slice, Cost::default(), later);
+        // Once more at the end, on its own.
+        let last = store.next(PHONE, false, later).unwrap();
+        assert_eq!((last.from, last.left()), (0, 1));
+        store.skip(last, later);
+        assert_eq!(store.next(PHONE, false, later), None);
         assert_eq!(store.known(None).photo_of(&who[0]), Some(address(1)));
     }
 

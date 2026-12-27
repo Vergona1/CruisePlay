@@ -947,6 +947,7 @@ impl ShellApp {
             }
             ShellCommand::Call(CallCommand::FindContacts { request_id, .. }) => {
                 self.state.expected.contacts = Some(*request_id);
+                self.state.contacts_photos = self.state.phone_lists.photos;
             }
             _ => {}
         }

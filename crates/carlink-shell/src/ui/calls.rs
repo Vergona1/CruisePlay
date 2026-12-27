@@ -21,8 +21,8 @@ use crate::sizes::phone::{FACE, FACE_CELL, LEFT, PERSON_ROW};
 use crate::sizes::{CONTROL, SMALL_TEXT, frame};
 use crate::state::RecentCall;
 use crate::ui::pages::{self, Blank, Faces, Person};
-use crate::ui::people::{Steady, monogram, number_key};
-use crate::ui::phone::{contact_of, first_large, numbers_of, who};
+use crate::ui::people::{Steady, monogram, number_key, person};
+use crate::ui::phone::{first_large, numbers_of, who};
 use crate::ui::roll::{Frame, TOP_BAR};
 use crate::ui::search::rows::{self, Wait};
 use crate::ui::widgets;
@@ -261,7 +261,8 @@ impl ShellApp {
             let response = list.reach(r).map(|part| ink.hit(part, salt));
             let cx = r.center().x;
             let face = [cx, y + faces.face / 2.0, faces.face];
-            let photo = self.photos.get(photo.as_deref(), flies);
+            let whose = (name.as_str(), number.number.as_str());
+            let photo = self.photos.of(whose, [photo.as_deref(), None], flies);
             monogram(ink, face, Some(name), photo.as_ref(), response.as_ref());
             let (middle, room) = (Align2::CENTER_CENTER, wide - 32.0);
             let p = &pen.p;
@@ -327,24 +328,20 @@ impl ShellApp {
     ) -> bool {
         let call = &joined.call;
         let number = call.number.as_deref().filter(|n| !n.trim().is_empty());
-        // Whose number it is, and which of them.
-        let known = number.and_then(|n| self.book.with_number(n));
-        let known = known.and_then(|(who, which)| {
-            let contact = self.state.contacts.get(who)?;
-            Some((contact, contact.numbers.get(which)?))
-        });
-        let favourite = || {
-            let number = number?;
-            let contact = contact_of(&self.state.phone_lists.favourites, number)?;
-            let same = |n: &&PhoneNumber| number_key(&n.number) == number_key(number);
-            Some((contact, contact.numbers.iter().find(same)?))
-        };
-        let known = known.or_else(favourite);
         let theirs = call.name.as_deref().filter(|n| !n.trim().is_empty());
+        // Whose number it is, and which of them. Of two who share it the one who called; the
+        // kind of phone is the same for both.
+        let with = |name| person(&self.book, &self.state, number?, name);
+        let named = with(theirs);
+        let known = named.or_else(|| with(None));
         let letters = theirs.or(known.map(|(contact, _)| contact.name.as_str()));
-        let photo = call.photo.as_deref();
-        let photo = photo.or(known.and_then(|(contact, _)| contact.photo.as_deref()));
-        let photo = self.photos.get(photo, self.list.flies());
+        // The contact first: the address in the call can be an old one.
+        let photo = named.and_then(|(contact, _)| contact.photo.as_deref());
+        let photo = self.photos.of(
+            (letters.unwrap_or_default(), number.unwrap_or_default()),
+            [photo, call.photo.as_deref()],
+            self.list.flies(),
+        );
         let name = who(letters, number, "Unknown caller");
 
         let kind = known.map(|(_, number)| first_large(&number.label));

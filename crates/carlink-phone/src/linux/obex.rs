@@ -150,13 +150,13 @@ impl ObexBook {
     fn new(
         address: String,
         runtime_dir: PathBuf,
-        events: mpsc::Sender<HfpEvent>,
+        events: Option<mpsc::Sender<HfpEvent>>,
         photos: Arc<PhotoStore>,
     ) -> Self {
         Self {
             address,
             runtime_dir,
-            events: Some(events),
+            events,
             bus: OnceCell::new(),
             known: [None; 3],
             photos,
@@ -258,10 +258,6 @@ impl PhotoCards for ObexBook {
     ) -> ServiceResult<String> {
         let wanted = Pull::photos(place, count);
         fetch(&session.conn, session, &wanted, &self.runtime_dir).await
-    }
-
-    async fn photos_changed(&self) {
-        self.tell(HfpEvent::Photos).await;
     }
 }
 
@@ -385,7 +381,7 @@ pub(crate) async fn sync_phonebook(
             Ok(0) | Err(_) => {}
             Ok(removed) => tracing::info!(removed, "stale phone book downloads removed"),
         }
-        let mut book = ObexBook::new(address, runtime_dir, events, photos);
+        let mut book = ObexBook::new(address, runtime_dir, Some(events), photos);
         book.known = known;
         let outcomes = match pbap::read_once(&book, &folders, delay, busy).await? {
             Ok(outcomes) => outcomes,
@@ -406,18 +402,16 @@ pub(crate) async fn sync_phonebook(
 
 /// Reads the photos that are missing of the contacts of the phone `address`, a few at a
 /// time ([`photo_read::read_photos`]). `None` when a call came or the daemon stops.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_photos(
     address: String,
     runtime_dir: PathBuf,
-    events: mpsc::Sender<HfpEvent>,
     favourites: bool,
     photos: Arc<PhotoStore>,
     plays: watch::Receiver<PhoneMusicState>,
     busy: watch::Receiver<bool>,
     mut shutdown: Shutdown,
 ) -> Option<PhotosEnd> {
-    let phone = ObexBook::new(address.clone(), runtime_dir, events, Arc::clone(&photos));
+    let phone = ObexBook::new(address.clone(), runtime_dir, None, Arc::clone(&photos));
     let streams = || plays.borrow().streaming;
     let read = photo_read::read_photos(&phone, &photos, &address, favourites, streams, busy);
     let end = tokio::select! {
@@ -920,7 +914,7 @@ mod tests {
         let read =
             photo_read::read_photos(&book, &store, &address, false, || false, busy.subscribe());
         assert_eq!(read.await, Some(PhotosEnd::Done));
-        assert_eq!(told.recv().await, Some(HfpEvent::Photos));
+        assert_eq!(store.changes(), 1);
         let photo = store.known(Some(&address)).photo_of(&people[0]);
         let file = store.picture(&photo.unwrap()).await.unwrap();
         assert!(file.starts_with(&[0xff, 0xd8, 0xff]) && file.ends_with(b"JFIF"));

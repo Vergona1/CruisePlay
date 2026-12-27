@@ -223,7 +223,7 @@ impl ShellApp {
             let begins = slot == 0 || book.sections.iter().any(|s| s.first == slot);
             let r = area(LEFT, list.top + top, right - LEFT, PERSON_ROW);
             let part = open.reach(r);
-            let photo = self.photos.get(contacts[who].photo.as_deref(), flies);
+            let photo = self.photos.of_contact(&contacts[who], flies);
             let photo = photo.as_ref();
             if draw_contact(names, r, part, !begins, &contacts[who], photo, slot) {
                 tapped = Some(who);
@@ -305,8 +305,13 @@ impl ShellApp {
         let top = DETAIL_CY - high / 2.0;
         let face = [cx, top + PORTRAIT / 2.0, PORTRAIT];
         let photo = {
-            let first = contact.numbers.first().map(|n| n.number.as_str());
-            self.photo_of(contact.photo.as_deref(), first)
+            // It may have come or changed since the page was opened.
+            self.follow_book();
+            let number = contact.numbers.first().map_or("", |n| &n.number);
+            let known = people::person(&self.book, &self.state, number, Some(&contact.name));
+            let known = known.and_then(|(contact, _)| contact.photo.as_deref());
+            let urls = [known, contact.photo.as_deref()];
+            self.photos.of((&contact.name, number), urls, false)
         };
         people::monogram(pen, face, Some(&contact.name), photo.as_ref(), None);
         let cy = top + PORTRAIT + 30.0 + 31.0;
@@ -496,7 +501,7 @@ impl ShellApp {
             let r = area(room.left(), y, room.width(), row);
             let who = matches[slot];
             let contact = &self.state.contacts[who];
-            let photo = self.photos.get(contact.photo.as_deref(), flies);
+            let photo = self.photos.of_contact(contact, flies);
             let (part, photo) = (rolled.reach(r), photo.as_ref());
             if draw_contact(ink, r, part, slot > 0, contact, photo, slot) {
                 tapped = Some(who);
@@ -531,7 +536,7 @@ impl ShellApp {
     }
 
     /// Asks for the contacts that match the current filter.
-    fn search_contacts(&mut self, a: &mut Vec<UiAction>) {
+    pub(super) fn search_contacts(&mut self, a: &mut Vec<UiAction>) {
         self.ask_for_contacts(self.contact_filter.trim().to_owned(), a);
     }
 

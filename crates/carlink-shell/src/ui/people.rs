@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, Pos2, Response, Shape, TextureId};
 
-use carlink_core::Contact;
+use carlink_core::{Contact, PhoneNumber};
 
 use crate::format;
 use crate::icons::IconKind;
@@ -18,6 +18,7 @@ use crate::photos::Photo;
 use crate::screen::grid::{Pen, around};
 use crate::sizes::SMALL_TEXT;
 use crate::sizes::phone::{LETTER_HIGH, PERSON_ROW};
+use crate::state::ShellState;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
@@ -104,7 +105,7 @@ pub(super) fn monogram(
     photo: Option<&Photo>,
     press: Option<&Response>,
 ) {
-    let whole = photo.is_some_and(|photo| photo.share >= 1.0);
+    let whole = photo.is_some_and(|photo| photo.share >= 1.0 || photo.below.is_some());
     let mut ground = NOBODY[0];
     // Below a photo that is there they would show as a line around it.
     if !whole {
@@ -126,6 +127,9 @@ pub(super) fn monogram(
         ground = colours[0];
     }
     if let Some(photo) = photo {
+        if let Some(below) = &photo.below {
+            portrait(pen, [cx, cy, across], below);
+        }
         portrait(pen, [cx, cy, across], photo);
         ground = photo.ground;
     }
@@ -250,8 +254,8 @@ pub(crate) struct Book {
     pub(super) sections: Vec<Section>,
     /// All names and headings below each other.
     pub(super) height: f32,
-    /// By [`number_key`]: the contact, and which of its numbers it is.
-    by_number: HashMap<String, (usize, usize)>,
+    /// By [`number_key`]: the contacts, and which of their numbers it is.
+    by_number: HashMap<String, Vec<(usize, usize)>>,
     /// The names in small letters.
     folded: Vec<String>,
     /// Who has the name that is typed, and for which text that was worked out.
@@ -283,7 +287,7 @@ impl Book {
             for (which, number) in contact.numbers.iter().enumerate() {
                 let key = number_key(&number.number);
                 if !key.is_empty() {
-                    self.by_number.entry(key).or_insert((who, which));
+                    self.by_number.entry(key).or_default().push((who, which));
                 }
             }
         }
@@ -347,7 +351,13 @@ impl Book {
 
     /// The contact with this number, and which of its numbers it is.
     pub(super) fn with_number(&self, number: &str) -> Option<(usize, usize)> {
-        self.by_number.get(&number_key(number)).copied()
+        self.all_with(number).first().copied()
+    }
+
+    /// All contacts with this number: a family can share one.
+    fn all_with(&self, number: &str) -> &[(usize, usize)] {
+        let all = self.by_number.get(&number_key(number));
+        all.map_or(&[], Vec::as_slice)
     }
 
     /// The contacts in whose name `filter` stands.
@@ -361,6 +371,30 @@ impl Book {
         }
         self.found.as_ref().map_or(&[], |(_, found)| found)
     }
+}
+
+/// Who has this number: the contact, else the favourite, and which of their numbers it is.
+/// With a `name` only somebody who is called so. `book` has to be up to date.
+pub(super) fn person<'s>(
+    book: &Book,
+    state: &'s ShellState,
+    number: &str,
+    name: Option<&str>,
+) -> Option<(&'s Contact, &'s PhoneNumber)> {
+    let fits = |contact: &Contact| name.is_none_or(|name| contact.name == name);
+    let mut contacts = book.all_with(number).iter().filter_map(|(who, which)| {
+        let contact = state.contacts.get(*who)?;
+        Some((contact, contact.numbers.get(*which)?))
+    });
+    contacts.find(|(contact, _)| fits(contact)).or_else(|| {
+        let key = number_key(number);
+        let favourites = state.phone_lists.favourites.iter();
+        let mut favourites = favourites.filter(|c| !key.is_empty() && fits(c));
+        favourites.find_map(|contact| {
+            let mut numbers = contact.numbers.iter();
+            Some((contact, numbers.find(|n| number_key(&n.number) == key)?))
+        })
+    })
 }
 
 /// The letters of the strip beside a long phone book, and their places among `A` to
@@ -411,8 +445,8 @@ mod tests {
     use crate::screen::{PhoneTab, Screen};
     use crate::theme::contrast;
     use crate::ui::testing::demo_sized;
-    use carlink_core::ipc::ShellEvent;
-    use carlink_core::{CallState, CallStatus, PhoneNumber, contact_photo};
+    use carlink_core::ipc::{ShellCommand, ShellEvent};
+    use carlink_core::{CallState, CallStatus, contact_photo};
     use eframe::App as _;
     use egui::{Rect, vec2};
 
@@ -733,6 +767,148 @@ mod tests {
             let seen = stage.draw(vec![]);
             assert!(seen.photos.iter().all(|(_, share)| *share == 1.0));
             assert!(seen.photos.len() >= 4);
+        }
+    }
+
+    /// Mom has a photo, and Dad has none and shares a number with her.
+    fn family(app: &mut ShellApp) {
+        app.open(Screen::Phone);
+        app.state.expected.contacts = None;
+        app.state.phone_lists.favourites.clear();
+        app.state.phone_lists.calls.clear();
+        let mom = Contact {
+            photo: crate::demo::photos::of("Mom"),
+            ..contact("Mom", "5125550100")
+        };
+        let mut dad = contact("Dad", "5125550100");
+        dad.numbers.extend(contact("", "5125550101").numbers);
+        app.state.contacts = vec![mom, dad];
+    }
+
+    fn family_call(name: &str, photo: Option<String>) -> CallState {
+        CallState {
+            phone_connected: true,
+            status: CallStatus::Active,
+            name: Some(name.into()),
+            number: Some("5125550100".into()),
+            photo,
+            ..CallState::default()
+        }
+    }
+
+    #[test]
+    fn who_shares_a_number_does_not_share_the_photo() {
+        type Set = fn(&mut ShellApp, &str);
+        let places: [(&str, Set); 3] = [
+            ("call", |app, name| {
+                app.show_event(ShellEvent::Call(family_call(name, None)));
+            }),
+            ("contact", |app, name| {
+                let mut all = app.state.contacts.iter();
+                app.contact_shown = all.find(|c| c.name == name).cloned();
+            }),
+            ("recent call", |app, name| {
+                app.stack.phone = PhoneTab::Recents;
+                app.state.phone_lists.calls = vec![carlink_core::CallRecord {
+                    name: Some(name.into()),
+                    number: Some("5125550100".into()),
+                    ..Default::default()
+                }];
+                app.state.recent_calls.clear();
+            }),
+        ];
+        for (what, set) in places {
+            for (name, photos) in [("Mom", 1), ("Dad", 0)] {
+                let mut stage = Stage::new(1334, |app| {
+                    family(app);
+                    set(app, name);
+                });
+                let seen = stage.rest();
+                assert!(says(&seen, name), "{what} {name}: {:?}", seen.words);
+                assert_eq!(seen.photos.len(), photos, "{what} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_recent_call_has_the_photo_that_the_contact_has_now() {
+        let mut stage = Stage::new(1334, |app| {
+            family(app);
+            app.stack.phone = PhoneTab::Recents;
+            app.state.recent_calls.clear();
+            // The daemon does not have this one any more.
+            let gone = contact_photo::address(&[0xAB; contact_photo::HASH_BYTES]);
+            let mut call = family_call("Mom", Some(gone));
+            app.show_event(ShellEvent::Call(call.clone()));
+            call.status = CallStatus::Idle;
+            app.show_event(ShellEvent::Call(call));
+        });
+        let seen = stage.rest();
+        assert!(says(&seen, "Mom"), "{:?}", seen.words);
+        assert_eq!(seen.photos.len(), 1);
+    }
+
+    #[test]
+    fn photos_that_come_later_reach_the_contacts_that_are_open() {
+        let mut stage = Stage::new(1334, |app| {
+            app.open(Screen::Phone);
+            app.stack.phone = PhoneTab::Contacts;
+        });
+        stage.rest();
+        for contact in &mut stage.app.state.contacts {
+            contact.photo = None;
+        }
+        assert!(stage.rest().photos.is_empty());
+        let moved = stage.app.state.contacts_changed;
+        let mut lists = stage.app.state.phone_lists.clone();
+        lists.photos += 1;
+        stage.app.show_event(ShellEvent::PhoneLists(lists));
+        assert!(!stage.rest().photos.is_empty());
+        assert_eq!(stage.app.state.contacts_changed, moved);
+        // It is asked once.
+        stage.app.sent.clear();
+        stage.rest();
+        let asks = |c: &ShellCommand| {
+            matches!(
+                c,
+                ShellCommand::Call(carlink_core::ipc::CallCommand::FindContacts { .. })
+            )
+        };
+        assert!(!stage.app.sent.iter().any(asks));
+    }
+
+    #[test]
+    fn a_photo_that_changes_shows_no_letters() {
+        let mut stage = Stage::new(1334, |app| app.open(Screen::Phone));
+        stage.app.motion.set_instant(false);
+        let before = stage.rest();
+        assert!(!says(&before, "AD"));
+        stage.app.state.phone_lists.favourites[0].photo = crate::demo::photos::of("Kira Sample");
+        let mut comes = false;
+        for _ in 0..60 {
+            let seen = stage.draw(vec![]);
+            assert!(!says(&seen, "AD"));
+            comes |= seen.photos.len() > before.photos.len();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(comes, "one over the other");
+        assert_eq!(stage.draw(vec![]).photos.len(), before.photos.len());
+    }
+
+    #[test]
+    fn the_photo_on_the_small_card_begins_where_the_button_does() {
+        for width in [1334, 1920] {
+            let mut stage = Stage::new(width, |app| {
+                let waze = carlink_core::AppId::Waze;
+                app.show_event(ShellEvent::Foreground { app: waze });
+                call(app, CallStatus::Incoming, None);
+            });
+            let seen = stage.rest();
+            let button = crate::ui::overlay::small_card_button(&stage.app.layout(width, 882));
+            let photo = seen.photos[0].0;
+            // The soft edge is half a pixel.
+            let off = (photo.left() + 0.5 - button.left()).abs();
+            assert!(off < 1.0, "{width}: {photo:?} {button:?}");
         }
     }
 

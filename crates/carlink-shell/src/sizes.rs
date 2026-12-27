@@ -333,8 +333,8 @@ pub mod phone {
     pub const PARTY: f32 = 164.0;
     pub const PARTY_CY: f32 = 202.0;
     /// The same above a name on two lines.
-    pub const PARTY_LOW: f32 = 144.0;
-    pub const PARTY_LOW_CY: f32 = 192.0;
+    pub const PARTY_LOW: f32 = 128.0;
+    pub const PARTY_LOW_CY: f32 = 184.0;
     /// Diameter of a key beside a call.
     pub const KEY: f32 = 130.0;
     /// Diameter of a key of the dial pad.

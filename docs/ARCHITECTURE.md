@@ -1375,7 +1375,9 @@ another phone connects. A call without a name gets it from the contacts, else fr
 `Telephony::all_contacts` is the whole book for the screen, while `find_contacts("")` finds nobody, so that
 nobody is called by mistake. The photos of the contacts are read later and a few at a time, whenever the phone has nothing else to do
 ([how](../crates/carlink-phone/README.md#photos-of-the-contacts)). `carlinkd` answers `MusicCommand::Picture` for a `contact-photo:` address from
-`Phone::photos` and never passes one to the music player. The time of a call has no zone: the shell reads it as its own local time, and
+`Phone::photos` and never passes one to the music player. `PhoneLists::photos` is another number when photos of the
+contacts have changed: the shell asks for the contacts again then. A photo is given only to a call or favourite with the name
+and the number of the contact. The time of a call has no zone: the shell reads it as its own local time, and
 finds its own record of the same call in the history. The phone may be in another zone: half hours between the
 two clocks count only when at least two calls agree on them. `CallState::phone` changes when another phone
 connects; the shell then drops the calls it has seen itself.

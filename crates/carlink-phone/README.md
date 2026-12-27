@@ -215,26 +215,29 @@ had one, as JPEG with 13 to 46 kB of base64, and about 100 kB took 1 s. That mus
 holes with the numbers of the table is ASSUMED.
 
 A slice that fails is asked for again after 30 s with fewer cards, and one card that cannot be
-read is stepped over. A phone that refuses, or fails five times in a row, is asked again after
-5, 15 and then every 60 min. None of this changes `CallState::contacts` or the pauses of the
-lists.
+read is stepped over and tried once more at the end. A phone that refuses, fails five times in
+a row, or sends nothing in the middle of its book is asked again after 5, 15 and then every
+60 min. After three times nothing at the same place, or 12 cards that cannot be read, the pass
+is given up until the next day. None of this changes `CallState::contacts` or the pauses of
+the lists.
 
 After each slice the photos and the place of the next one are on the card, so a start goes on
 where the power went. Once all were read, they are read again when somebody in the book is
 new, gone or changed, and after a week at the latest: a photo that was changed on the phone
 changes nothing in its lists. The end of a pass is one line in the log, "photos of the contacts
-read", with counts, bytes and seconds.
+read", with counts, bytes and seconds; `all=false` when some cards could not be read.
 
 They are kept in `contact-photos` beside `contacts_cache_path`, each under the hash of its file,
 and `index.json` says which card (a hash of name and numbers) has which. Only JPEG and PNG up to 150 KiB
 are taken, and 32 MiB together. An address in place of a photo is ignored: nothing is ever
 fetched. In every other respect they are treated like the phone book cache: those of the last
-phone are kept, also when it is forgotten in Settings, until another one gives its own. There is
+phone are kept, also when it is forgotten in Settings, until another one gives its first photo. There is
 no good copy of them, and `uninstall.sh --purge` removes them. While another phone is
 connected they are not shown.
 
 `Contact`, `CallRecord` and `CallState` carry the address of the photo, and `Phone::photos` has
-the file. New ones are shown together, every 30 s at most.
+the file. New ones are shown together, every 30 s at most. A call or favourite gets the photo of
+a contact only when name and number fit; a call without a name, by the number.
 
 The download waits for the transfer's `PropertiesChanged` signals.
 obexd removes the transfer object as it completes, so a status poll (every

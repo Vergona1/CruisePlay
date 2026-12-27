@@ -6,10 +6,11 @@
 //! What came from the phone is not trusted: it has the limits of the covers.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use base64::Engine as _;
-use carlink_core::contact_photo;
+use carlink_core::{Contact, contact_photo};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use image::RgbImage;
 use image::imageops::{self, FilterType};
@@ -42,6 +43,8 @@ pub struct Photo {
     pub ground: Color32,
     /// How much one sees of it. It has just come when that is less than all.
     pub share: f32,
+    /// The one of the same person that was there before, while this one comes.
+    pub below: Option<Box<Photo>>,
 }
 
 impl std::fmt::Debug for Photo {
@@ -95,6 +98,8 @@ struct Unpacked {
 /// The photos by address.
 pub struct Photos {
     entries: HashMap<String, Entry>,
+    /// The address of the photo that was seen last of somebody, by a hash of who it is.
+    last: HashMap<u64, String>,
     done: (Sender<Unpacked>, Receiver<Unpacked>),
     /// Wakes the screen when one is unpacked.
     ctx: Option<Context>,
@@ -112,6 +117,7 @@ impl Default for Photos {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            last: HashMap::new(),
             done: channel(),
             ctx: None,
             now: 0,
@@ -149,7 +155,72 @@ impl Photos {
             self.edges = edges;
             // They are asked for again in the size of this screen.
             self.entries.clear();
+            self.last.clear();
         }
+    }
+
+    /// The photo of somebody, who has this name and number where it is shown: at the first
+    /// of these addresses, or at the second one when that could not be had. One that was
+    /// changed stays until the new one is there.
+    pub fn of(
+        &mut self,
+        who: (&str, &str),
+        urls: [Option<&str>; 2],
+        flying: bool,
+    ) -> Option<Photo> {
+        let mut hasher = DefaultHasher::new();
+        who.hash(&mut hasher);
+        let who = hasher.finish();
+        let mut urls = urls.into_iter().flatten();
+        let Some(first) = urls.next() else {
+            self.last.remove(&who);
+            return None;
+        };
+        let other = urls.next().filter(|_| self.has_failed(first));
+        let url = other.unwrap_or(first);
+        match self.get(Some(url), flying) {
+            Some(photo) if photo.share >= 1.0 => {
+                if self.last.get(&who).is_none_or(|last| last != url) {
+                    if self.last.len() >= KNOWN {
+                        self.last.clear();
+                    }
+                    self.last.insert(who, url.to_owned());
+                }
+                Some(photo)
+            }
+            Some(photo) => {
+                let below = self.before(who, url).map(Box::new);
+                Some(Photo { below, ..photo })
+            }
+            None if self.has_failed(url) => {
+                self.last.remove(&who);
+                None
+            }
+            None => self.before(who, url),
+        }
+    }
+
+    /// The photo of a contact.
+    pub fn of_contact(&mut self, contact: &Contact, flying: bool) -> Option<Photo> {
+        let number = contact.numbers.first().map_or("", |n| &n.number);
+        let urls = [contact.photo.as_deref(), None];
+        self.of((&contact.name, number), urls, flying)
+    }
+
+    fn has_failed(&self, url: &str) -> bool {
+        let entry = self.entries.get(url);
+        entry.is_some_and(|entry| matches!(entry.slot, Slot::Failed(_)))
+    }
+
+    /// The photo that was seen of `who` before the one at `url`, if it is still there.
+    fn before(&mut self, who: u64, url: &str) -> Option<Photo> {
+        let last = self.last.get(&who).filter(|last| *last != url)?;
+        let entry = self.entries.get_mut(last)?;
+        let Slot::Ready(photo, _) = &entry.slot else {
+            return None;
+        };
+        entry.seen = self.frame;
+        Some(photo.clone())
     }
 
     /// The photo at this address, or `None` while it is not there. Asking for it is what
@@ -303,6 +374,7 @@ impl Photos {
                         small: load(images.small),
                         ground: images.ground,
                         share: 1.0,
+                        below: None,
                     };
                     Slot::Ready(photo, now_ms)
                 }
@@ -510,6 +582,48 @@ mod tests {
         let seen = draw(&mut photos, 9_999, &all[all.len() - KEPT..]);
         assert!(seen.iter().all(Option::is_some));
         assert!(draw(&mut photos, 9_999, &all[..1])[0].is_none());
+    }
+
+    #[test]
+    fn a_changed_photo_takes_the_place_of_the_old_one() {
+        let (ctx, mut photos) = (Context::default(), Photos::default());
+        let (old, new) = (url(1), url(2));
+        let mom = ("Mom", "555 0100");
+        let of = |photos: &mut Photos, now, who, urls: [&str; 2]| {
+            photos.begin(now, 1.0, false);
+            let photo = photos.of(who, urls.map(Some), false);
+            for url in photos.due(now) {
+                let grey = RgbImage::from_pixel(4, 4, Rgb([9; 3]));
+                let data = encoded(&grey).filter(|_| url != self::url(3));
+                photos.answer(url, data, now);
+            }
+            receive(photos, &ctx, now);
+            photo.map(|p| (p.large.id(), p.share, p.below.is_some()))
+        };
+        assert_eq!(of(&mut photos, 1, mom, [&old, &old]), None);
+        let whole = of(&mut photos, 1_000, mom, [&old, &old]).expect("ready");
+        assert_eq!((whole.1, whole.2), (1.0, false));
+        // The new one is on its way, then it comes over the old one.
+        assert_eq!(of(&mut photos, 2_000, mom, [&new, &new]), Some(whole));
+        let comes = of(&mut photos, 2_050, mom, [&new, &new]).expect("ready");
+        assert!(comes.0 != whole.0 && comes.1 < 1.0 && comes.2);
+        let there = of(&mut photos, 3_000, mom, [&new, &new]).expect("ready");
+        assert_eq!(there, (comes.0, 1.0, false));
+        // Nobody else gets it meanwhile.
+        let dad = ("Dad", "555 0100");
+        assert_eq!(of(&mut photos, 4_000, dad, [&url(4), &url(4)]), None);
+        // One that cannot be had: the other address, else the letters.
+        assert_eq!(
+            of(&mut photos, 5_000, mom, [&url(3), &new]),
+            Some(there),
+            "until that is known"
+        );
+        assert_eq!(of(&mut photos, 5_050, mom, [&url(3), &new]), Some(there));
+        assert_eq!(of(&mut photos, 5_100, mom, [&url(3), &url(3)]), None);
+        // Without an address there is no photo, also not the last one.
+        of(&mut photos, 6_000, mom, [&new, &new]).expect("ready");
+        assert!(photos.of(mom, [None, None], false).is_none());
+        assert_eq!(of(&mut photos, 6_050, mom, [&url(5), &url(5)]), None);
     }
 
     #[test]

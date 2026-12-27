@@ -22,7 +22,7 @@ use crate::sizes::{CONTROL, HERO_TWO_LINES, TOUCH_GAP, frame, lists};
 use crate::theme::{self, Palette};
 use crate::ui::dial_pad::key_ground;
 use crate::ui::pages;
-use crate::ui::people::monogram;
+use crate::ui::people::{monogram, person};
 use crate::ui::roll::List;
 use crate::ui::search::rows;
 use crate::ui::widgets::{self, Look};
@@ -45,7 +45,7 @@ const CALL_KEYS_TOP: f32 = 216.0;
 const KEYS_RIGHT: f32 = LEFT + KEY_PITCH.x * 2.0 + KEY;
 /// Height of the name of a call on one line and on two, below the picture.
 const NAME_CY: f32 = 334.0;
-const LONG_NAME_CY: [f32; 2] = [308.0, 366.0];
+const LONG_NAME_CY: [f32; 2] = [294.0, 350.0];
 /// Height of the time below it.
 const TIME_CY: f32 = 418.0;
 const LONG_TIME_CY: f32 = 424.0;
@@ -73,6 +73,9 @@ impl ShellApp {
         let pen = &Pen::new(ui, l, p);
         if self.contact_filter_open {
             return self.draw_contact_filter(pen, l, a, in_call, now_ms);
+        }
+        if self.state.contacts_have_new_photos() {
+            self.search_contacts(a);
         }
         if let Some(call) = self.guard.dialled().cloned() {
             // The phone has not said yet that it calls.
@@ -174,7 +177,8 @@ impl ShellApp {
         let side = area(left, 0.0, rows::right(&pen.g) - left, pen.g.height);
         let now = self.motion.now();
 
-        let photo = self.photo_of(call.photo.as_deref(), call.number.as_deref());
+        let (name, number) = (call.name.as_deref(), call.number.as_deref());
+        let photo = self.photo_of(call.photo.as_deref(), name, number);
         draw_party(pen, side, call, photo.as_ref());
         let (row, quiet) = if call.status == CallStatus::Incoming {
             // One answer is enough, however long the phone takes.
@@ -271,19 +275,20 @@ impl ShellApp {
 }
 
 impl ShellApp {
-    /// The photo at `own`, else the one of the contact with this number.
-    pub(super) fn photo_of(&mut self, own: Option<&str>, number: Option<&str>) -> Option<Photo> {
-        if own.is_some() {
-            return self.photos.get(own, false);
-        }
-        let number = number.filter(|n| !n.trim().is_empty())?;
+    /// The photo of the other side of a call: the one at `own`, else that of the contact with
+    /// this number, who has to be the one with the `name` if there is one.
+    pub(super) fn photo_of(
+        &mut self,
+        own: Option<&str>,
+        name: Option<&str>,
+        number: Option<&str>,
+    ) -> Option<Photo> {
         self.follow_book();
-        let (contacts, lists) = (&self.state.contacts, &self.state.phone_lists);
-        let known = self.book.with_number(number);
-        let known = known.and_then(|(who, _)| contacts.get(who)?.photo.as_deref());
-        let known = known
-            .or_else(|| contact_of(&lists.favourites, number).and_then(|c| c.photo.as_deref()));
-        self.photos.get(known, false)
+        let name = name.filter(|n| !n.trim().is_empty());
+        let known = number.and_then(|n| person(&self.book, &self.state, n, name));
+        let known = known.and_then(|(contact, _)| contact.photo.as_deref());
+        let who = (name.unwrap_or_default(), number.unwrap_or_default());
+        self.photos.of(who, [own, known], false)
     }
 
     /// Who has this number, as far as it is known here.

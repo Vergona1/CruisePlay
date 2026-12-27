@@ -342,6 +342,8 @@ pub struct ShellState {
     pub recent_calls: VecDeque<RecentCall>,
     /// Favourites and call history of the phone.
     pub phone_lists: PhoneLists,
+    /// [`PhoneLists::photos`] when the contacts were asked for last.
+    pub contacts_photos: u64,
     asked: Asked,
     /// Latest contact search results.
     pub contacts: Vec<Contact>,
@@ -426,6 +428,7 @@ impl Default for ShellState {
             phone: 0,
             recent_calls: VecDeque::new(),
             phone_lists: PhoneLists::default(),
+            contacts_photos: 0,
             asked: Asked::default(),
             declined: false,
             contacts: Vec::new(),
@@ -689,6 +692,11 @@ impl ShellState {
         self.phone_lists = lists;
     }
 
+    /// Photos have changed since the contacts were asked for.
+    pub(crate) fn contacts_have_new_photos(&self) -> bool {
+        self.call.phone_connected && self.phone_lists.photos != self.contacts_photos
+    }
+
     /// Somebody has just asked for the lists of the phone.
     pub fn ask_lists(&mut self, now_ms: u64) {
         self.asked = Asked {
@@ -748,7 +756,7 @@ impl ShellState {
                 last.number = last.number.take().or_else(|| call.number.clone());
                 // The photo is only right for the one whose name it is.
                 if last.number == call.number {
-                    last.photo = last.photo.take().or_else(|| call.photo.clone());
+                    last.photo = call.photo.clone().or_else(|| last.photo.take());
                 }
             }
         }

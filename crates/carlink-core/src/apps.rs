@@ -927,6 +927,9 @@ pub struct PhoneLists {
     pub favourites_asked: bool,
     /// The same for the history.
     pub calls_asked: bool,
+    /// Another number when photos of the contacts are new, changed or gone: whoever shows
+    /// the contacts asks for them again then.
+    pub photos: u64,
 }
 
 impl PhoneLists {

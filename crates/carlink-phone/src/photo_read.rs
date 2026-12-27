@@ -38,7 +38,7 @@ const WITH_MUSIC: Pace = Pace {
 const HOLD: Duration = Duration::from_secs(3);
 /// Pause after a slice that failed.
 const AFTER_FAILURE: Duration = Duration::from_secs(30);
-/// Slices that fail in a row before the phone is left in peace for longer.
+/// Failures in a row before the phone is left in peace for longer.
 const MOST_FAILURES: u32 = 5;
 
 /// What is needed of a phone beside its [`Lists`].
@@ -51,8 +51,6 @@ pub trait PhotoCards: Lists {
         place: Place,
         count: u16,
     ) -> ServiceResult<String>;
-    /// Hands on that some photos in the store are new, changed or gone.
-    async fn photos_changed(&self);
 }
 
 fn unix_s() -> u64 {
@@ -118,13 +116,13 @@ async fn read_slices<P: PhotoCards>(
                     took: began.elapsed(),
                 };
                 let to = Arc::clone(store);
-                let taken = tokio::task::spawn_blocking(move || {
-                    to.take(place, count, parse_photo_cards(&text), cost, unix_s())
+                let stays = tokio::task::spawn_blocking(move || {
+                    to.take(place, count, parse_photo_cards(&text), cost, unix_s());
+                    to.waits_at(place)
                 });
-                match taken.await {
-                    Ok(true) => phone.photos_changed().await,
-                    Ok(false) => {}
-                    Err(_) => break PhotosEnd::Failed(Reason::Other),
+                if stays.await.unwrap_or(true) {
+                    // It sent nothing in the middle of its book. Later it may again.
+                    break PhotosEnd::Failed(Reason::Other);
                 }
                 failures = 0;
                 most = most.saturating_mul(2).min(QUIET.cards);
@@ -134,19 +132,22 @@ async fn read_slices<P: PhotoCards>(
                 // Also when it was too large: the phone may still be sending.
                 phone.close(open).await;
                 let why = pbap::reason(&e);
-                if pbap::is_too_large(&e) {
-                    pause = pace().pause;
-                } else {
-                    failures += 1;
-                    let of_a_card = matches!(why, Reason::Timeout | Reason::Other);
-                    if !of_a_card || failures >= MOST_FAILURES {
-                        break PhotosEnd::Failed(why);
-                    }
-                    pause = AFTER_FAILURE;
+                let too_large = pbap::is_too_large(&e);
+                // Asking for less helps there. When it does not, the phone sends more than it
+                // was asked for, and that each time.
+                failures += u32::from(!too_large || count == 1);
+                let of_a_card = too_large || matches!(why, Reason::Timeout | Reason::Other);
+                if !of_a_card || failures >= MOST_FAILURES {
+                    break PhotosEnd::Failed(why);
                 }
+                pause = if too_large {
+                    pace().pause
+                } else {
+                    AFTER_FAILURE
+                };
                 if count == 1 {
                     let to = Arc::clone(store);
-                    let _ = tokio::task::spawn_blocking(move || to.skip(place)).await;
+                    let _ = tokio::task::spawn_blocking(move || to.skip(place, unix_s())).await;
                 }
                 most = (count / 4).max(1);
             }
@@ -192,6 +193,12 @@ mod tests {
         refuses: Option<&'static str>,
         /// The place of a card that breaks the link when it is asked for.
         poison: Option<usize>,
+        /// So many reads fail at the beginning.
+        bad: usize,
+        /// Reads that bring nothing, counted from 0.
+        empty_at: Vec<usize>,
+        /// A call comes with the end of each read.
+        calls: Option<watch::Sender<bool>>,
         /// Bytes that a slice may have.
         limit: usize,
         /// How long one slice takes.
@@ -203,7 +210,6 @@ mod tests {
         refused: AtomicU32,
         /// Sessions that are open now. One that is dropped is closed too.
         open: Arc<AtomicU32>,
-        news: AtomicU32,
         /// How often a session or a list was asked for while another session was open.
         overlaps: AtomicU32,
         /// The favourites are not shared.
@@ -234,6 +240,9 @@ mod tests {
                 favourites: vec![],
                 refuses: None,
                 poison: None,
+                bad: 0,
+                empty_at: vec![],
+                calls: None,
                 limit: usize::MAX,
                 takes: secs(1),
                 asked: Mutex::default(),
@@ -241,7 +250,6 @@ mod tests {
                 opened: AtomicU32::new(0),
                 refused: AtomicU32::new(0),
                 open: Arc::default(),
-                news: AtomicU32::new(0),
                 overlaps: AtomicU32::new(0),
                 no_favourites: AtomicBool::new(false),
             }
@@ -318,8 +326,18 @@ mod tests {
     impl PhotoCards for Phone {
         async fn fetch_photos(&self, _: &Session, at: Place, n: u16) -> ServiceResult<String> {
             let asked = (self.now(), at.part, at.from, n);
+            let nth = self.asked.lock().unwrap().len();
             self.asked.lock().unwrap().push(asked);
             tokio::time::sleep(self.takes).await;
+            if nth < self.bad {
+                return Err(ServiceError::backend(DROPPED));
+            }
+            if self.empty_at.contains(&nth) {
+                return Ok(String::new());
+            }
+            if let Some(calls) = &self.calls {
+                calls.send_replace(true);
+            }
             let all: Vec<usize> = match at.part {
                 Part::Favourites => self.favourites.clone(),
                 Part::Contacts => (0..self.photos.len()).collect(),
@@ -337,9 +355,6 @@ mod tests {
                 return Err(pbap::too_large());
             }
             Ok(text)
-        }
-        async fn photos_changed(&self) {
-            self.news.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -419,7 +434,7 @@ mod tests {
         assert!(b.complete());
         assert_eq!(b.phone.opened.load(Ordering::SeqCst), 1);
         assert_eq!(b.phone.open.load(Ordering::SeqCst), 0);
-        assert!(b.phone.news.load(Ordering::SeqCst) <= 4, "once a slice");
+        assert!((1..=4).contains(&b.store.changes()), "once a slice");
         // Nothing is asked for a second time.
         assert_eq!(b.job().await, Some(PhotosEnd::Done));
         assert_eq!(b.phone.slices().len(), 4);
@@ -541,9 +556,70 @@ mod tests {
         b.change(|phone| phone.poison = Some(0));
         // Fewer and fewer, until the one that is to blame is alone.
         assert_eq!(b.job().await, Some(PhotosEnd::Done));
-        let slices = [(0, 25), (0, 6), (0, 1), (1, 1), (2, 2), (4, 4)];
+        // At the end it gets a second chance.
+        let slices = [(0, 25), (0, 6), (0, 1), (1, 1), (2, 2), (4, 4), (0, 1)];
         let slices = slices.map(|(from, count)| (Contacts, from, count));
         assert_eq!(b.phone.slices()[1..], slices);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_answer_in_the_middle_is_asked_for_again() {
+        let mut phone = Phone::new(300);
+        phone.empty_at = vec![1];
+        let b = Bench::new(phone);
+        assert_eq!(b.job().await, Some(PhotosEnd::Failed(Reason::Other)));
+        assert!(!b.complete());
+        assert_eq!(b.job().await, Some(PhotosEnd::Done));
+        assert!(b.complete());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_that_is_bad_for_a_while_costs_nobody_the_photo() {
+        let mut phone = Phone::new(100);
+        phone.bad = 4;
+        phone.no_favourites = true.into();
+        let b = Bench::new(phone);
+        assert_eq!(b.job().await, Some(PhotosEnd::Done));
+        assert!(b.complete());
+        let slices = b.phone.slices();
+        assert_eq!(
+            slices[slices.len() - 2..],
+            [(Contacts, 1, 1), (Contacts, 0, 1)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_that_sends_too_much_each_time_is_left_in_peace() {
+        let mut phone = Phone::new(828);
+        phone.limit = 0;
+        let b = Bench::new(phone);
+        let mut jobs = 0;
+        while b.job().await != Some(PhotosEnd::Done) {
+            jobs += 1;
+            assert!(jobs < 5);
+        }
+        let asked = b.phone.slices().len();
+        assert!(asked < 30, "{asked}");
+        assert_eq!(b.job().await, Some(PhotosEnd::Done));
+        assert_eq!(b.phone.slices().len(), asked);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_stored_when_a_call_came_can_be_seen_in_the_store() {
+        let mut phone = Phone::new(10);
+        let busy = watch::Sender::new(false);
+        phone.calls = Some(busy.clone());
+        phone.no_favourites = true.into();
+        let mut b = Bench::new(phone);
+        b.busy = busy;
+        assert_eq!(b.job().await, None);
+        // The slice is still being written.
+        while b.photos().iter().all(Option::is_none) {
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+                .await
+                .unwrap();
+        }
+        assert_eq!(b.store.changes(), 1);
     }
 
     /// The reader with this phone, and lists that take a second.

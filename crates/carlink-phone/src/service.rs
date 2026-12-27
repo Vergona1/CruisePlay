@@ -405,8 +405,8 @@ struct Actor {
     /// The stored photos of the contacts, and which of them can be shown now.
     store: Arc<PhotoStore>,
     photos: Known,
-    /// There are others in the store since then, and when they were shown last.
-    photos_new: bool,
+    /// [`PhotoStore::changes`] when they were shown last, and when that was.
+    photos_seen: u64,
     photos_at: Option<Instant>,
     /// `CallState::phone`.
     phone: u64,
@@ -492,9 +492,9 @@ pub fn spawn(
         contacts: (ContactsRead::NotYet, None),
         lists: lists_tx,
         lists_of: None,
+        photos_seen: photos.changes(),
         store: photos,
         photos: known,
-        photos_new: false,
         photos_at: None,
         phone: 0,
         route: Route::default(),
@@ -1073,11 +1073,6 @@ impl Actor {
                 });
                 return;
             }
-            HfpEvent::Photos => {
-                self.photos_new = true;
-                self.show_new_photos();
-                return;
-            }
             HfpEvent::NoPhoneBook(why) => {
                 self.contacts.0 = why;
                 self.change_lists(|lists| lists.contacts_asked = false);
@@ -1112,7 +1107,12 @@ impl Actor {
                     self.lists_of = Some(address.clone());
                     // The time, so that it is another one after a restart too.
                     self.phone = unix_ms().max(self.phone + 1);
-                    self.change_lists(|lists| *lists = PhoneLists::default());
+                    self.change_lists(|lists| {
+                        *lists = PhoneLists {
+                            photos: lists.photos,
+                            ..PhoneLists::default()
+                        };
+                    });
                     // Nor are the photos.
                     self.show_photos();
                 }
@@ -1191,9 +1191,10 @@ impl Actor {
 
     /// Shows what has come into the store, unless something was shown just now.
     fn show_new_photos(&mut self) {
+        let there = self.store.changes();
         let soon = self.photos_at.is_some_and(|at| at.elapsed() < PHOTOS_EVERY);
-        if self.photos_new && !soon {
-            (self.photos_new, self.photos_at) = (false, Some(Instant::now()));
+        if there != self.photos_seen && !soon {
+            (self.photos_seen, self.photos_at) = (there, Some(Instant::now()));
             self.show_photos();
         }
     }
@@ -1201,9 +1202,16 @@ impl Actor {
     /// Gives everybody the photo that the store has for the phone of these lists.
     fn show_photos(&mut self) {
         let phone = self.lists_of.as_ref().and_then(Option::as_deref);
-        self.photos = self.store.known(phone);
+        let known = self.store.known(phone);
+        let others = known != self.photos;
+        self.photos = known;
         self.book = self.book.with_photos(|c| self.photos.photo_of(c));
-        self.change_lists(|_| {});
+        self.change_lists(|lists| {
+            if others {
+                // The time, so that it is another one after a restart too.
+                lists.photos = unix_ms().max(lists.photos + 1);
+            }
+        });
     }
 
     /// The photo of a favourite: that of its card, else that of the same contact.
@@ -1213,6 +1221,7 @@ impl Actor {
     }
 
     /// The photo of whoever has this number, as [`name_among`](Self::name_among) finds them.
+    /// A number can be shared, so with a name it is only the one who is called so.
     fn photo_of_caller(
         &self,
         favourites: &[Contact],
@@ -1223,7 +1232,7 @@ impl Actor {
         let who = self.book.who(number, name);
         let own = who.and_then(|c| c.photo.clone());
         own.or_else(|| {
-            // The favourites are read first. A number can be shared, a name says who it is.
+            // The favourites are read first.
             let name = who.map(|c| c.name.as_str()).or(name);
             let same = |c: &&Contact| name.is_none_or(|name| c.name == name);
             let mut fits = favourites.iter().filter(|c| has_number(c, number));
@@ -3824,7 +3833,8 @@ mod tests {
     async fn photos_are_with_the_contacts_favourites_and_calls_of_their_phone() {
         use crate::photos::tests::address;
         let dir = tempfile::tempdir().unwrap();
-        let (ana, bo) = (contact("Ana", "+1 555-010-2030"), contact("Bo", "555-0199"));
+        let (mut ana, bo) = (contact("Ana", "+1 555-010-2030"), contact("Bo", "555-0199"));
+        ana.numbers.extend(contact("", "555-7777").numbers);
         let store = Arc::new(PhotoStore::open(dir.path().join("photos")));
         store_photos(&store, &[(ana.clone(), Some(1)), (bo.clone(), None)]);
         // The book from the last drive, before any phone is there.
@@ -3885,7 +3895,6 @@ mod tests {
         h.events.send(other).await.unwrap();
         wait_state(&mut calls, |s| s.phone_connected && s.photo.is_none()).await;
         assert_eq!(photos().await, [None, None]);
-        h.events.send(HfpEvent::Photos).await.unwrap();
         h.events
             .send(HfpEvent::Favourites(Ok(vec![ana.clone()])))
             .await
@@ -3898,6 +3907,33 @@ mod tests {
         wait_state(&mut calls, |s| s.phone_connected).await;
         until(|| h.telephony.phone_lists().favourites.is_empty()).await;
         assert_eq!(photos().await, [Some(address(1)), None]);
+    }
+
+    #[tokio::test]
+    async fn nobody_gets_the_photo_of_somebody_else() {
+        use crate::photos::tests::address;
+        let dir = tempfile::tempdir().unwrap();
+        let (mom, alex) = (contact("Mom", "555-1000"), contact("Alex", "555-3000"));
+        let store = Arc::new(PhotoStore::open(dir.path().join("photos")));
+        store_photos(&store, &[(mom.clone(), Some(1)), (alex.clone(), Some(2))]);
+        let h = harness_with(|_| {}, ContactBook::from_contacts(vec![mom, alex]), store);
+        h.events.send(phone()).await.unwrap();
+        // Dad shares a number with Mom, and there is another Alex. The contacts are older.
+        let favourites = vec![contact("Dad", "555-1000"), contact("Alex", "555-4000")];
+        let favourites = HfpEvent::Favourites(Ok(favourites));
+        h.events.send(favourites).await.unwrap();
+        let record = |name: &str| CallRecord {
+            name: Some(name.into()),
+            number: Some("5551000".into()),
+            ..CallRecord::default()
+        };
+        let calls = vec![record("Dad"), record("Mom")];
+        h.events.send(HfpEvent::Calls(Ok(calls))).await.unwrap();
+        until(|| h.telephony.phone_lists().calls.len() == 2).await;
+        let lists = h.telephony.phone_lists();
+        assert!(lists.favourites.iter().all(|c| c.photo.is_none()));
+        assert_eq!(lists.calls[0].photo, None);
+        assert_eq!(lists.calls[1].photo, Some(address(1)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3925,7 +3961,6 @@ mod tests {
                 photo: CardPhoto::Picture(picture(i as u8)),
             };
             assert!(store.take(at, 1, vec![card], Default::default(), 0));
-            h.events.send(HfpEvent::Photos).await.unwrap();
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         tokio::time::sleep(PHOTOS_EVERY).await;
@@ -3937,6 +3972,7 @@ mod tests {
             }
         }
         assert_eq!(shown, [1, 20], "the first at once, the others in one go");
+        assert_ne!(h.telephony.phone_lists().photos, 0);
         let last = h.telephony.find_contacts("Person 19", 1).await.unwrap();
         assert_eq!(last[0].photo, Some(address(19)));
     }

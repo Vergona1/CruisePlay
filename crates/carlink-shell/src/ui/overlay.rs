@@ -249,7 +249,8 @@ impl ShellApp {
         let number = || caller.number.as_deref().map(format::phone_number);
         let who = caller.name.clone().or_else(number);
         let own = self.state.call.photo.clone().filter(|_| !second);
-        let photo = self.photo_of(own.as_deref(), caller.number.as_deref());
+        let (name, number) = (caller.name.as_deref(), caller.number.as_deref());
+        let photo = self.photo_of(own.as_deref(), name, number);
         let who = who.as_deref().unwrap_or("Unknown caller");
         let face = (caller.name.as_deref(), photo.as_ref());
         card.paint(ui, l, p, who, face, second);
@@ -626,12 +627,14 @@ impl CallCard {
             "Incoming call"
         };
         if !self.flat {
-            let (across, edge) = (card::SMALL_FACE, 24.0);
-            let left = edge + across + card::FACE_GAP;
-            Question::new(l, 1).paint_from(l.px(left), ui, l, p, who, below);
+            // The picture begins where the button below it does.
+            let across = card::SMALL_FACE;
+            let edge = self.decline.left() - self.rect.left();
+            let left = edge + l.px(across + card::FACE_GAP);
+            Question::new(l, 1).paint_from(left, ui, l, p, who, below);
             // As large as the card, also on a narrow screen.
             let scale = l.px(1.0) / pen.g.px(1.0);
-            let cx = whole.left() + (edge + across / 2.0) * scale;
+            let cx = pen.g.back(self.decline).left() + across / 2.0 * scale;
             let cy = whole.top() + 74.0 * scale;
             return monogram(pen, [cx, cy, across * scale], name, photo, None);
         }
@@ -679,6 +682,12 @@ impl CallCard {
             widgets::text(painter, at(y), side, &below, size, p.text_dim);
         }
     }
+}
+
+/// Where "Decline" is on the card over an app.
+#[cfg(test)]
+pub(super) fn small_card_button(l: &Layout) -> Rect {
+    CallCard::new(l, false, false).decline
 }
 
 /// The place of a card with buttons at the top: a call over a map or an arrival.

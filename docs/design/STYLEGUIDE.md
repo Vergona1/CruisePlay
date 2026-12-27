@@ -277,7 +277,12 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
 - **People** are a round picture with the first letters of the first and the last name, white and bold on one of
   eight calm colours that run a little darker downwards. A name always has the same colour. None of them is a red or
   the green of Answer, and white has at least 4.5:1 on all. A number, "Office" and other places have a grey picture
-  with a person. There are no photos: they make the read of the phone slow.
+  with a person. Where the phone has a photo of somebody it takes the place of the letters, in the same circle: a
+  square from its middle, of a tall one nearer to the top. Photos are read after the lists and a few at a time, so
+  that the lists stay fast; until one is there the letters stay, and nothing moves when it comes. A changed photo
+  comes over the old one. Two who share a number do not share a photo: letters are better than the wrong face. The
+  sizes: 76 in lists, 160 or 210 on Favorites, 220 on the page of a contact, 164 in a call (128 above a
+  name on two lines), 108 on the card of a call and 96 on the small one over an app.
 - **Favorites**: pictures of 160, three beside each other and five in the wide picture, 320 from row to row. Below
   each the name (38), on two lines if it is long, and which phone rings (34, `text dim`). Those that fit in one row have
   pictures of 210. One row and two stand in the middle of the page, more begin at y 180. One tap calls.
@@ -300,7 +305,8 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
   answer is there, 45 s at most. The title is what is known: "Recents are not shared", "Your iPhone sent no recent calls", or, when the
   list was read, "No recent calls". The sentence names the switch, and the way to it is in Settings > iPhone.
 - **Call**: the curves at 50 %, without boxes, the name large in the middle, below it only the running time ("00:10"), or a word
-  while it does not run ("Calling…", "Ringing…", "On hold", "Incoming call"). No picture, no circle with letters.
+  while it does not run ("Calling…", "Ringing…", "On hold", "Incoming call"). Above the name is the round picture of the other side, photo or letters; the card of a second
+  call takes its place, and the words stay. A long name takes two lines, and the time keeps 74 from the second one.
   Below that one row of round buttons of 150 with their names (38), at most 300 apart: End first, filled red, then
   Mute, Keypad and Add Call; with two calls Swap is in its place. Where the phone link cannot add a call, that place
   has Hold, or is not there. They have
@@ -384,7 +390,8 @@ keeps the picture until it has drawn, for about 25 s at most; one that is ready 
 
 620 px wide, 16 or 24 px from the edge. An incoming call over our own screens runs to the right margin and
 is 176 high, with its buttons beside the name; 210 for a second call. A name that does not fit takes two
-lines, and "Incoming call" goes. The phone screen has its own buttons for a first call, so no card. An icon
+lines, and "Incoming call" goes. The picture of the caller stands before the name; over an app it begins where the
+button below it does. The phone screen has its own buttons for a first call, so no card. An icon
 of the home screen that a card touches is left out with its name.
 
 - **Assistant**: only over our own screens; at the bottom, up to the right margin, three lines at most, with
@@ -536,6 +543,7 @@ destination and for text typed into an app, Search for music and videos, Done fo
 | New song | The words change at once; cover and ground cross over | 233 ms |
 | Clock's pill, when the assistant begins or ends | Colour only | 167 ms |
 | Picture of an app that opens | A fade | 133 ms |
+| Photo of somebody that has just come | A fade over the letters, or over the photo before it. One that is known is there at once | 167 ms |
 | Scale of a graph, when a higher or lower top is needed | The lines glide to the new height | 233 ms |
 | Waiting sign, while a network is joined | Eight spokes, the brightest steps on. Only while the driver waits for an answer, a minute at most | once around in 1 s |
 | Day / night | Colours cross over; they wait while a finger is down | 400 ms |

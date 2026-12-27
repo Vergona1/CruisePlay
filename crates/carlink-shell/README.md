@@ -188,7 +188,8 @@ Who owns the centre of the screen:
 - Photos of contacts: `Contact`, `CallRecord` and `CallState` name one (`contact-photo:`), and it is asked for like a cover,
   but kept in a store of its own (`photos.rs`): 200 of them, square, in the size of the largest use and in that of a list. Only
   people on the screen and a few beside them are asked for, and nobody while a list flies past. Until a photo is there the
-  letters stay (`ui/people.rs`, `monogram`).
+  letters stay (`ui/people.rs`, `monogram`), and a changed one comes over the old one. Another number in `PhoneLists::photos`
+  means that the contacts are asked for again. A photo found by a number is only for the one with the same name (`person`).
 - What the music can do comes from `MusicStatus::can`; a control without its ability is not drawn. The files: `player.rs`,
   `page.rs` (lists, albums, shelves), `songs.rs` (a row), `menu.rs` (More), `queue.rs` (Up next), `library.rs` (chips, order,
   search in a list), `search.rs` (last searches), `choices.rs` (sleep timer, speed, order, devices, sound), `lyrics.rs`.

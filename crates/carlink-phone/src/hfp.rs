@@ -179,8 +179,6 @@ pub enum HfpEvent {
     Favourites(Result<Vec<Contact>, ContactsRead>),
     /// The newest calls of the phone, or why there are none.
     Calls(Result<Vec<CallRecord>, ContactsRead>),
-    /// Some photos of the contacts in the store are new, changed or gone.
-    Photos,
 }
 
 /// Whether two addresses may be those of one phone. One that is not known may be any.

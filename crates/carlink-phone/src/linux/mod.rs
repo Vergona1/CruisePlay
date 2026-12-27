@@ -339,7 +339,6 @@ impl DbusBackend {
                             obex::sync_photos(
                                 address,
                                 self.cfg.general.runtime_dir.clone(),
-                                events.clone(),
                                 favourites,
                                 Arc::clone(&self.photos),
                                 self.plays.clone(),

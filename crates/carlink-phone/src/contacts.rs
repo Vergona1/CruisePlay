@@ -105,21 +105,34 @@ impl ContactBook {
             .map(|c| (c.name.to_lowercase(), c))
             .collect();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut bytes = 0;
+        // What a contact takes in the message, without the photo.
+        let size = |c: &Contact| {
+            let numbers = c.numbers.iter();
+            let numbers = numbers.map(|n| 32 + n.label.len() + n.number.len());
+            48 + c.name.len() + numbers.sum::<usize>()
+        };
+        let mut left = MAX_LIST_BYTES;
+        let fits = sorted.iter().take_while(|(_, c)| {
+            let rest = left.checked_sub(size(c));
+            left = rest.unwrap_or(left);
+            rest.is_some()
+        });
+        sorted.truncate(fits.count());
+        // A photo costs nobody the place in the list: they have what is left.
         sorted
             .into_iter()
-            .map(|(_, c)| c)
-            .take_while(|c| {
-                // With what the message adds to them.
-                let numbers = c.numbers.iter();
-                let numbers = numbers.map(|n| 32 + n.label.len() + n.number.len());
-                let photo = c.photo.as_ref().map_or(0, |photo| 16 + photo.len());
-                bytes += 48 + c.name.len() + numbers.sum::<usize>() + photo;
-                bytes <= MAX_LIST_BYTES
-            })
-            .map(|c| Contact {
-                address: None,
-                ..c.clone()
+            .map(|(_, c)| {
+                let photo = c.photo.clone().filter(|photo| {
+                    let rest = left.checked_sub(16 + photo.len());
+                    left = rest.unwrap_or(left);
+                    rest.is_some()
+                });
+                Contact {
+                    name: c.name.clone(),
+                    numbers: c.numbers.clone(),
+                    address: None,
+                    photo,
+                }
             })
             .collect()
     }
@@ -144,24 +157,22 @@ impl ContactBook {
         self.contacts.get(*self.by_number.get(&key)?)
     }
 
-    /// The contact that owns `number`. When several share it, the one called `name`.
+    /// The contact that owns `number` and is called `name`; without a name the one that
+    /// [`name_for_number`](Self::name_for_number) names. Two can share a number, and the book
+    /// can be older than a call: nobody is better than somebody else.
     pub fn who(&self, number_text: &str, name: Option<&str>) -> Option<&Contact> {
         let first = self.by_number(number_text)?;
         let Some(name) = name.filter(|name| *name != first.name) else {
             return Some(first);
         };
         let mut named = self.contacts.iter().filter(|c| c.name == name);
-        named.find(|c| has_number(c, number_text)).or(Some(first))
+        named.find(|c| has_number(c, number_text))
     }
 
-    /// The contact that a favourite is, by the name and else by a number.
+    /// The contact that a favourite is: one with the same name and one of its numbers.
     pub fn same_person(&self, favourite: &Contact) -> Option<&Contact> {
-        let numbers = || favourite.numbers.iter().map(|n| n.number.as_str());
-        let named = || self.contacts.iter().filter(|c| c.name == favourite.name);
-        named()
-            .find(|c| numbers().any(|n| has_number(c, n)))
-            .or_else(|| named().next())
-            .or_else(|| numbers().find_map(|n| self.by_number(n)))
+        let mut numbers = favourite.numbers.iter();
+        numbers.find_map(|n| self.who(&n.number, Some(&favourite.name)))
     }
 
     /// Fuzzy search by name (and by digits for numbers), best match first.
@@ -347,17 +358,14 @@ mod tests {
         assert_eq!(b.who("5551000", None).unwrap().name, "Mom");
         assert_eq!(who("5551000", Some("Dad")), Some("555-1000"));
         assert_eq!(b.who("5551000", Some("Dad")).unwrap().name, "Dad");
-        assert_eq!(b.who("5551000", Some("Nobody")).unwrap().name, "Mom");
+        assert_eq!(who("5551000", Some("Nobody")), None);
         assert_eq!(who("5559999", Some("Dad")), None);
 
         let same = |name, number| b.same_person(&contact(name, &[number]));
         assert_eq!(same("Dad", "555-1002"), Some(&b.contacts[2]));
-        assert_eq!(same("Dad", "555-7777"), Some(&b.contacts[1]), "by the name");
-        assert_eq!(
-            same("Mum", "555-1001"),
-            Some(&b.contacts[0]),
-            "by the number"
-        );
+        assert_eq!(same("Mom", "555-1001"), Some(&b.contacts[0]));
+        assert_eq!(same("Dad", "555-7777"), None, "another one of that name");
+        assert_eq!(same("Mum", "555-1001"), None);
         assert_eq!(same("Al", "555-7777"), None);
     }
 
@@ -382,6 +390,12 @@ mod tests {
         assert!(all.len() > 900);
         let line = serde_json::to_string(&all).unwrap();
         assert!(line.len() + 100 < carlink_core::ipc::MAX_LINE_BYTES);
+        // Before that some of them have no photo, and nobody is missing.
+        let many = ContactBook::from_contacts((0..1_400).map(one).collect());
+        let all = many.with_photos(|_| Some(address.clone())).all();
+        assert_eq!((all.len(), many.all().len()), (1_400, 1_400));
+        let with = all.iter().filter(|c| c.photo.is_some()).count();
+        assert!((100..1_400).contains(&with), "{with}");
     }
 
     #[test]
