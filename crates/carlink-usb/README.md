@@ -96,7 +96,9 @@ pumps and the host phase; the driver then reverts the role.
   `GET_NTB_PARAMETERS` and `SET_NTB_INPUT_SIZE` on the control interface (250 ms timeout each),
   selects the data alternate setting after `usb.ncm_alt_setting_delay_ms`, then sends
   `SET_ETHERNET_PACKET_FILTER` (0x000F). Both size requests are best effort and a failure is
-  logged.
+  logged. When the interfaces cannot be claimed or the setting cannot be selected, all of it is
+  tried again after 200 ms: three times at most, and no new try after one second, because iAP2
+  waits for it (CODE). After the last one the link goes on with iAP2 only, without a picture.
   The IN buffer (`ncm::rx_buffer_size`, always whole packets) depends on whether the car took
   `SET_NTB_INPUT_SIZE`, which NCM 1.0 makes optional:
   * accepted: `min(usb.ncm_rx_ntb_max, dwNtbInMaxSize)`;

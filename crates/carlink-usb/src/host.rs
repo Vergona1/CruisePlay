@@ -31,7 +31,9 @@ use tokio::task::JoinHandle;
 use crate::car::{self, CarShape, Iap2Pair, Interface, NcmFunction, interface_dir};
 pub use crate::ncm::rx_buffer_size;
 use crate::ncm::{self, NcmDecoder, NcmEncoder, NtbFormat, NtbParameters, round_up};
-use crate::reclaim::{Attacher, Generation, PumpEnd, PumpReport, ReattachSignal, supervise};
+use crate::reclaim::{
+    Attacher, Generation, PumpEnd, PumpReport, ReattachSignal, supervise, try_again,
+};
 use crate::sysfs::{blocking, io_err, list_names, read_optional};
 use crate::tap::{self, Tap};
 use crate::{CarUsbInfo, HostEnd, HostSession, UsbError};
@@ -44,7 +46,13 @@ const FIRST_CLAIM_WAIT: Duration = Duration::from_millis(1_000);
 /// Timeout of each NCM class request on the control interface. iAP2 waits for
 /// these, and the car waits only a few seconds for iAP2.
 const NCM_CONTROL_TIMEOUT: Duration = Duration::from_millis(250);
-/// Pause before a failed transfer is repeated (spec 02 section 1 rule 2).
+/// How often the NCM set-up is tried for one claim of the car.
+const NCM_TRIES: u32 = 3;
+/// A new try of the NCM set-up begins only this soon after the first one: iAP2
+/// waits for it as well.
+const NCM_TRY_WITHIN: Duration = Duration::from_millis(1_000);
+/// Pause before a failed transfer or NCM set-up is repeated (spec 02 section 1
+/// rule 2).
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
 /// Payloads up to this size are copied out of the transfer buffer, which is
 /// then reused; larger ones are handed over and a new buffer is allocated.
@@ -384,9 +392,20 @@ async fn claim_car(c: &CarCandidate, usb: &UsbConfig) -> Result<Claimed, UsbErro
 
     let ncm = match (&c.shape.ncm, usb.ncm) {
         (Some(n), NcmMode::Userspace) => {
+            // A failed try has dropped, and so released, its NCM interfaces.
+            // The iAP2 interface stays claimed and the role is not touched.
+            let claimed = try_again(
+                "NCM set-up",
+                NCM_TRIES,
+                NCM_TRY_WITHIN,
+                RETRY_PAUSE,
+                || c.sysfs.exists(),
+                || claim_ncm(&device, c, n, usb),
+            )
+            .await;
             // Without the network there is no picture, but iAP2 still shows what
             // the car says.
-            match claim_ncm(&device, c, n, usb).await {
+            match claimed {
                 Ok((claimed, link)) => {
                     ifaces.extend(claimed);
                     Some(link)
