@@ -317,6 +317,7 @@ pub async fn start(
         let events = deps.events.clone();
         let settings = deps.settings.clone();
         let (music, music_state, keys) = PhoneMusic::channel();
+        let plays = music.watch();
         linux::hci::spawn(link.clone(), shutdown.clone());
         linux::spawn_player(
             settings.clone(),
@@ -339,6 +340,7 @@ pub async fn start(
             pairing_rx,
             pairing_state_tx,
             link,
+            plays,
             events,
             shutdown,
         );
