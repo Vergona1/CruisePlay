@@ -9,6 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use carlink_core::{Contact, fsutil};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::error::PhoneError;
 use crate::number;
@@ -124,16 +126,16 @@ impl ContactBook {
     /// `limit` is capped at [`MAX_RESULTS`].
     pub fn find(&self, query: &str, limit: usize) -> Vec<Contact> {
         let limit = limit.clamp(1, MAX_RESULTS);
-        let tokens = words(query);
+        let asked = Spellings::of(query);
         let query_digits = number::digits(query);
-        if tokens.is_empty() && query_digits.is_empty() {
+        if asked.apart.is_empty() && query_digits.is_empty() {
             return Vec::new();
         }
         let mut scored: Vec<(u32, &Contact)> = self
             .contacts
             .iter()
             .filter_map(|c| {
-                let s = score(c, &tokens, &query_digits);
+                let s = score(c, &asked, &query_digits);
                 (s > 0).then_some((s, c))
             })
             .collect();
@@ -146,6 +148,54 @@ impl ContactBook {
     }
 }
 
+/// A name in the ways it may be written: without accents, and with an apostrophe as a gap
+/// or as nothing.
+struct Spellings {
+    /// As it was written.
+    exact: Vec<String>,
+    /// "o", "brien".
+    apart: Vec<String>,
+    /// "obrien".
+    joined: Vec<String>,
+}
+
+impl Spellings {
+    fn of(text: &str) -> Self {
+        let plain = without_accents(text);
+        let joined: String = plain.chars().filter(|c| !is_apostrophe(*c)).collect();
+        Self {
+            exact: words(text),
+            apart: words(&plain),
+            joined: words(&joined),
+        }
+    }
+}
+
+fn is_apostrophe(c: char) -> bool {
+    matches!(
+        c,
+        '\'' | '\u{2019}' | '\u{2018}' | '\u{2bc}' | '`' | '\u{b4}'
+    )
+}
+
+/// The text with the plain letter for each one with a mark.
+fn without_accents(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.nfd().filter(|c| !is_combining_mark(*c)) {
+        match c {
+            'ß' => plain.push_str("ss"),
+            'æ' | 'Æ' => plain.push_str("ae"),
+            'œ' | 'Œ' => plain.push_str("oe"),
+            'ø' | 'Ø' => plain.push('o'),
+            'ł' | 'Ł' => plain.push('l'),
+            'đ' | 'Đ' => plain.push('d'),
+            'ı' => plain.push('i'),
+            c => plain.push(c),
+        }
+    }
+    plain
+}
+
 /// Lower-cased alphanumeric words of a text.
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -155,30 +205,13 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Relevance of one contact to a query; 0 means no match.
-fn score(c: &Contact, tokens: &[String], query_digits: &str) -> u32 {
-    let name_words = words(&c.name);
-    let mut best = 0;
-    if !tokens.is_empty() {
-        if !name_words.is_empty() && name_words == tokens {
-            best = best.max(100);
-        } else if !name_words.is_empty()
-            && tokens
-                .iter()
-                .all(|t| name_words.iter().any(|w| w.starts_with(t.as_str())))
-        {
-            best = best.max(80);
-            if name_words
-                .first()
-                .is_some_and(|w| w.starts_with(tokens[0].as_str()))
-            {
-                best += 5;
-            }
-        } else {
-            let lowered = c.name.to_lowercase();
-            if tokens.iter().all(|t| lowered.contains(t.as_str())) {
-                best = best.max(50);
-            }
-        }
+fn score(c: &Contact, asked: &Spellings, query_digits: &str) -> u32 {
+    let name = Spellings::of(&c.name);
+    let mut best = score_name(&name.apart, &asked.apart);
+    best = best.max(score_name(&name.joined, &asked.joined));
+    if best > 0 && name.exact == asked.exact {
+        // "Zoe" is Zoe before she is Zoë.
+        best += 1;
     }
     if !query_digits.is_empty() && query_digits.len() >= 3 {
         let hit = c
@@ -190,6 +223,24 @@ fn score(c: &Contact, tokens: &[String], query_digits: &str) -> u32 {
         }
     }
     best
+}
+
+/// Relevance of a name to the words that were asked for; 0 means no match.
+fn score_name(name: &[String], asked: &[String]) -> u32 {
+    let (Some(first), Some(first_asked)) = (name.first(), asked.first()) else {
+        return 0;
+    };
+    if name == asked {
+        return 100;
+    }
+    let all = |fits: fn(&str, &str) -> bool| {
+        let mut asked = asked.iter();
+        asked.all(|t| name.iter().any(|w| fits(w, t)))
+    };
+    if all(|word, asked| word.starts_with(asked)) {
+        return 80 + 5 * u32::from(first.starts_with(first_asked.as_str()));
+    }
+    50 * u32::from(all(|word, asked| word.contains(asked)))
 }
 
 #[cfg(test)]
@@ -281,6 +332,36 @@ mod tests {
         assert_eq!(b.find("0199", 5)[0].name, "Bob Stone");
         assert!(b.find("zzz", 5).is_empty());
         assert!(b.find("  ", 5).is_empty());
+    }
+
+    #[test]
+    fn accents_and_apostrophes_do_not_hide_a_name() {
+        let b = ContactBook::from_contacts(vec![
+            contact("Zoë Example", &[]),
+            contact("Pat O'Brien", &[]),
+            contact("Søren Muster", &[]),
+            contact("Rene Sample", &[]),
+            contact("René Sample", &[]),
+        ]);
+        for (asked, found) in [
+            ("Zoe", "Zoë Example"),
+            ("zoe\u{308} example", "Zoë Example"),
+            ("OBrien", "Pat O'Brien"),
+            ("O Brien", "Pat O'Brien"),
+            ("Pat O\u{2019}Brien", "Pat O'Brien"),
+            ("brien", "Pat O'Brien"),
+            ("Soren", "Søren Muster"),
+            ("rené sample", "René Sample"),
+            ("rene sample", "Rene Sample"),
+        ] {
+            let hits = b.find(asked, 5);
+            assert_eq!(
+                hits.first().map(|c| c.name.as_str()),
+                Some(found),
+                "{asked}"
+            );
+        }
+        assert!(b.find("'", 5).is_empty());
     }
 
     #[test]

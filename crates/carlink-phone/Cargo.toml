@@ -15,6 +15,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 tracing.workspace = true
+# Finds "Zoë" when "Zoe" was said.
+unicode-normalization.workspace = true
 
 # D-Bus clients (BlueZ, PipeWire telephony, oFono, obexd). zbus is pure Rust;
 # the workspace entry leaves the default features off, so the proxy API is

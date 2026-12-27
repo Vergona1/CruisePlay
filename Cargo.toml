@@ -60,6 +60,7 @@ base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 url = "2.5"
 percent-encoding = "2.3"
+unicode-normalization = "0.1.26"
 rand = "0.10"
 subtle = "2.6"
 socket2 = "0.6"
