@@ -390,7 +390,7 @@ impl ShellApp {
                     MusicPage::ADD_TO => "You have no playlist of your own yet.",
                     _ => "There is nothing here yet.",
                 };
-                let button = Some("Search for music").filter(|_| uri != MusicPage::ADD_TO);
+                let button = (uri != MusicPage::ADD_TO).then_some("Search for music");
                 if say(sentence, button) {
                     self.open_music_search();
                 }

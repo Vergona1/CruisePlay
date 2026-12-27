@@ -136,9 +136,9 @@ impl ShellApp {
         }
         if can.saves(item.kind) {
             // What the page says now, and not when the menu was opened.
-            let found = self.state.music_results.iter();
-            let found = found.filter(|found| found.uri == item.uri);
-            let told = self.state.pages.item(&item.uri).or(found.last());
+            let mut found = self.state.music_results.iter().rev();
+            let found = found.find(|found| found.uri == item.uri);
+            let told = self.state.pages.item(&item.uri).or(found);
             let told = told.unwrap_or(item);
             let saved = self.state.pages.saved(&item.uri, told.saved) == Some(true);
             let (uri, on) = (uri(), !saved);

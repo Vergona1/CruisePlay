@@ -114,7 +114,7 @@ impl ShellApp {
                     if pill(ink, r, (None, kind), on, reach.of(r), ("kind", kind))
                         && let Some(Spot::Page(place)) = self.music.spots.last_mut()
                     {
-                        place.kind = Some(kind.clone()).filter(|_| !on);
+                        place.kind = (!on).then(|| kind.clone());
                         place.at = Scroll::default();
                     }
                 }
@@ -186,7 +186,7 @@ impl ShellApp {
     ) {
         let head = self.state.pages.any(&place.uri);
         let title = head.map(|page| page.title.clone()).unwrap_or_default();
-        let title = Some(title).filter(|_| !is_tab(&place.uri));
+        let title = (!is_tab(&place.uri)).then_some(title);
         self.draw_page_bar(pen, title.as_deref(), a, now_ms);
         let wide = rows::right(&pen.g) - frame::LEFT;
         let (side, gap) = (FIELD_HEIGHT, frame::TILE_GAP / 2.0);
