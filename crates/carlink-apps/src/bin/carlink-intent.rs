@@ -36,6 +36,9 @@
 //! - `quiet-apps <on|off>`: no banners of notifications, and no small floating map of
 //!   Google Maps and Waze (and of no other app); `off` takes back what `on` has set.
 //!   Prints `quiet=on`, `quiet=off`, or `quiet=own` when nothing was set by us
+//! - `private-apps <on|off>`: switches off the apps that show the owner's Google account
+//!   (a fixed list, and no other app); `off` switches on again what `on` has switched
+//!   off. Prints `private=on`, `private=off`, or `private=own` when nothing was set by us
 //! - `android-state [wait]`: the state of the container and of Android's main parts, one
 //!   `name=value` in a line; with `wait` when Android has started, or after about 4 s
 //! - `android-stop`: ends the container when it is still there after its session;
@@ -113,6 +116,8 @@ use carlink_core::nav::NavApp;
 mod android;
 #[path = "carlink-intent/files.rs"]
 mod files;
+#[path = "carlink-intent/private.rs"]
+mod private;
 #[path = "carlink-intent/wifi.rs"]
 mod wifi;
 
@@ -223,6 +228,8 @@ fn run(args: &[String]) -> Result<Option<String>> {
         ["quiet-bar"] => android::quiet_bar().map(Some),
         ["quiet-apps", "on"] => android::quiet_apps(true).map(Some),
         ["quiet-apps", "off"] => android::quiet_apps(false).map(Some),
+        ["private-apps", "on"] => private::apps(true).map(Some),
+        ["private-apps", "off"] => private::apps(false).map(Some),
         ["android-state"] => android::state(false).map(Some),
         ["android-state", "wait"] => android::state(true).map(Some),
         ["android-stop"] => android::stop().map(Some),
@@ -246,7 +253,7 @@ fn run(args: &[String]) -> Result<Option<String>> {
         ["wifi-forget", id] => wifi::forget(id).map(Some),
         ["has-companion"] => has_companion().map(Some),
         _ => bail!(
-            "usage: carlink-intent fire <waze|gmaps> <uri> | open <package> | drawn <package> | redraw <package> | pace <low|normal> | store <package> | stop <package> | type | key <enter|backspace> | music | music-play | music-pause | area <width> <height> <percent> <scale> | density | keep | heal-files <waze|gmaps|start|later> | look-files <waze|gmaps> | keep-files <waze|gmaps|others> | night <yes|no> | quiet-bar | quiet-apps <on|off> | android-state [wait] | android-stop | location <lat> <lon> <acc> | companion <ipv4> | companion-off | turns <on|off> | wifi-add | wifi-forget <uuid> | has-companion"
+            "usage: carlink-intent fire <waze|gmaps> <uri> | open <package> | drawn <package> | redraw <package> | pace <low|normal> | store <package> | stop <package> | type | key <enter|backspace> | music | music-play | music-pause | area <width> <height> <percent> <scale> | density | keep | heal-files <waze|gmaps|start|later> | look-files <waze|gmaps> | keep-files <waze|gmaps|others> | night <yes|no> | quiet-bar | quiet-apps <on|off> | private-apps <on|off> | android-state [wait] | android-stop | location <lat> <lon> <acc> | companion <ipv4> | companion-off | turns <on|off> | wifi-add | wifi-forget <uuid> | has-companion"
         ),
     }
 }
