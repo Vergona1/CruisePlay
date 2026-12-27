@@ -1,6 +1,6 @@
 //! Turns on the car's own displays, and what keeps them from ever costing CarPlay.
 //!
-//! No car has been seen to take these messages from us. So the first ones of each
+//! One truck has taken them once, and other cars may not. So the first ones of each
 //! connection are a trial: it is noted on the card *before* they go out, and the note
 //! goes away once the car has taken them and CarPlay has gone on for [`TRIAL`]. What
 //! happens before that decides about the next connections:

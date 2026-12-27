@@ -41,8 +41,8 @@ it the Pi cannot do CarPlay; see [Problems](#problems).
 
 You can run `install.sh` again at any time, for example after copying a new version. It replaces
 only what changed. The old version keeps running until you reboot; `--start` restarts it at once.
-In the truck use neither `--start` nor `systemctl restart carlinkd`: each time so far the truck cut the
-power of the Pi then. Install, and let the next start of the truck do the rest.
+In the truck use neither `--start` nor `systemctl restart carlinkd`: with CarPlay running the truck cut the
+power of the Pi each time. Install, and let the next start of the truck do the rest.
 `/etc/carlink/carlink.toml` and your keys are never overwritten.
 
 ## 2. Add the OpenAI key
