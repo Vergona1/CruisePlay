@@ -158,6 +158,8 @@ pub struct LocalState {
     pub stops_after_song: bool,
     /// How it sounds.
     pub sound: Option<SoundSettings>,
+    /// Whether similar songs follow a list by what the account says. `None` until it is known.
+    pub account_similar: Option<bool>,
     /// The devices of the account that can play, this one included.
     pub devices: Vec<MusicDevice>,
 }

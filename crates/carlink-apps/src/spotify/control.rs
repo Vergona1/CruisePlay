@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use carlink_core::music::{
     DeviceKind, MusicDevice, MusicOrigin, MusicStatus, PageRequest, PlayOptions, SPEEDS, SleepLeft,
-    SleepTimer,
+    SleepTimer, SoundSettings,
 };
 use tokio::time::Instant;
 
@@ -139,7 +139,10 @@ impl SpotifyPlayer {
         status.can.sleep = true;
         status.can.devices = !self.stays_here();
         status.next_rev = state.next_rev;
-        status.sound = state.sound;
+        status.sound = state.sound.map(|sound| SoundSettings {
+            similar_songs: sound.similar_songs.or(state.account_similar),
+            ..sound
+        });
         status.sleep = lock(&self.control.sleep).map(|sleep| match sleep {
             Sleep::EndOfItem => SleepLeft::EndOfItem,
             Sleep::At(at) => {

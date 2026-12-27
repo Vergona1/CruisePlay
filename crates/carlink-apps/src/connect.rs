@@ -939,6 +939,9 @@ impl ConnectDevice {
                     self.on_view(&view);
                 }
                 _ = line.tick() => {
+                    // It comes a moment after the sign-in, together with the kind of account.
+                    let known = session.get_user_attribute("type").is_some();
+                    self.see_account(known.then(|| session.autoplay()));
                     // Its task may wait for ever on a line that is gone. A pick in the
                     // Spotify app and the play button then do nothing.
                     let why = if session.is_invalid() {
@@ -1039,6 +1042,15 @@ impl ConnectDevice {
     fn sound(&self) -> SoundSettings {
         let sound = self.state.borrow().sound;
         sound.unwrap_or_else(|| self.cfg.apps.spotify.sound())
+    }
+
+    /// What the account says about similar songs. Until it says so the last word counts.
+    fn see_account(&self, similar: Option<bool>) {
+        self.state.send_if_modified(|state| {
+            let news = similar.is_some() && state.account_similar != similar;
+            state.account_similar = similar.or(state.account_similar);
+            news
+        });
     }
 
     /// Tells a new session what the owner set.

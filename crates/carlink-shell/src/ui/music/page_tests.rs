@@ -478,6 +478,36 @@ fn the_songs_of_the_queue_are_removed_moved_and_cleared() {
 }
 
 #[test]
+fn similar_songs_are_what_the_account_says_until_somebody_chooses() {
+    let mut stage = page(1334, "sound");
+    let tell = |stage: &mut Stage, says: Option<bool>| {
+        let settings = stage.app.state.settings.as_mut().expect("the settings");
+        if let Some(sound) = &mut settings.spotify_sound {
+            sound.similar_songs = None;
+        }
+        let mut status = stage.app.state.music.clone();
+        status.sound.as_mut().expect("a sound").similar_songs = says;
+        stage.app.show_event(ShellEvent::MusicStatus(status));
+        settle(stage);
+    };
+    tell(&mut stage, None);
+    assert!(!stage.says("Similar songs when a list ends"));
+    assert!(stage.says("Same loudness for all songs"));
+    // The first tap changes what is so.
+    for says in [false, true] {
+        tell(&mut stage, Some(says));
+        stage.app.sent.clear();
+        tap(&mut stage, "Similar songs");
+        let wanted = ShellCommand::SetSetting {
+            key: "apps.spotify.similar_songs".into(),
+            value: (!says).into(),
+        };
+        assert!(stage.app.sent.contains(&wanted), "{says}");
+        stage.app.state.sound.failed();
+    }
+}
+
+#[test]
 fn a_queue_that_cannot_be_changed_has_no_signs_for_it() {
     let mut stage = page(1920, "queue");
     can(&mut stage, |can| can.edit_queue = false);

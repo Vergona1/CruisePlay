@@ -415,24 +415,23 @@ impl ShellApp {
         }
         let running = self.state.music.sound;
         let similar = sound.similar_songs;
+        // Not chosen here, and the account did not say it yet: then there is no switch.
         let similar = similar.or(running.and_then(|s| s.similar_songs));
-        let similar = similar.unwrap_or(true);
         let top = card.bottom() + frame::GROUP_GAP;
-        let mut group = Group::new(pen, top, 2);
+        let switches = 1 + usize::from(similar.is_some());
+        let mut group = Group::new(pen, top, switches);
+        let same = Some(sound.same_loudness);
         for (name, on, key) in [
-            (
-                "Same loudness for all songs",
-                sound.same_loudness,
-                "same_loudness",
-            ),
+            ("Same loudness for all songs", same, "same_loudness"),
             ("Similar songs when a list ends", similar, "similar_songs"),
         ] {
+            let Some(on) = on else { continue };
             if group.row(pen, name, None, preferences::End::Switch(on), true) {
                 chosen = Some((key, serde_json::json!(!on)));
             }
         }
         if running.is_some_and(|running| running.quality_kbps != sound.quality_kbps) {
-            let cy = top + settings::ROW * 2.0 + NOTE_BELOW;
+            let cy = top + settings::ROW * switches as f32 + NOTE_BELOW;
             let (x, ink) = (left + 30.0, pen.p.text_dim);
             let words = "The quality counts from the next song on";
             pen.text(x, cy, align, words, SMALL_TEXT, ink, wide - 60.0);

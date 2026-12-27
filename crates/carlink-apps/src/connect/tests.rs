@@ -360,4 +360,15 @@ async fn the_sound_that_is_told_is_one_that_spotify_has() {
     assert!(sound().same_loudness && sound().quality_kbps == 320);
     assert_eq!(bitrate(sound()), Bitrate::Bitrate320);
     assert!(bench.device.hand_to("phone").await.is_err());
+    // A new session does not know the account at first.
+    let similar = || bench.device.state.borrow().account_similar;
+    for (says, known) in [
+        (None, None),
+        (Some(false), Some(false)),
+        (None, Some(false)),
+        (Some(true), Some(true)),
+    ] {
+        bench.device.see_account(says);
+        assert_eq!(similar(), known);
+    }
 }

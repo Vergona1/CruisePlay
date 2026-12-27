@@ -475,6 +475,20 @@ async fn speed_steps_and_sound_reach_the_player() {
     let status = car.player.music_status();
     assert_eq!(status.sound, Some(sound));
     assert!(status.can.speed && status.can.sleep && status.can.up_next);
+
+    // Not chosen: what the account says, once it is known.
+    let similar_songs = None;
+    car.player.set_sound(SoundSettings {
+        similar_songs,
+        ..sound
+    });
+    let similar = || car.player.music_status().sound.unwrap().similar_songs;
+    assert_eq!(similar(), None);
+    for says in [Some(false), Some(true)] {
+        let set = |state: &mut LocalState| state.account_similar = says;
+        car.local.more.send_modify(set);
+        assert_eq!(similar(), says);
+    }
 }
 
 #[tokio::test]
