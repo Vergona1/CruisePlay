@@ -966,7 +966,8 @@ guarantees:
 2. When the car is claimed again within `usb.reattach_wait_ms`, it sends one `HostReattach` with a
    **fresh** `BytePipe::pair`. No byte of the old attachment ever appears in the new pipe.
 3. The channel has capacity `max(usb.reattach_max, 1)`, so the send never blocks; `try_send` is used.
-4. When the car does not come back in time, or after `usb.reattach_max` re-claims, `ended` becomes
+4. When the car does not come back in time, or after `usb.reattach_max` re-claims in quick succession
+   (an attachment that lived for 60 s gives them all back, `generation` goes on rising), `ended` becomes
    `Some(HostEnd::..)` and the sender is dropped. `ended` is set before the sender is dropped.
 5. A failed transfer that is cured by clearing the halt is not a re-attach and is not reported.
 
