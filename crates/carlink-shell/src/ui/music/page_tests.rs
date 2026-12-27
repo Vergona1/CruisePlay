@@ -1052,3 +1052,261 @@ fn a_target_of_a_row_ends_where_the_next_begins() {
     let gap = |a: Rect, b: Rect| (b.left() - a.right()).abs();
     assert!(gap(list, close) < 0.6 && gap(close, grip) < 0.6);
 }
+
+/// The bars of the sign of the song of now inside `r`: their heights.
+fn level(stage: &mut Stage, r: Rect) -> Vec<i32> {
+    let shapes = stage.draw(vec![]);
+    let bars = shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(bar) if bar.rect.width() < 9.0 && r.contains_rect(bar.rect) => {
+            Some(bar.rect.height().round() as i32)
+        }
+        _ => None,
+    });
+    bars.collect()
+}
+
+#[test]
+fn the_song_of_now_has_a_sign_that_tells_playing_from_paused() {
+    for (width, name) in [(1334, "album"), (1920, "liked"), (1334, "playlist")] {
+        let mut stage = page(width, name);
+        let uri = song_of(&stage.app).expect("a song");
+        let key = |stage: &Stage| match stage.app.music.spot() {
+            Spot::Page(place) => place.key(),
+            spot => panic!("{spot:?}"),
+        };
+        let shown = stage.app.state.pages.get(&key(&stage)).cloned();
+        let shown = shown.expect("a page").expect("it loaded");
+        let all = shown.sections[0].items.iter();
+        let place = all.clone().position(|item| item.uri == uri);
+        let Some(place) = place.filter(|n| *n < 5) else {
+            panic!("{name}: the song of now is not in sight")
+        };
+        let row = |stage: &mut Stage, n: usize| stage.target(&format!("(\"song\", (0, {n}))"));
+        let (own, other) = (row(&mut stage, place), row(&mut stage, (place + 1) % 5));
+        for playing in [true, false] {
+            let command = if playing {
+                MusicCommand::Resume
+            } else {
+                MusicCommand::Pause
+            };
+            stage.app.send(ShellCommand::Music(command));
+            settle(&mut stage);
+            let bars = level(&mut stage, own);
+            assert_eq!(bars.len(), 4, "{name}");
+            let even = bars.iter().all(|high| *high == bars[0]);
+            assert_eq!(even, !playing, "{name}: {bars:?}");
+            assert!(level(&mut stage, other).is_empty(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn one_or_two_signs_of_a_page_have_their_words() {
+    for width in WIDTHS {
+        for (name, words) in [
+            ("queue", &["Song radio"][..]),
+            ("liked", &["Shuffle"]),
+            ("playlist", &["Shuffle"]),
+            ("artist", &["Shuffle", "Radio"]),
+        ] {
+            let mut stage = page(width, name);
+            let panel = panel_of(&crate::screen::grid::Grid::new(
+                &stage.app.layout(width, 882),
+            ));
+            let words = words.iter().map(|word| {
+                let all = stage.words();
+                let found = all.iter().find(|w| w.text == *word);
+                let found = found.unwrap_or_else(|| panic!("{width} {name}: no {word}"));
+                let grounds = stage.pills(sizes::MIN_TOUCH);
+                let ground = grounds.iter().find(|(r, _)| r.contains_rect(found.place));
+                ground.unwrap_or_else(|| panic!("{word} has no ground")).0
+            });
+            let grounds: Vec<Rect> = words.collect();
+            let all = grounds.iter().fold(Rect::NOTHING, |all, r| all.union(*r));
+            assert!((all.left() - panel.left()).abs() < 0.6, "{name}: {all}");
+            assert!((all.right() - panel.right()).abs() < 0.6, "{name}: {all}");
+            assert!(all.bottom() <= 882.0 - 12.0, "{name}: {all}");
+        }
+        // Three have no room for them.
+        let mut stage = page(width, "album");
+        assert!(!stage.says("Shuffle") && stage.has("(\"page\", Shuffle)"));
+    }
+}
+
+#[test]
+fn a_device_plays_only_while_the_music_does() {
+    let mut stage = page(1334, "devices");
+    for (command, here) in [(MusicCommand::Pause, false), (MusicCommand::Resume, true)] {
+        stage.app.send(ShellCommand::Music(command));
+        settle(&mut stage);
+        assert_eq!(stage.says("Playing here"), here);
+        assert!(!stage.has("(\"device\", 0)"), "it is chosen in both cases");
+    }
+    let mut stage = page(1920, "player-elsewhere");
+    for (command, words) in [
+        (MusicCommand::Pause, "On Kitchen"),
+        (MusicCommand::Resume, "Playing on Kitchen"),
+    ] {
+        stage.app.send(ShellCommand::Music(command));
+        settle(&mut stage);
+        assert!(stage.says(words), "{words}");
+    }
+}
+
+#[test]
+fn an_order_has_one_name_and_is_seen_on_its_sign() {
+    for width in WIDTHS {
+        let mut stage = page(width, "library");
+        let wide = width == 1920;
+        assert_eq!(stage.says("Added last"), wide);
+        let sign = stage.target("page-sort");
+        let chosen = |stage: &mut Stage| {
+            let pills = stage.pills(sizes::MIN_TOUCH);
+            let own = pills
+                .iter()
+                .find(|(r, _)| (r.min - sign.min).length() < 0.6);
+            own.map(|(_, fill)| *fill) == Some(Palette::DARK.surface_hi)
+        };
+        assert!(chosen(&mut stage));
+        tap(&mut stage, "page-sort");
+        assert!(
+            stage.says("Added last"),
+            "the same words where it is chosen"
+        );
+        tap(&mut stage, "(\"choice\", 0)");
+        settle(&mut stage);
+        assert!(!chosen(&mut stage));
+    }
+}
+
+#[test]
+fn a_long_line_below_a_cover_keeps_its_number() {
+    for width in WIDTHS {
+        for (line, two) in [
+            (
+                "3 songs, 1 episode, 12 not playable here",
+                ["3 songs, 1 episode", "12 not playable here"],
+            ),
+            (
+                "Sample Band and the Friends \u{2022} 1994",
+                ["Sample Band", "1994"],
+            ),
+        ] {
+            let mut stage = page(width, "playlist");
+            let request = PageRequest::of("spotify:playlist:demo");
+            answer(&mut stage, &request, |page| {
+                page.subtitle = Some(line.into())
+            });
+            settle(&mut stage);
+            let words = stage.words();
+            let places = two.map(|part| {
+                let found = words.iter().find(|w| w.text.starts_with(part));
+                found.unwrap_or_else(|| panic!("{width}: no {part}")).place
+            });
+            assert!(places[0].bottom() <= places[1].top() + 4.0);
+            let play = stage.target("\"Play\"");
+            assert!(places[1].bottom() < play.top(), "{places:?} {play}");
+        }
+    }
+}
+
+#[test]
+fn the_number_of_repeat_one_stands_in_the_middle_with_its_sign() {
+    let mut stage = page(1920, "player-one");
+    assert_eq!(
+        stage.app.state.now_playing.as_ref().and_then(|t| t.repeat),
+        Some(RepeatMode::One)
+    );
+    let hit = stage.target("Repeat");
+    let words = stage.words();
+    let one = words.iter().find(|w| w.text == "1").expect("a one").place;
+    let pill = around(
+        hit.center().x,
+        hit.center().y,
+        playing::LOWER.x,
+        playing::LOWER.y,
+    );
+    assert!(pill.right() - one.right() >= 20.0, "{one} in {pill}");
+}
+
+#[test]
+fn a_list_that_goes_on_fades_at_its_lower_end() {
+    let faded = |stage: &mut Stage| {
+        let shapes = stage.draw(vec![]);
+        shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) => {
+                let r = mesh.calc_bounds();
+                mesh.vertices.len() == 4 && r.bottom() > 881.0 && r.width() > 600.0
+            }
+            _ => false,
+        })
+    };
+    for width in WIDTHS {
+        for name in ["queue", "album", "podcast", "recents", "library"] {
+            let mut stage = page(width, name);
+            assert!(faded(&mut stage), "{width} {name}");
+            if let Some(at) = stage.app.music.scroll() {
+                at.y = 1e6;
+            }
+            settle(&mut stage);
+            // The rest of the episodes comes only when one gets there.
+            assert!(
+                name == "podcast" || !faded(&mut stage),
+                "{width} {name}: its end is whole"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_is_heard_of_an_episode_stands_beside_the_time_that_is_left() {
+    for width in WIDTHS {
+        let mut stage = page(width, "podcast");
+        let words = stage.words();
+        let left = words.iter().find(|w| w.text.ends_with(" left"));
+        let left = left.expect("an episode that was begun").place;
+        let bars = stage.pills(8.0);
+        let bar = bars.iter().find(|(r, _)| r.left() > left.right());
+        let bar = bar.expect("a bar").0;
+        assert!(
+            (bar.center().y - left.center().y).abs() < 6.0,
+            "{bar} {left}"
+        );
+    }
+}
+
+#[test]
+fn a_page_that_does_not_load_has_the_name_that_was_tapped() {
+    for width in WIDTHS {
+        let mut stage = page(width, "library");
+        let name = "Road trip";
+        assert!(stage.says(name));
+        tap(&mut stage, "(\"card\", 0, 1)");
+        let Spot::Page(place) = stage.app.music.spot().clone() else {
+            panic!("no page");
+        };
+        stage.app.state.forget_music_page(&place.uri);
+        settle(&mut stage);
+        assert!(stage.says(name), "while it is on its way");
+        let now = stage.app.now_ms();
+        let state = &mut stage.app.state;
+        state.expect_music_page(9_999, &place.uri, now);
+        stage.app.show_event(ShellEvent::MusicPage {
+            request_id: 9_999,
+            result: Err(ServiceError::timeout("too slow")),
+        });
+        assert!(stage.says(name) && stage.says("Try again"));
+    }
+}
+
+#[test]
+fn the_time_of_a_song_over_an_hour_is_whole() {
+    let mut stage = page(1920, "playlist");
+    let request = PageRequest::of("spotify:playlist:demo");
+    answer(&mut stage, &request, |page| {
+        page.sections[0].items[0].duration_ms = Some(3_725_000);
+    });
+    settle(&mut stage);
+    let words = stage.words();
+    assert!(words.iter().any(|w| w.text == "1:02:05"));
+}

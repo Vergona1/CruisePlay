@@ -56,9 +56,9 @@ use crate::ui::roll::{Ground, Lists, Rolling, TOP_BAR};
 use crate::ui::search::rows::{self, Row, Wait};
 use crate::ui::widgets::{self, Look};
 
-use self::choices::{Choice, End, Line, Side, THIS_CAR, quality_word};
+use self::choices::{Choice, End, Line, Side, THIS_CAR, quality_word, sort_word};
 use self::library::{TOOLS_H, library_kind, tools_of};
-use self::menu::{Go, Subject};
+use self::menu::{Go, Sign, Subject};
 use self::page::{BUTTON_BELOW, PANEL_GAP, Reach, Sheet, Tools, page_side, panel_of, sentence};
 use self::paint::*;
 use self::player::IDLE;
@@ -128,6 +128,8 @@ pub(crate) enum Spot {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Place {
     pub(crate) uri: String,
+    /// Its name on what was tapped, until the page itself is there.
+    name: String,
     at: Scroll,
     sort: MusicSort,
     /// What is typed to be found in the list.
@@ -171,6 +173,7 @@ impl Place {
     fn end_search(&mut self) {
         *self = Self {
             uri: std::mem::take(&mut self.uri),
+            name: std::mem::take(&mut self.name),
             kind: self.kind.take(),
             adds: self.adds.take(),
             sort: self.sort,
@@ -454,6 +457,16 @@ impl ShellApp {
     /// Opens a page of the music screen by its URI.
     pub fn open_music_page(&mut self, uri: &str) {
         self.music.push(Spot::Page(Place::of(uri)));
+        self.ask_page_again(false);
+    }
+
+    /// The same for something with a name, which stands above the page at once.
+    fn open_named_page(&mut self, uri: &str, name: &str) {
+        let name = name.to_owned();
+        self.music.push(Spot::Page(Place {
+            name,
+            ..Place::of(uri)
+        }));
         self.ask_page_again(false);
     }
 

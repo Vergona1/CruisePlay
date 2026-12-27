@@ -32,6 +32,10 @@ impl ShellApp {
                 tell(self, MusicCommand::SetSleep { timer });
                 tell(self, MusicCommand::Resume);
             }
+            "player-one" => {
+                let mode = RepeatMode::One;
+                tell(self, MusicCommand::SetRepeat { mode });
+            }
             "player-episode" => episode(self),
             "player-elsewhere" => {
                 let device = "demo2".to_owned();
@@ -65,6 +69,12 @@ impl ShellApp {
             "playlist" => self.open_music_page(OWN),
             "podcast" => self.open_music_page("spotify:show:demo"),
             "queue" => self.open_music_page(MusicPage::QUEUE),
+            "queue-cleared" => {
+                tell(self, MusicCommand::ClearQueue);
+                let (songs, now_ms) = (vec!["spotify:track:demo5".into()], self.now_ms());
+                self.state.queue_cleared(songs, now_ms);
+                self.open_music_page(MusicPage::QUEUE);
+            }
             "recents" => self.open_music_page(MusicPage::RECENTS),
             "add-to" => self.follow(
                 &mut Vec::new(),

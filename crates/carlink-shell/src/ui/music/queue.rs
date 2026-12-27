@@ -59,10 +59,12 @@ impl ShellApp {
         }
         let can = self.state.music.can.radio && !track.is_episode();
         if let Some(uri) = track.uri.clone().filter(|_| can) {
-            let signs = [(
-                IconKind::Radio,
-                Go::Radio(uri, format!("{} radio", track.title)),
-            )];
+            let signs = [Sign {
+                icon: IconKind::Radio,
+                word: "Song radio",
+                short: "Radio",
+                go: Go::Radio(uri, format!("{} radio", track.title)),
+            }];
             self.draw_panel_signs(pen, a, panel, &signs, &track.title, now_ms);
         }
     }
@@ -163,6 +165,7 @@ impl ShellApp {
                 self.queue_touched(pen, a, (section, top), item, touched, now_ms);
             }
         }
+        self.draw_end(pen, list, most);
     }
 
     fn queue_touched(
