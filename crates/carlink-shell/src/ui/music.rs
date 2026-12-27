@@ -143,7 +143,14 @@ pub(crate) struct Place {
     kind: Option<String>,
     /// What a tap on a playlist adds to it.
     adds: Option<String>,
+    /// How often the queue and the library had changed when it was asked for.
+    asked: Option<Revs>,
+    /// The same for the whole list, while something is looked for in it.
+    asked_whole: Option<Revs>,
 }
+
+/// How often the queue and the library have changed.
+type Revs = (u64, u64);
 
 impl Place {
     fn of(uri: impl Into<String>) -> Self {
@@ -177,6 +184,8 @@ impl Place {
             kind: self.kind.take(),
             adds: self.adds.take(),
             sort: self.sort,
+            asked: self.asked_whole,
+            asked_whole: self.asked_whole,
             ..Self::default()
         };
     }
@@ -281,8 +290,6 @@ pub(crate) struct MusicView {
     drag: Option<Drag>,
     /// The song that is not offered any more and was tapped once.
     tried: Option<String>,
-    /// How often the queue and the library had changed when a page was drawn last.
-    revs: Option<(u64, u64)>,
     /// The devices were asked for while this song played, and when.
     devices_asked: Option<(Option<String>, u64)>,
     /// The device that played when they were drawn last.
@@ -470,15 +477,18 @@ impl ShellApp {
         self.ask_page_again(false);
     }
 
-    /// Asks for a page that is open when what it shows has changed.
+    fn music_revs(&self) -> Revs {
+        (self.state.music.next_rev, self.state.music.library_rev)
+    }
+
+    /// Asks for the page that is shown when what it shows has changed since it was asked
+    /// for, also while something else lay on top of it.
     fn follow_changes(&mut self) {
-        let revs = (self.state.music.next_rev, self.state.music.library_rev);
-        let Some(before) = self.music.revs.replace(revs) else {
-            return;
-        };
+        let revs = self.music_revs();
         let Spot::Page(place) = self.music.spot() else {
             return;
         };
+        let Some(before) = place.asked else { return };
         let own = [MusicPage::LIBRARY, MusicPage::LIKED, MusicPage::ADD_TO];
         let mine = || {
             let page = self.state.pages.any(&place.uri);
@@ -525,7 +535,12 @@ impl ShellApp {
 
     /// Asks for the page that is shown, from its beginning.
     fn ask_page_again(&mut self, fresh: bool) {
-        if let Spot::Page(place) = self.music.spot() {
+        let revs = self.music_revs();
+        if let Some(Spot::Page(place)) = self.music.spots.last_mut() {
+            place.asked = Some(revs);
+            if place.find.is_empty() {
+                place.asked_whole = Some(revs);
+            }
             let page = PageRequest {
                 fresh,
                 ..place.key().request()

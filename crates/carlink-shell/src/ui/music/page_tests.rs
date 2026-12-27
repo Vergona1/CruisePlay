@@ -640,6 +640,71 @@ fn up_next_asks_again_when_it_changes_and_says_when_there_is_nothing() {
     assert!(stage.says("Nothing is queued. Add songs with the plus."));
 }
 
+#[test]
+fn a_page_that_changed_below_another_one_is_asked_for_when_one_comes_back() {
+    let back = |stage: &mut Stage| {
+        assert!(stage.app.music.back());
+        settle(stage);
+        asked(&sent(stage))
+    };
+    for width in WIDTHS {
+        // The song that was tapped plays now and does not come next any more.
+        let mut stage = page(width, "queue");
+        tap(&mut stage, "(\"song\", (0, 0))");
+        settle(&mut stage);
+        assert_eq!(asked(&sent(&mut stage)), [], "nobody sees the list");
+        let pages = back(&mut stage);
+        assert_eq!(pages.len(), 1, "once: {pages:?}");
+        assert_eq!(pages[0].uri, MusicPage::QUEUE);
+        let queue = stage.app.state.pages.any(MusicPage::QUEUE).cloned();
+        let first = queue.expect("a queue").sections[0].items[0].uid.clone();
+        assert_eq!(first.as_deref(), Some("queued2"));
+
+        // The library changed from a menu; with nothing new nobody asks.
+        for (name, uri) in [
+            ("liked", MusicPage::LIKED),
+            ("library", MusicPage::LIBRARY),
+            ("playlist", "spotify:playlist:demo"),
+        ] {
+            let mut stage = page(width, name);
+            for changes in [false, true] {
+                stage.app.music.push(Spot::Menu(Subject::Playing));
+                let mut status = stage.app.state.music.clone();
+                status.library_rev += u64::from(changes);
+                stage.app.show_event(ShellEvent::MusicStatus(status));
+                settle(&mut stage);
+                let pages = back(&mut stage);
+                let uris: Vec<_> = pages.iter().map(|page| page.uri.as_str()).collect();
+                assert_eq!(uris, if changes { vec![uri] } else { vec![] }, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_that_changed_during_a_search_in_it_is_asked_for_after_it() {
+    let mut stage = page(1334, "liked");
+    for changes in [false, true] {
+        let Some(Spot::Page(place)) = stage.app.music.spots.last_mut() else {
+            panic!("no page");
+        };
+        (place.text, place.find) = ("ro".into(), "ro".into());
+        let mut status = stage.app.state.music.clone();
+        status.library_rev += u64::from(changes);
+        stage.app.ask_page_again(false);
+        stage.app.show_event(ShellEvent::MusicStatus(status));
+        settle(&mut stage);
+        let pages = asked(&sent(&mut stage));
+        assert!(pages.iter().all(|page| page.find == "ro"), "{pages:?}");
+        assert_eq!(pages.len(), 1 + usize::from(changes));
+        assert!(stage.app.music.back());
+        settle(&mut stage);
+        let pages = asked(&sent(&mut stage));
+        assert_eq!(pages.len(), usize::from(changes), "{pages:?}");
+        assert!(pages.iter().all(|page| page.find.is_empty()));
+    }
+}
+
 /// Answers a question of the shell with a changed page of the demo.
 fn answer(stage: &mut Stage, request: &PageRequest, change: impl FnOnce(&mut MusicPage)) {
     let key = PageKey {
