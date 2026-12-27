@@ -462,7 +462,7 @@ The research notes were our best guess. This is what the truck changed (all SEEN
 |---|---|
 | Writing `host` to the role knob is enough | It is not. Host mode must be forced |
 | The car cuts the 5 V for a moment at the switch, so extra hardware is needed | No dip. The car switches the port off when no host appears |
-| The role switch request comes quickly | Usually. It also came by itself after 3, 11, 31 and 40 s |
+| The role switch request comes quickly | Usually. It also came by itself after 3, 11, 31 and 40 s, and on one day only after 57, about 390 and 608 s |
 | The car also sends `40 40` and other requests first | None of them was found |
 | iAP2 messages `4300` and `4301` may start CarPlay | Neither is listed. The network invite starts it |
 | Pairing with a PIN is probably required | Never asked for |
@@ -833,9 +833,11 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Symptom.** `C0 53` is answered. After that only the HID message of [section 3.2](#32-the-pi-as-a-phone-usb-device) comes once a second.
 - **Cause.** SYNC decides when it is ready, not we. Probably the port has power before SYNC's CarPlay part is awake (ASSUMED). It happens when the engine is cranked just as the Pi starts, and as long as the
   screen of the car is off (SEEN). The questions and the times are in [section 3.2](#32-the-pi-as-a-phone-usb-device).
+- **It can take long (SEEN).** On one day the request came 0.6, 57, about 390 and 608 s after the first presenting, all with the same truck and the same cable. The one with 608 s had 23 presentings. Before the fast one there had been a start of only a few seconds.
+  Slow starts came with the truck started from afar and nobody in it yet (reported by the driver for some of them), so SYNC may wait for the driver (ASSUMED, [E4](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments)).
 - **Fix.** Look again soon. When the car has been silent for 3 s after its ten questions, so about 12 s after a presenting, leave the bus for 1 s and present the phone again. It was 45 s before. From the ninth time on wait
   at least 30 s. Without any question be patient for 45 s, then 60 s.
-- **Result.** Presenting again 36 times did no harm (SEEN). It does not seem to wake SYNC, but it gives the request a chance as soon as SYNC is ready: one start waited the full 45 s for nothing, and had the request 1.4 s after the new
+- **Result.** Presenting again 36 times did no harm, nor did 23 times in one start (SEEN). It does not seem to wake SYNC, but it gives the request a chance as soon as SYNC is ready: one start waited the full 45 s for nothing, and had the request 1.4 s after the new
   presenting (SEEN).
 - **Check.** `with no role-switch request, and the car stopped asking; re-presenting`.
 - **Where.** `role_switch_quiet_ms` and `role_switch_grace_ms` under `[usb]`, [ffs.rs](../crates/carlink-usb/src/ffs.rs) and [driver.rs](../crates/carlink-usb/src/driver.rs), commit
@@ -1058,7 +1060,7 @@ moves: commits [7a2779f](https://github.com/Vergona1/CruisePlay/commit/7a2779f) 
 |---|---|---|---|
 | Words missing in spoken answers | Answers arrive faster than they are spoken, and the full buffer dropped the oldest | Never drop speech; stop reading while the buffer is full. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
 | Short holes in music | Only 20 ms of cushion | 120 ms, filled again after a hole. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
-| The phone's music over Bluetooth is choppy now and then | Heard by the driver (SEEN). Packets come late, and PipeWire plays silence until they are there (read in its [source](https://gitlab.freedesktop.org/pipewire/pipewire/-/blob/1.4.2/spa/plugins/bluez5/media-source.c)). Why they are late is ASSUMED: Wi-Fi on the same antenna, or other Bluetooth work | A cushion of 200 ms that mends what comes late and grows after a hole; no paging of absent phones while music streams. Wi-Fi on 5 GHz | CODE |
+| The phone's music over Bluetooth is choppy now and then | Heard by the driver (SEEN). Packets come late, and PipeWire plays silence until they are there (read in its [source](https://gitlab.freedesktop.org/pipewire/pipewire/-/blob/1.4.2/spa/plugins/bluez5/media-source.c)). Why they are late is ASSUMED: Wi-Fi on the same antenna, or other Bluetooth work | A cushion of 200 ms that mends what comes late and grows after a hole; no paging of absent phones while music streams. Wi-Fi on 5 GHz | SEEN on one drive: two holes, 66 ms together, in the first two minutes, then none in the log. The driver heard good sound |
 | Music stops for 5 s without a sound | A silent ringtone player took the main stream | Open the ringtone only for real sound. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | Fault SEEN, fix CODE |
 | No spoken turns while the radio plays | Waze plays into the music stream, which is closed then | Send sound after a silence as a prompt on stream 101. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | CODE |
 
@@ -1066,7 +1068,7 @@ moves: commits [7a2779f](https://github.com/Vergona1/CruisePlay/commit/7a2779f) 
 For the phone: `the phone streams codec=...` names the codec, and `holes in the sound of the phone` appears in each minute with trouble. `mended` was not heard,
 `heard` was. No such line although it sounded choppy: the holes are not in the Bluetooth part.
 
-**Dull sound is another matter.** Without more, the phone streams with SBC and not with AAC, because PipeWire of Debian has no AAC (SEEN on the Pi).
+**Dull sound is another matter.** Without more, the phone streams with SBC and not with AAC, because PipeWire of Debian has no AAC. An iPhone agreed on SBC with up to 389 kbit/s (bitpool 64) in the truck, which is a high quality for SBC (SEEN).
 AAC should keep more of the music, but it does not cure holes (ASSUMED). [How to add it, test it and go back, and why it is off](../deploy/README.md#aac-for-the-music-of-the-phone).
 
 #### P17. Calls vanish or jump to the car's own kit

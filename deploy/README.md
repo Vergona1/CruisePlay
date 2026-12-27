@@ -288,7 +288,7 @@ it is SBC. **Off by default, and it has never run on a Pi (CODE).**
 
 | Question | Answer |
 |---|---|
-| Is it better? | It should be: AAC keeps more of the music at 265 kbit/s than SBC at its 328 kbit/s here. Not compared by ear yet (ASSUMED) |
+| Is it better? | Perhaps a little: AAC keeps more of the music at the same rate, but an iPhone agreed on up to 389 kbit/s with SBC here (SEEN), and that sounded good to the driver. Not compared by ear yet (ASSUMED) |
 | Can a Pi 5 do it? | Decoding one stereo stream is little work for it (ASSUMED, not measured) |
 | Does it cure choppy music? | Probably not, although its packets take a little less time on the radio (ASSUMED). The cushion is there for that: `music_buffer_ms` under `[phone]` (CODE) |
 | What if it does not work? | If it cannot be built or loaded, the phone keeps SBC (CODE). If it runs but sounds worse, switch it off: see "The way back" |

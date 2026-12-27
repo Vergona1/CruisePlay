@@ -64,12 +64,13 @@ Then follow the [path from an empty SD card to a picture](docs/SYNC4-GUIDE.md). 
 |---|---|
 | Picture in both sizes, touch, music, voice button | Works in our truck |
 | Waze with the position from the car | Works in our truck |
-| The new Spotify pages (More, Up next, library, lyrics, sleep timer, devices, sound) | Tested with made-up answers only. **Not yet tried with a real account in the truck** |
+| The new Spotify pages (More, Up next, library, lyrics, sleep timer, devices, sound) | In use in our truck, and the driver reports that they work. Not every button was tried one by one |
 | Next turn on the car's own displays | The car accepted our first turns. Whether a display shows them, nobody has seen yet. [Experiment E11](docs/SYNC4-RESEARCH.md#3-known-unknowns-and-experiments) |
 | Speed, gear and other data from the car | Read in our truck, [some values not proven yet](docs/SYNC4-GUIDE.md) |
-| Phone calls | Tried once in the truck, needs more testing |
-| Contacts, favorites and recent calls | The iPhone sometimes refuses them, probably while it is locked. The Pi keeps asking. [More](docs/SYNC4-GUIDE.md#p22-the-iphone-does-not-give-its-contacts-and-calls) |
-| Start of CarPlay | Mostly 2 to 3 seconds after the Pi is up. When SYNC itself is not ready, once about a minute and a half. [Why](docs/SYNC4-GUIDE.md#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) |
+| Phone calls | Work in our truck, tried a few times only |
+| Music from the phone over Bluetooth | Works in our truck, without choppy sound on the last drive |
+| Contacts, favorites and recent calls | The iPhone often refuses them, also unlocked. Perhaps the Bluetooth of the truck itself uses them. The Pi keeps asking. [More](docs/SYNC4-GUIDE.md#p22-the-iphone-does-not-give-its-contacts-and-calls) |
+| Start of CarPlay | Mostly 2 to 3 seconds after the Pi is up. When SYNC itself is not ready it can take minutes, once ten. [Why](docs/SYNC4-GUIDE.md#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) |
 | YouTube, Starlink | Works on the Pi, full test in the truck still open |
 | Sudden power cuts | Files are saved, checked and restored, but without a battery nothing is certain |
 | Other Fords | **Unknown. [Tell us what you measured](docs/SYNC4-RESEARCH.md)** |
