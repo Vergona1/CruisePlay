@@ -278,6 +278,82 @@ check "cruiseplay writes nothing there as root" "" "$(grep -nE '(>|chown|install
 ) >/dev/null
 check "installer handles files there as carlink" $'carlink: sh -euc\ncarlink: rm -f' "$(cat "$work/runuser" 2>/dev/null || true)"
 
+# --- the rights of carlinkd ---
+# A power cut between two lines must never leave the name on a file without them.
+(
+    . lib/common.sh
+    DEST="" STATE=$work/state MANIFEST=$work/state/manifest
+    chown() { echo "chown ${2##*/}"; }
+    setcap() { echo "setcap $1 ${2##*/}"; }
+    sync() { echo "sync ${1##*/}"; }
+    mv() { echo "mv ${2##*/}"; command mv "$@"; }
+    say() { :; }
+    echo x >"$work/src"
+    put_ready 0750 root:carlink "$work/src" "$work/bin/carlinkd" cap_x=ep
+) >"$work/caps" 2>&1 || true
+check "carlinkd has its rights before its name" \
+    $'chown carlinkd.fpl-new\nsetcap cap_x=ep carlinkd.fpl-new\nsync carlinkd.fpl-new\nmv carlinkd.fpl-new' "$(grep -v manifest <"$work/caps" || true)"
+mkdir "$work/ready"
+for b in carlinkd carlink-shell carlink-probe carlink-intent; do
+    printf '\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\xb7\0' >"$work/ready/$b"
+done
+(
+    . lib/common.sh
+    # shellcheck disable=SC2034 # read by the function below
+    PREBUILT=$work/ready REPO=$work
+    pretend() { false; }
+    put_ready() { echo "${4##*/}${5:+ $5}"; }
+    setcap() { echo "setcap: too late"; }
+    eval "$(sed -n '/^step_build() {/,/^}/p' install.sh)"
+    step_build
+) >"$work/build" 2>&1 || true
+check "it is the last of the programs and comes with its rights" \
+    "carlink-shell carlink-probe carlink-intent carlinkd cap_sys_admin,cap_dac_override,cap_net_admin,cap_net_raw,cap_sys_time,cap_sys_rawio=ep " "$(tr '\n' ' ' <"$work/build")"
+
+# --- services that need no restart ---
+restarts() { # <step> <active or not>: the services that it restarts
+    (
+        . lib/text.sh
+        . lib/common.sh
+        # shellcheck disable=SC2034 # read by the functions below
+        DEST=$work/quiet STATE=$work/quiet/state MANIFEST=$work/quiet/state/manifest DEPLOY=$PWD
+        pretend() { false; }
+        dpkg-query() { :; }
+        systemctl() {
+            case $1 in
+                is-active) [ "$running" = active ] ;;
+                restart) echo "restart $2" >&3 ;;
+            esac
+        }
+        running=$2
+        eval "$(sed -n -e '/^check_bluez() {/,/^}/p' -e '/^bluetooth_conf() {/,/^}/p' -e "/^step_$1() {/,/^}/p" install.sh)"
+        "step_$1"
+    ) 3>&1 >/dev/null 2>&1 || true
+}
+mkdir -p "$work"/quiet/etc/{bluetooth,avahi}
+printf '[General]\n' >"$work/quiet/etc/bluetooth/main.conf"
+printf '[server]\n' >"$work/quiet/etc/avahi/avahi-daemon.conf"
+for s in bluetooth network; do
+    d=bluetooth; [ "$s" = bluetooth ] || d=avahi-daemon
+    check "$d is restarted for new files" "restart $d" "$(restarts $s active)"
+    check "$d goes on when nothing is new" "" "$(restarts $s active)"
+    check "$d that does not run is started" "restart $d" "$(restarts $s dead)"
+done
+
+# --- the signing key of the location app ---
+helper=$work/new/android/location-helper old=$work/pi/FordPiLink/android/location-helper/signing
+mkdir -p "$helper" "$old" "$work/tools"
+cp ../android/location-helper/build.sh "$helper/"
+printf 'echo "went on"\nexit 9\n' >"$helper/test.sh"
+for t in aapt apksigner curl dpkg-deb javac keytool sha256sum unzip zip zipalign; do
+    printf '#!/bin/sh\n' >"$work/tools/$t"
+    chmod +x "$work/tools/$t"
+done
+build_helper() { HOME=$work/pi PATH=$work/tools:$PATH sh "$helper/build.sh" 2>&1 | head -1 || true; }
+check "without an old key the location app is built" "went on" "$(build_helper)"
+: >"$old/release.keystore"
+check "a key in the old project folder is not replaced by a new one" 1 "$(build_helper | grep -c 'signing key is still in the old')"
+
 # --- whole installer in a scratch tree ---
 export FPL_DESTDIR=$work/root
 root=$FPL_DESTDIR

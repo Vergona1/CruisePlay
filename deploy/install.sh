@@ -224,15 +224,15 @@ step_build() {
         [ "$(od -An -tx1 -N20 "$dir/$b" | tr -d ' \n' | sed -E 's/^7f454c4602.{26}(b700)$/\1/')" = b700 ] ||
             die "$dir/$b is not a 64-bit ARM program"
     done
-    # 0750: the file capabilities below are nearly root, so only carlink may run it.
-    put_ready 0750 root:carlink "$dir/carlinkd" /usr/local/bin/carlinkd
     put_ready 0755 root:root "$dir/carlink-shell" /usr/local/bin/carlink-shell
     put_ready 0755 root:root "$dir/carlink-probe" /usr/local/bin/carlink-probe
     put_ready 0755 root:root "$dir/carlink-intent" /usr/libexec/carlink-intent
     # configfs, FunctionFS mounts and the role switch (rawio: the USB port's
     # registers, crates/carlink-usb/src/dwc2.rs); the TAP and its sysctls;
     # setting the clock from GPS. Not passed on to the programs it starts.
-    setcap cap_sys_admin,cap_dac_override,cap_net_admin,cap_net_raw,cap_sys_time,cap_sys_rawio=ep /usr/local/bin/carlinkd
+    # 0750: these capabilities are nearly root, so only carlink may run it.
+    put_ready 0750 root:carlink "$dir/carlinkd" /usr/local/bin/carlinkd \
+        cap_sys_admin,cap_dac_override,cap_net_admin,cap_net_raw,cap_sys_time,cap_sys_rawio=ep
 }
 
 step_modules() {
@@ -274,6 +274,7 @@ step_sysctl() {
 }
 
 step_network() {
+    local CHANGED=0
     put 0644 root:root "$DEPLOY/network/90-carlink.conf" /etc/NetworkManager/conf.d/90-carlink.conf
     # carlinkd chooses the network. Saving and removing one is done by carlink-intent.
     put 0644 root:root "$DEPLOY/polkit/50-carlink-wifi.rules" /etc/polkit-1/rules.d/50-carlink-wifi.rules
@@ -286,7 +287,7 @@ step_network() {
     run systemctl daemon-reload
     # "reload" keeps the Wi-Fi connection, and with it your SSH session, up.
     run systemctl reload NetworkManager
-    run systemctl restart avahi-daemon
+    restart_if_changed avahi-daemon
 }
 
 # From 5.86 on, BlueZ has a hands-free part of its own that competes with the one
@@ -307,13 +308,14 @@ bluetooth_conf() {
     ini_set General Class 0x200408 | ini_set General FastConnectable true | ini_set Policy AutoEnable true
 }
 step_bluetooth() {
+    local CHANGED=0
     # shellcheck disable=SC2016 # filled in by dpkg-query
     check_bluez "$(dpkg-query -W -f '${Version}' bluez 2>/dev/null || true)"
     edit_file /etc/bluetooth/main.conf bluetooth_conf
     put 0644 root:root "$DEPLOY/systemd/keep-running/system.conf" /etc/systemd/system/bluetooth.service.d/50-carlink.conf
     run systemctl daemon-reload
     run systemctl enable bluetooth
-    run systemctl restart bluetooth
+    restart_if_changed bluetooth
 }
 
 step_audio() {

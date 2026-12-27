@@ -562,6 +562,7 @@ impl ShellApp {
             && let Some(arranging) = &mut home.arranging
         {
             arranging.undo();
+            ui.ctx().request_repaint();
         }
         let (at, look) = (place(1.0), Look::Primary);
         let done = at.shrink2(inset);
@@ -922,6 +923,30 @@ mod tests {
                 .any(|c| matches!(c, ShellCommand::Launch { .. })),
             "arranging opens nothing"
         );
+    }
+
+    #[test]
+    fn a_change_is_saved_before_done() {
+        let mut app = demo();
+        app.home.arranging = Some(Arranging::new(HomeLayout::default(), 0));
+        let saves = |app: &ShellApp| {
+            let is_one = |c: &&ShellCommand| matches!(c, ShellCommand::SetSetting { key, .. } if key == "shell.home");
+            app.sent.iter().filter(is_one).count()
+        };
+        app.pump(100);
+        assert_eq!(saves(&app), 0, "nothing changed");
+        let arranging = app.home.arranging.as_mut().expect("arranging");
+        arranging.change(|l| l.pins.clear());
+        app.pump(200);
+        app.pump(300);
+        assert_eq!(saves(&app), 1);
+        assert_eq!(saved_home(&app).map(|h| h.pins.len()), Some(0));
+        let arranging = app.home.arranging.as_mut().expect("it goes on");
+        arranging.undo();
+        app.pump(400);
+        assert_eq!(saved_home(&app), Some(HomeLayout::default()));
+        app.apply(UiAction::Home);
+        assert_eq!(saves(&app), 2, "Done has nothing left to save");
     }
 
     #[test]

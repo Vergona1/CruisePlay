@@ -237,7 +237,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         }
     };
 
-    let vehicle = VehicleHub::new(cfg.clone(), vehicle_bus.clone(), events.clone());
+    let vehicle = VehicleHub::new(settings.watch(), vehicle_bus.clone(), events.clone());
     {
         // After a restart only the feed of car positions to gpsd is missing.
         let (vehicle, stop) = (vehicle.clone(), shutdown.clone());
@@ -310,7 +310,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let (graph, apps) = tokio::join!(
         AudioGraph::start(cfg.clone(), shutdown.clone()),
         carlink_apps::start(
-            cfg.clone(),
+            settings.watch(),
             AppsDeps {
                 vehicle: vehicle_bus.clone(),
                 events: events.clone(),

@@ -851,16 +851,22 @@ impl ShellApp {
             || ringing
         {
             self.finish_arranging();
+            return;
+        }
+        // At once: the power may go before Done.
+        let arranging = self.home.arranging.as_mut();
+        if let Some(home) = arranging.and_then(arrange::Arranging::unsaved) {
+            self.save_home(home);
         }
     }
 
-    /// Leaves arranging and has the daemon save what changed.
+    /// Leaves arranging and has the daemon save what is not saved yet.
     pub(crate) fn finish_arranging(&mut self) {
-        let Some(arranging) = self.home.arranging.take() else {
+        let Some(mut arranging) = self.home.arranging.take() else {
             return;
         };
         self.home.let_go();
-        if let Some(home) = arranging.finish() {
+        if let Some(home) = arranging.unsaved() {
             self.save_home(home);
         }
     }
