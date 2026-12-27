@@ -87,7 +87,7 @@ To look at a screen without a window (a software-drawn PPM picture):
 cargo run -p carlink-shell --example snapshot -- 1920x720 home night home.ppm
 ```
 
-Screens: `home`, `arrange`, `arrange-bar`, `arrange-order`, `arrange-off`, `side-bar`, `opening`, `assistant`, `arrival`, `badge`, `setup`, `setup-expired`, the settings
+Screens: `home`, `arrange`, `arrange-bar`, `arrange-order`, `arrange-off`, `side-bar`, `opening` (and `opening-youtube`, `opening-failed` and more, see the example), `assistant`, `arrival`, `badge`, `setup`, `setup-expired`, the settings
 pages `apps`, `apps-asks`, `driving`, `spotify`, `vehicle`, `about`, `startup` and `startup-name`, the start intro ([style guide, 13a](../../docs/design/STYLEGUIDE.md#13a-the-start)), `wifi` and its pages (`wifi-password`, `wifi-wrong` and more, see `PAGES` in the example), `phone-keypad`, `phone-filter`, `spotify-sound`, the music (`music-player`, `music-more`, `music-queue`, `music-list`, `music-library`, `music-lyrics`, `music-devices` and more, see `PAGES`), the calls
 (`call-active`, `call-map` and more, see the example) and the names of `--screen`.
 
@@ -152,7 +152,7 @@ Who owns the centre of the screen:
   is up and shrinks back to the side bar afterwards. The type-into-app sheet is opaque.
 - The assistant never covers an app: over one, only the clock turns into the amber
   microphone. The app keeps its size and its touches.
-- A navigation app that is still opening is not uncovered yet: the message says that it
+- A navigation app that opens is not uncovered yet: the message says that it
   opens, and the screen changes when the daemon reports it in front.
 - The window holds its size: while it is not the one asked for (a compositor may
   shrink a new window to its usable area), the shell asks again once a second.

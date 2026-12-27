@@ -359,7 +359,7 @@ the table without a new build. It presses nothing when two elements fit equally 
   stopped as an app, but only while it is known to guide. When it was in front, it opens again with its
   plain map.
 * **A destination is sent once.** `opening` is no failure: the answer is `Started` with the reason "Waze is
-  still opening", after 28 s at most, and the screen changes to the app only when it is there. A newer
+  opening", after 28 s at most, and the screen changes to the app only when it is there. A newer
   destination or a cancel ends a link that is still waiting to be sent. The same destination again while
   the first is on its way is not sent (`carlinkd/src/ipc.rs`).
 * **Without the link** (older app, `mock_location` off, `mock_location_method = "shell"`,
@@ -784,7 +784,7 @@ module; the summary below is what other crates may rely on.
 | `media` | `PixelFormat`, `VideoFrame<'a>` (borrows pixels), `EncodedVideo { Config { sps, pps }, Frame { data, keyframe, pts_us } }`, `DisplayInfo`, `Rect`, `VideoRequest`, `AudioFormat`, `PcmChunk`, `AudioStreamKind` |
 | `input` | `TouchEvent { contacts: Vec<TouchContact>, time_ms }`, `TouchPhase`, `Button`, `ButtonEvent`, `KnobEvent`, `SiriAction`, `CarCallCommand` and `CarHidMessage` (requests that arrive over iAP2), `VoiceTrigger { Prewarm, PrewarmExpired, Activate, Release { held_ms }, Cancel }`, `InputEvent` |
 | `nav` | `NavApp`, `GeoPoint` (+ `distance_m`, `bearing_deg`), `Destination`, `DestinationSource`, `NavAction`, `NavRequest`, `NavOutcome`, `NavDelivery`, `NavStatus`, `ReportKind`, `RoutePreferences`, `RouteOption`, `RouteProgress`, `Place`, `PlaceSuggestion`, `PlaceQuery`, `FuelQuery` |
-| `android` | `AndroidPhase { Off, Starting, Restarting, Up, Stuck }`, `AndroidStatus { phase, opening, drawing }`: how far Android is, and which of its apps is on its way |
+| `android` | `AndroidPhase { Off, Starting, Restarting, Up, Stuck }`, `AndroidStatus { phase, opening, drawing, fitting }`: how far Android is, and which of its apps is on its way. `drawing` also names a page of the browser that is in front and still empty (`carlink-apps/src/first_paint.rs`) |
 | `patience` | `Patience`, `Say`: a failure that is tried again is info at first and a warning only when it lasts |
 | `task` | `catch`, `keep_running`: a long task that panics starts again instead of being gone |
 | `pictures` | `PictureMeter`: how smoothly the picture for the car moves. The capture counts, and "Automatic" map quality reads it |

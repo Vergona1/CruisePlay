@@ -219,16 +219,32 @@ there, together with Back, and beside the other map app too.
   row takes that back with "Undo reset".
 
 **While an app opens** our screen stays at first and takes no more taps. If the app is not in front after
-150 ms, a picture fades in: its icon, 170 px, in the middle, on the colour of the app, 85 % of the way to
-the night `background`. It is dark by day too, like the strip beside it. After 2 s it says "Opening Waze", after 8 s
-"Waze is taking longer than usual", with Try again and Home. While Android starts it says at once
-"Waze is getting ready" and below it "It opens by itself", without buttons; the 8 s
-begin when Android is there. Only after 100 s, or when Android gives up, come Try again and Home. The
-picture is the same when the assistant, the phone page or the last drive opens the app, but it never
-covers a call: then a note says that the app is getting ready, and the picture comes when the call is over. An app that starts
-behind our screens has none. Home, or opening another screen, calls the app off. Once the app is in front, what is shown stays
-for another 250 ms, until the compositor has changed the windows. An app that had to start from nothing
-keeps the picture until it has drawn, for about 25 s at most; one that is ready is never held back.
+150 ms, one picture fades in, the same for every app:
+
+- The icon, 170 px, a little above the middle. It settles in from 90 % within 0.4 s. A quiet light in the
+  colour of the app breathes behind it, once in 3.4 s. Below it the name (Heading, bold), and a bar of
+  340 x 8 px in the same colour. No spinner, and nothing else.
+- The ground is the night `background` with 5 % of that colour. It is dark by day too, like the strip beside
+  it. An app from Android gives its colour with its own icon; a colour that is too dark is made lighter until
+  the bar has a contrast of 4.5.
+- **The bar is honest** (`progress.rs`): it moves on with what is known (asked, Android is there, in front, has
+  drawn), and in between with the time that this app usually takes, learned from the last openings. It
+  never goes back, slows down softly, and is full only when the app is there. Then the picture fades into the app
+  in 0.2 s, while the icon grows a little.
+- **While it loads it never complains and never asks.** No "taking longer than usual", for no app. Only while Android
+  starts one line below the bar says "It opens by itself".
+- When it really failed, light and bar go, and it says "YouTube did not open", the reason if it helps, and
+  offers Try again and Home. That is when the daemon says so, or after 45 s (100 s for the start of Android).
+- Another app that is tapped meanwhile takes over the picture in 0.24 s, with a new bar.
+- With "Reduce motion" nothing settles, breathes or grows: only the bar moves, and the pictures fade.
+- At most 30 pictures a second, 15 while Android starts, and none when the car does not show our screen.
+
+The side bar stays usable all the time: Home, or opening another screen, calls the app off. The picture is the same
+when the assistant, the phone page or the last drive opens the app, but it never covers a call: then a note
+says that the app is getting ready, and the picture comes when the call is over. An app that starts behind our screens has none.
+Once the app is in front, the picture stays for at least another 250 ms, until the compositor has changed the windows. An app that
+had to start from nothing keeps it until it has drawn, for about 25 s at most, and a page of the browser (YouTube, the
+Starlink account, a sign-in) until one sees something of it, for 12 s at most. One that is ready is never held back.
 
 ## 7. Our screens
 
