@@ -56,6 +56,7 @@ use tokio::task::JoinHandle;
 
 use crate::accounts::{LoginEnd, LoginStarted, SignIn};
 use crate::encode::{base64url, random_bytes, random_token, sha256};
+use crate::focus::Wishes;
 use crate::spotify_device::{liked_recordings_file, web_client_id_file};
 use crate::spotify_likes::{Likes, Verdict};
 use crate::spotify_local::{self as local, LocalCommand, LocalPlayer, PlayedList};
@@ -542,6 +543,8 @@ pub struct SpotifyPlayer {
     shelf: shelf::Shelf,
     /// What was published last, without the seconds.
     told: Mutex<Option<NowPlaying>>,
+    /// The end of the sleep timer is one of them.
+    wishes: Wishes,
 }
 
 impl std::fmt::Debug for SpotifyPlayer {
@@ -748,7 +751,13 @@ impl SpotifyPlayer {
             abilities: status::Abilities::default(),
             shelf,
             told: Mutex::default(),
+            wishes: Wishes::default(),
         }
+    }
+
+    /// What the driver wants from the players, for all who pause them and let them go on.
+    pub fn wishes(&self) -> Wishes {
+        self.wishes.clone()
     }
 
     /// Turns `true` when Spotify refuses the stored sign-in.

@@ -532,3 +532,53 @@ async fn without_a_player_here_nothing_of_this_is_offered() {
         assert_eq!(refused.unwrap_err().kind(), "not_supported");
     }
 }
+
+/// A guard of the players, as in the daemon.
+async fn guard(car: &Car) -> (EventBus, ShutdownHandle) {
+    let events = EventBus::new(16);
+    let (handle, stop) = ShutdownHandle::new();
+    let video = crate::youtube::YouTubePlayer::new(
+        Config::default().apps.youtube,
+        crate::process::ChildEnv::inherit(),
+        events.clone(),
+    );
+    tokio::spawn(crate::media_guard(
+        events.clone(),
+        Arc::new(video),
+        car.player.clone(),
+        car.player.wishes(),
+        stop,
+    ));
+    car.after(1).await;
+    (events, handle)
+}
+
+fn call(active: bool) -> CoreEvent {
+    let status = match active {
+        true => carlink_core::CallStatus::Active,
+        false => carlink_core::CallStatus::Idle,
+    };
+    CoreEvent::Call(carlink_core::CallState {
+        status,
+        ..Default::default()
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_does_not_go_on_after_a_call_when_the_sleep_timer_ran_out_in_it() {
+    for (minutes, goes_on) in [(1, false), (5, true)] {
+        let car = Car::new(|_| ()).await;
+        car.plays("s1", Vec::new());
+        let (events, _guard) = guard(&car).await;
+        let timer = Some(SleepTimer::After { minutes });
+        car.player.set_sleep(timer).await.unwrap();
+        car.after(50).await;
+        events.publish(call(true));
+        car.after(30).await;
+        assert!(!car.local.now().unwrap().playing, "paused for the call");
+        assert_eq!(car.sleep().is_some(), goes_on);
+        events.publish(call(false));
+        car.after(10).await;
+        assert_eq!(car.local.now().unwrap().playing, goes_on, "{minutes}");
+    }
+}
