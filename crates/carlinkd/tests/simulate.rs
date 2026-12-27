@@ -328,10 +328,13 @@ fn the_intro_changes_no_step_and_no_time_of_the_connection_and_no_log_has_the_na
     assert!(first.contains("intro=true"), "{first}");
     assert!(plain.contains("intro=false"), "{plain}");
     // The shell may come after the first picture, on a slow PC even after the intro.
+    // It stops to listen at the first position, which may come before the first picture:
+    // that the intro ran then is in the line above.
     assert!(
         matches!(
             steps.as_slice(),
-            [] | [IntroStep::Wait { greet: true }, IntroStep::Run { .. }, ..]
+            [] | [IntroStep::Wait { greet: true }]
+                | [IntroStep::Wait { greet: true }, IntroStep::Run { .. }, ..]
         ),
         "{steps:?}"
     );
