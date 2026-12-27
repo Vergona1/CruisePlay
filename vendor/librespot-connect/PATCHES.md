@@ -77,7 +77,10 @@ What plays, and what comes next:
   over (`hurry`). It was left out, and the list ended there. A page that is refused is still
   left out. When the last song plays and similar songs are to follow, nobody waits any longer
   for it. A repeated list goes round without it (`spirc.rs`, `handle_next`), and music that
-  was moved here goes on with the part that is there (`finish_transfer`).
+  was moved here goes on with the part that is there (`finish_transfer`). The list of such
+  music is asked for again in the same way when its first request fails: the music stopped
+  after one song, and the queue of the phone was lost. When that song is over before the list
+  comes, it stays the current one, and the list still finds its place.
 - `state/options.rs`, `shuffle_rest`: a page that comes late is mixed only with the songs that
   were not heard yet.
 - `state/context.rs`, `add_similar`: more similar songs follow the similar ones. They were added
@@ -90,6 +93,8 @@ What plays, and what comes next:
   `set_episode_speed` (the position of a faster episode).
 - `spirc.rs`, `handle_disconnect` and `handle_stop`: end `stop_after_track`. It stayed set when
   another device took the music, and stopped what played here next after one song.
+- `spirc.rs`, `handle_disconnect` and `handle_cluster_update`: when another device takes the
+  music, the player here stops also when the message about it to Spotify fails. It played on.
 - `SpircView`: 50 next songs with their uid and origin, the options, the devices of the account.
   `Spirc::changes` tells every change of it.
 

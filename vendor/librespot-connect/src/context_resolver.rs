@@ -224,10 +224,12 @@ impl ContextResolver {
     }
 
     /// Keeps the next page of the list, which did not come, and asks for it again after a
-    /// while. `false` when it is no such page, or when there is no use in it.
-    pub fn try_page_again(&mut self, why: &Error) -> bool {
+    /// while. With `moved` that is also the list itself. `false` when it is no such page, or
+    /// when there is no use in it.
+    pub fn try_page_again(&mut self, why: &Error, moved: bool) -> bool {
         let is_page = matches!(self.find_next(), Some((next, _, _))
-            if next.update == ContextType::Default && next.action == ContextAction::Append);
+            if next.update == ContextType::Default
+                && (moved || next.action == ContextAction::Append));
         let is_refused = matches!(
             why.kind,
             ErrorKind::NotFound
