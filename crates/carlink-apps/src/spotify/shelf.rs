@@ -309,7 +309,7 @@ impl SpotifyPlayer {
         let Some(player) = self.local().await else {
             return Ok(None);
         };
-        loaded(player)?;
+        self.loaded(player)?;
         let song = match target {
             MusicTarget::Search {
                 query,

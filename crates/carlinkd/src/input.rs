@@ -132,6 +132,10 @@ fn press(to: &Buttons, keys: &mpsc::Sender<MediaKey>, action: Action) {
 
 async fn media_keys(media: Media, mut keys: mpsc::Receiver<MediaKey>) {
     while let Some(key) = keys.recv().await {
+        let command = match key {
+            MediaKey::Toggle if media.plays() => "pause",
+            key => key.command(),
+        };
         let done = match key {
             MediaKey::Toggle => media.toggle().await,
             MediaKey::Play => media.resume().await,
@@ -143,7 +147,7 @@ async fn media_keys(media: Media, mut keys: mpsc::Receiver<MediaKey>) {
         if let Err(error) = &done
             && key != MediaKey::Pause
         {
-            media.tell_failure(key.command(), error.clone());
+            media.tell_failure(command, error.clone());
         }
         log_failure("media key", done);
     }

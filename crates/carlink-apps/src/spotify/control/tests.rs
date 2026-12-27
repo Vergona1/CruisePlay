@@ -422,6 +422,26 @@ async fn what_a_speaker_plays_is_told_without_the_second_sign_in() {
     let speaker = now().await.unwrap();
     assert_eq!(speaker.device.as_deref(), Some("Made-up a"));
     assert_eq!((speaker.title.as_str(), speaker.playing), ("Song s1", true));
+    // Nothing here has a hold on it, and no button pretends to.
+    assert!(speaker.out_of_reach);
+    let player = &car.player;
+    let to = SeekTo::Relative { seconds: 15.0 };
+    for refused in [
+        player.pause().await,
+        player.next().await,
+        player.previous().await,
+        player.seek(to).await,
+        player.set_shuffle(true).await,
+        player.set_repeat(RepeatMode::All).await,
+        player.set_sleep(Some(SleepTimer::EndOfItem)).await,
+    ] {
+        assert_eq!(refused.unwrap_err().message(), ELSEWHERE);
+    }
+    // Its song can be liked, and here the like is taken back.
+    player.set_liked(false).await.unwrap();
+    assert_eq!(car.catalog.changes.lock().unwrap().len(), 1);
+    // The pause was for what may be on its way here.
+    assert_eq!(car.sent(), [LocalCommand::Pause]);
     // The music of the phone comes here by itself.
     active(MusicDevice {
         kind: DeviceKind::Phone,
@@ -430,7 +450,9 @@ async fn what_a_speaker_plays_is_told_without_the_second_sign_in() {
     assert_eq!(now().await, None);
     active(device("a", true));
     car.player.take_over().await.unwrap();
-    assert_eq!(now().await.unwrap().device, None);
+    let here = now().await.unwrap();
+    assert!(here.device.is_none() && !here.out_of_reach);
+    car.player.pause().await.unwrap();
     car.local.load(&song("s2"), true);
     assert_eq!(now().await.unwrap().uri, Some(song("s2")));
 }
@@ -475,6 +497,20 @@ async fn speed_steps_and_sound_reach_the_player() {
     let status = car.player.music_status();
     assert_eq!(status.sound, Some(sound));
     assert!(status.can.speed && status.can.sleep && status.can.up_next);
+
+    // Not chosen: what the account says, once it is known.
+    let similar_songs = None;
+    car.player.set_sound(SoundSettings {
+        similar_songs,
+        ..sound
+    });
+    let similar = || car.player.music_status().sound.unwrap().similar_songs;
+    assert_eq!(similar(), None);
+    for says in [Some(false), Some(true)] {
+        let set = |state: &mut LocalState| state.account_similar = says;
+        car.local.more.send_modify(set);
+        assert_eq!(similar(), says);
+    }
 }
 
 #[tokio::test]

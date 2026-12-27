@@ -767,8 +767,8 @@ pub enum ShellEvent {
     MusicResults {
         /// Echo.
         request_id: u64,
-        /// Rows.
-        items: Vec<MusicItem>,
+        /// Rows, or why there are none.
+        result: Result<Vec<MusicItem>, ServiceError>,
     },
     /// Answer to [`MusicCommand::Browse`].
     MusicPage {

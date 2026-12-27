@@ -187,6 +187,7 @@ impl Music {
             position_ms: Some(self.position_ms),
             playing: self.playing,
             device: (self.device > 0).then(|| self.devices()[self.device].name.clone()),
+            out_of_reach: self.device > 0,
             volume_pct: Some(self.volume),
             liked: song(self.is_saved(&item.uri).unwrap_or(item.saved == Some(true))),
             origin: Some(MusicOrigin::List),
@@ -368,7 +369,8 @@ impl Music {
                 items.extend(shelf(MusicKind::Artist, 4));
                 items.extend(shelf(MusicKind::Album, 6));
                 self.mark(&mut items);
-                said.push(ShellEvent::MusicResults { request_id, items });
+                let result = Ok(items);
+                said.push(ShellEvent::MusicResults { request_id, result });
                 self.searches.items.retain(|words| *words != query);
                 self.searches.items.insert(0, query);
                 self.searches.items.truncate(MusicSearches::MAX);

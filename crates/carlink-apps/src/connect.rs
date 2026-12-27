@@ -939,6 +939,9 @@ impl ConnectDevice {
                     self.on_view(&view);
                 }
                 _ = line.tick() => {
+                    // It comes a moment after the sign-in, together with the kind of account.
+                    let known = session.get_user_attribute("type").is_some();
+                    self.see_account(known.then(|| session.autoplay()));
                     // Its task may wait for ever on a line that is gone. A pick in the
                     // Spotify app and the play button then do nothing.
                     let why = if session.is_invalid() {
@@ -1039,6 +1042,15 @@ impl ConnectDevice {
     fn sound(&self) -> SoundSettings {
         let sound = self.state.borrow().sound;
         sound.unwrap_or_else(|| self.cfg.apps.spotify.sound())
+    }
+
+    /// What the account says about similar songs. Until it says so the last word counts.
+    fn see_account(&self, similar: Option<bool>) {
+        self.state.send_if_modified(|state| {
+            let news = similar.is_some() && state.account_similar != similar;
+            state.account_similar = similar.or(state.account_similar);
+            news
+        });
     }
 
     /// Tells a new session what the owner set.
@@ -1323,9 +1335,7 @@ impl ConnectDevice {
     /// loaded of it.
     fn go_on_with(&self, spirc: Option<&Spirc>, song: &NextSong, position_ms: u32) {
         if let Some(spirc) = spirc {
-            let coast = lock(&self.coast).take().unwrap_or_default();
-            let load = coast.load(song, position_ms);
-            *lock(&self.adopting) = Some((Instant::now(), coast));
+            let load = self.hand_back(song, position_ms);
             self.adopt(spirc, load);
             return;
         }
@@ -1334,6 +1344,15 @@ impl ConnectDevice {
         {
             player.load(uri, true, position_ms);
         }
+    }
+
+    /// What a new session gets of the old queue. The queue is kept until the music plays
+    /// there: the connection can break again before.
+    fn hand_back(&self, song: &NextSong, position_ms: u32) -> Load {
+        let coast = lock(&self.coast).take().unwrap_or_default();
+        let load = coast.load(song, position_ms);
+        *lock(&self.adopting) = Some((Instant::now(), coast));
+        load
     }
 
     /// Goes to the next song after the connection was lost: through a new session if there

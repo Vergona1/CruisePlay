@@ -553,6 +553,9 @@ pub struct NowPlaying {
     /// The name of the device it plays on when that is not this one.
     #[serde(default)]
     pub device: Option<String>,
+    /// Nothing here can pause or skip on that device. The music can only be brought here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub out_of_reach: bool,
     /// Player volume 0..=100.
     #[serde(default)]
     pub volume_pct: Option<u8>,

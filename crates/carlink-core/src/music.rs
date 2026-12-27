@@ -114,7 +114,8 @@ pub struct SoundSettings {
     pub quality_kbps: u32,
     /// All songs are about equally loud.
     pub same_loudness: bool,
-    /// Similar songs follow when a list is over. `None`: as the account says.
+    /// Similar songs follow when a list is over. In the settings `None` means as the account
+    /// says, and in [`MusicStatus::sound`] that this is not known yet.
     #[serde(default)]
     pub similar_songs: Option<bool>,
 }

@@ -132,7 +132,8 @@ impl ShellApp {
                 all.push(Entry::new(IconKind::Radio, "Song radio", go));
             }
         }
-        if can.sleep {
+        // The timer is for the player here.
+        if can.sleep && track.device.is_none() {
             let left = self.state.sleep.left(now_ms);
             let value = left.map_or_else(|| "Off".to_owned(), |left| sleep_word(left, episode));
             let entry = Entry::new(IconKind::Moon, "Sleep timer", Go::Choice(Choice::Sleep));

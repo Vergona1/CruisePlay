@@ -248,11 +248,15 @@ impl ShellApp {
             return;
         };
         // With one button only the title has all the rest.
-        let (button, buttons, inset, space) = if skips {
+        let (button, mut buttons, inset, space) = if skips {
             (120.0, 2.0, 34.0, 22.0)
         } else {
             (MAIN_TOUCH, 1.0, 26.0, 18.0)
         };
+        if track.out_of_reach {
+            // They would do nothing: only the title is left, and it leads to the player.
+            buttons = 0.0;
+        }
         let body = area(
             r.left(),
             r.top(),
@@ -273,6 +277,12 @@ impl ShellApp {
         }
         let (x, left) = (art.right() + space, Align2::LEFT_CENTER);
         pen.text(x, cy, left, &track.title, BODY, p.text, body.right() - x);
+        if response.clicked() {
+            self.music.push(Spot::Player);
+        }
+        if track.out_of_reach {
+            return;
+        }
         let place = |i: f32| area(body.right() + button * i, r.top(), button, r.height());
         let pause = pen.hit(place(0.0), "mini-play");
         pen.press(place(0.0), radius, &pause);
@@ -288,9 +298,6 @@ impl ShellApp {
             if next.clicked() {
                 a.push(send(MusicCommand::Next));
             }
-        }
-        if response.clicked() {
-            self.music.push(Spot::Player);
         }
     }
 

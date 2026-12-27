@@ -851,6 +851,42 @@ async fn the_music_stops_after_the_song() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_stop_after_the_track_ends_with_the_music() {
+    for taken in [true, false] {
+        let (mut task, spirc, _told) = task();
+        task.handle_activate();
+        let request = LoadRequest::from_tracks(uris(0..2), plain());
+        task.handle_load(request, None, None).await.unwrap();
+        task.stop_after_track = true;
+        if taken {
+            // the phone takes the music. Nobody answers here, so this fails half-way
+            let _ = task.handle_disconnect().await;
+        } else {
+            task.handle_next(true).unwrap();
+            assert!(task.stop_after_track, "it is for the next one then");
+            task.handle_next(true).unwrap();
+        }
+        task.show_state();
+        assert!(!spirc.view().stops_after_track);
+
+        // what plays here next is not cut short
+        task.handle_activate();
+        let request = LoadRequest::from_tracks(uris(0..5), plain());
+        task.handle_load(request, None, None).await.unwrap();
+        task.play_request_id = Some(1);
+        let event = PlayerEvent::EndOfTrack {
+            play_request_id: 1,
+            track_id: SpotifyUri::from_uri(&uri(0)).unwrap(),
+        };
+        task.handle_player_event(event).unwrap();
+        assert!(matches!(
+            task.play_status,
+            SpircPlayStatus::LoadingPlay { position_ms: 0 }
+        ));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_faster_episode_has_the_right_place() {
     let (mut task, _spirc, _told) = task();
     task.handle_activate();
