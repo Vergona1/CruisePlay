@@ -77,6 +77,10 @@ const ASK_EVERY: Duration = Duration::from_secs(60);
 /// How long after the first picture our own screens come back.
 const FRONT_AFTER: Duration = Duration::from_secs(2);
 
+/// ... and how much longer they wait for a start intro. The stream is up about a
+/// second before the first picture goes to the car, and the intro begins with that.
+const INTRO_AFTER: Duration = Duration::from_secs(3);
+
 /// ... the last song goes on.
 const MUSIC_AFTER: Duration = Duration::from_secs(5);
 
@@ -827,12 +831,13 @@ impl Resume {
     /// it: then it comes with the side bar.
     async fn wait_for_front(&self, start: Instant) {
         let usual = start + FRONT_AFTER;
+        let latest = usual + INTRO_AFTER;
         while let Some(intro) = self.d.hub.read(|s| s.intro)
-            && Instant::now() < usual
+            && Instant::now() < latest
         {
             if let Some(since) = intro.since {
                 let bar = Duration::from_millis(BAR_MS[usize::from(intro.greet)]);
-                sleep_until((since + bar).min(usual)).await;
+                sleep_until((since + bar).min(latest)).await;
                 // Somebody ended it: the screen comes when it usually does.
                 if self.d.hub.read(|s| s.intro.is_some()) {
                     return;
@@ -1167,7 +1172,7 @@ impl Resume {
             let (navigating, talks) = self
                 .d
                 .hub
-                .read(|s| (s.nav.navigating || s.arrival.is_some(), Seen::of(s).talks));
+                .read(|s| (s.nav.navigating || s.card().is_some(), Seen::of(s).talks));
             if navigating || start.elapsed() >= CLOCK_UNTIL {
                 return;
             }
@@ -1188,7 +1193,7 @@ impl Resume {
         let until = Instant::now() + Duration::from_secs(u64::from(crate::hub::CONTINUE_S));
         while Instant::now() < until {
             sleep(LOOK).await;
-            if self.d.hub.read(|s| s.arrival.is_none()) {
+            if self.d.hub.read(|s| s.card().is_none()) {
                 break;
             }
         }

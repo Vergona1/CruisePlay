@@ -192,10 +192,15 @@ impl Empty {
                 },
                 ask,
             ),
+            // It is asked every few seconds: nobody has to press a button.
             Some(Missing::NoAnswer | Missing::Waiting) => blank(
-                "Your iPhone did not answer",
-                "Unlock it and ask again.",
-                ask,
+                "Waiting for your iPhone",
+                if stars {
+                    "Unlock it and your favorites will appear."
+                } else {
+                    "Unlock it and your recent calls will appear."
+                },
+                None,
             ),
         }
     }
@@ -599,7 +604,8 @@ mod tests {
             assert!(page.says("Recents are not shared") && page.says("Turn on Phone Recents"));
             assert!(!page.says("No recent calls"), "nobody knows that");
             page.app.state.phone_lists.calls_read = ContactsRead::Timeout;
-            assert!(page.says("Your iPhone did not answer"));
+            assert!(page.says("Waiting for your iPhone") && page.says("Unlock it"));
+            assert!(page.target("Ask again").is_none(), "it is asked by itself");
             page.app.state.phone_lists.calls_read = ContactsRead::Read;
             assert!(page.says("No recent calls") && page.target("Ask again").is_none());
             page.app.state.call.phone_connected = false;
@@ -608,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_that_never_answers_can_be_asked_again() {
+    fn a_phone_that_never_answers_is_waited_for_in_words() {
         for tab in [PhoneTab::Favourites, PhoneTab::Recents] {
             let mut page = Page::new(1334);
             page.app.stack.phone = tab;
@@ -616,10 +622,10 @@ mod tests {
             page.app.state.phone_lists = carlink_core::PhoneLists::default();
             // Pale shapes and no word meanwhile.
             for _ in 0..2 {
-                assert!(!page.says("did not answer"));
+                assert!(!page.says("Waiting for your iPhone"));
                 page.now += KEEP_FREE_MS / 2;
             }
-            assert!(page.says("did not answer") && page.target("Ask again").is_some());
+            assert!(page.says("Waiting for your iPhone") && page.target("Ask again").is_none());
         }
     }
 

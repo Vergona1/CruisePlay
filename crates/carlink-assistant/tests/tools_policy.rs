@@ -2,7 +2,7 @@
 //! Tool policy: motion gates, the phone read-back, argument validation, the bridge's
 //! refusals and timeouts. Services are in-memory fakes that record what the car asked for.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -275,6 +275,8 @@ impl Navigator for FakeNav {
 /// Counts what reached the video player.
 #[derive(Default)]
 struct FakeVideo {
+    /// Videos start; otherwise every start fails.
+    works: AtomicBool,
     plays: AtomicU32,
     pauses: AtomicU32,
     status: Mutex<VideoStatus>,
@@ -287,7 +289,16 @@ impl VideoPlayer for FakeVideo {
     }
     async fn play(&self, _: VideoTarget) -> ServiceResult<VideoItem> {
         self.plays.fetch_add(1, Ordering::SeqCst);
-        unavailable()
+        if !self.works.load(Ordering::SeqCst) {
+            return unavailable();
+        }
+        Ok(VideoItem {
+            id: "abc".into(),
+            title: "Tiny house".into(),
+            channel: None,
+            duration_s: None,
+            url: "https://www.youtube.com/watch?v=abc".into(),
+        })
     }
     async fn pause(&self) -> ServiceResult<()> {
         self.pauses.fetch_add(1, Ordering::SeqCst);
@@ -566,6 +577,19 @@ async fn a_video_accepted_while_parked_does_not_start_in_a_moving_car() {
     );
     assert_eq!(r.video.plays.load(Ordering::SeqCst), 0);
     assert_eq!(r.music.plays.load(Ordering::SeqCst), 1, "music may start");
+}
+
+#[tokio::test]
+async fn a_video_started_by_voice_comes_to_the_front() {
+    let r = rig(Config::default(), false);
+    let play = json!({"query": "tiny house"});
+    r.tools.invoke("youtube_play", &play).await;
+    assert!(r.tools.run_deferred().await.is_some(), "it did not start");
+    assert!(r.launcher.launched.lock().unwrap().is_empty());
+    r.video.works.store(true, Ordering::SeqCst);
+    r.tools.invoke("youtube_play", &play).await;
+    assert_eq!(r.tools.run_deferred().await, None);
+    assert_eq!(*r.launcher.launched.lock().unwrap(), [AppId::YouTube]);
 }
 
 #[tokio::test]

@@ -133,6 +133,8 @@ struct ObexBook {
     events: Option<mpsc::Sender<HfpEvent>>,
     /// The session bus, connected at the first use.
     bus: OnceCell<Connection>,
+    /// How the last read of each list ended, for the log.
+    known: Outcomes,
 }
 
 impl ObexBook {
@@ -142,6 +144,7 @@ impl ObexBook {
             runtime_dir,
             events: Some(events),
             bus: OnceCell::new(),
+            known: [None; 3],
         }
     }
 
@@ -181,20 +184,21 @@ impl Lists for ObexBook {
 
     /// Hands on what `folder` brought, and logs it without names.
     async fn report(&self, folder: Folder, read: ServiceResult<String>) -> Outcome {
+        let known = pbap::outcome_of(&self.known, folder);
         let (event, outcome) = match folder {
-            Folder::Contacts => match parsed(folder, read, vcard::parse_vcards).await {
+            Folder::Contacts => match parsed(folder, known, read, vcard::parse_vcards).await {
                 Ok(contacts) => (HfpEvent::PhoneBook(contacts), Outcome::Read),
                 Err(why) => (HfpEvent::NoPhoneBook(why.into()), why),
             },
             Folder::Favourites => {
-                let cards = parsed(folder, read, vcard::parse_vcards).await;
+                let cards = parsed(folder, known, read, vcard::parse_vcards).await;
                 let outcome = cards.as_ref().err().copied();
                 let event = HfpEvent::Favourites(cards.map_err(Into::into));
                 (event, outcome.unwrap_or(Outcome::Read))
             }
             Folder::Calls => {
                 let parse = |text: &str| vcard::parse_calls(text, usize::from(pbap::MAX_CALLS));
-                let calls = parsed(folder, read, parse).await;
+                let calls = parsed(folder, known, read, parse).await;
                 let outcome = calls.as_ref().err().copied();
                 let event = HfpEvent::Calls(calls.map_err(Into::into));
                 (event, outcome.unwrap_or(Outcome::Read))
@@ -206,7 +210,9 @@ impl Lists for ObexBook {
 
     async fn report_not_asked(&self, folder: Folder) {
         let why = pbap::Reason::NotAsked;
-        tracing::info!(?folder, "list of the phone not read: {why}");
+        if pbap::outcome_of(&self.known, folder) != Some(Outcome::Failed(why)) {
+            tracing::info!(?folder, "list of the phone not read: {why}");
+        }
         let how = Outcome::Failed(why).into();
         self.tell(match folder {
             Folder::Contacts => HfpEvent::NoPhoneBook(how),
@@ -217,9 +223,12 @@ impl Lists for ObexBook {
     }
 }
 
-/// The entries of a list, or why there are none. Only their number is logged.
+/// The entries of a list, or why there are none. Only their number is logged, and of a
+/// failure only what the last read (`known`) did not bring already: the phone is asked
+/// again and again.
 async fn parsed<T: Send + 'static>(
     folder: Folder,
+    known: Option<Outcome>,
     read: ServiceResult<String>,
     parse: impl FnOnce(&str) -> Vec<T> + Send + 'static,
 ) -> Result<Vec<T>, Outcome> {
@@ -241,12 +250,14 @@ async fn parsed<T: Send + 'static>(
         }
         Err(e) => {
             let reason = pbap::reason(&e);
-            tracing::info!(
-                ?folder,
-                ?reason,
-                error = %pbap::loggable(&e),
-                "list of the phone not read: {reason}"
-            );
+            if known != Some(Outcome::Failed(reason)) {
+                tracing::info!(
+                    ?folder,
+                    ?reason,
+                    error = %pbap::loggable(&e),
+                    "list of the phone not read, it is asked again: {reason}"
+                );
+            }
             Err(Outcome::Failed(reason))
         }
     }
@@ -288,6 +299,7 @@ pub(crate) async fn start_service(mut shutdown: Shutdown) {
         runtime_dir: PathBuf::new(),
         events: None,
         bus: OnceCell::new(),
+        known: [None; 3],
     };
     tokio::select! {
         offered = pbap::wait_until_offered(&obexd, START_WAIT) => {
@@ -316,6 +328,7 @@ pub(crate) async fn sync_phonebook(
         folders,
         delay,
         by_hand,
+        known,
     } = order;
     let attempt = async {
         if by_hand {
@@ -328,7 +341,8 @@ pub(crate) async fn sync_phonebook(
             Ok(0) | Err(_) => {}
             Ok(removed) => tracing::info!(removed, "stale phone book downloads removed"),
         }
-        let book = ObexBook::new(address, runtime_dir, events);
+        let mut book = ObexBook::new(address, runtime_dir, events);
+        book.known = known;
         let outcomes = match pbap::read_once(&book, &folders, delay, busy).await? {
             Ok(outcomes) => outcomes,
             Err(e) => {
@@ -732,6 +746,7 @@ mod tests {
             runtime_dir: dir.to_path_buf(),
             events: None,
             bus: OnceCell::new_with(Some(conn)),
+            known: [None; 3],
         }
     }
 

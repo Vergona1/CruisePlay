@@ -33,7 +33,8 @@ use crate::PairingCommand;
 use crate::once::Outage;
 use crate::pairing::PairingMachine;
 use crate::reconnect::{
-    self, CarWatch, KnownPhone, Outcome, Reconnect, Tell, outcome_of, wants_bluetooth,
+    self, CarWatch, KnownPhone, LastLink, Outcome, Reconnect, Seen, Tell, outcome_of,
+    wants_bluetooth,
 };
 use crate::service::COMMAND_TIMEOUT;
 
@@ -65,22 +66,16 @@ const PAGE_LIMIT: Duration = Duration::from_secs(6);
 /// Longest one hands-free connect request may take once the phone is there.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The phone ended the connection, not the distance to it. BlueZ 5.82
-/// gives no reason; there a second end right after our call back counts.
+/// gives no reason; there a second end soon after our call back makes us call less often.
 const ENDED_BY_PHONE: &str = "org.bluez.Reason.Remote";
-/// A link that ends sooner than this failed; nobody disconnected it.
-const SETTLED: Duration = Duration::from_secs(10);
-/// The end of hands-free and that of the connection are reported this close
-/// together.
-const SAME_END: Duration = Duration::from_secs(5);
-/// A link that came back this soon was called back by us, with the phone near.
-const CALLED_BACK: Duration = Duration::from_secs(30);
-/// Ended again within this time, somebody does not want it.
-const UNWANTED: Duration = Duration::from_secs(60);
 /// The answer to pairing while Bluetooth is switched off.
 const SWITCHED_OFF: &str = "Bluetooth is switched off in Settings";
 /// Said once when the phone keeps turning us down. That it is the truck is likely, not
 /// known.
 const TURNED_DOWN: &str = "Your iPhone refuses calls here. See Settings, iPhone";
+
+/// Said once in a drive.
+const KEEPS_DROPPING: &str = "Your iPhone keeps disconnecting. Trying again less often";
 
 /// Requests from BlueZ to the actor.
 enum AgentRequest {
@@ -181,49 +176,6 @@ impl Agent {
             Ok(true) => Ok(()),
             _ => Err(AgentError::Rejected("not authorised".into())),
         }
-    }
-}
-
-/// The last hands-free link: whose it was, and when it began and ended.
-#[derive(Debug)]
-struct LastLink {
-    address: String,
-    since: Instant,
-    ended: Option<Instant>,
-    /// When the working link of the same phone before this one ended.
-    before: Option<Instant>,
-}
-
-impl LastLink {
-    /// The link of `address` that follows `last`.
-    fn new(address: &str, now: Instant, last: Option<&Self>) -> Self {
-        let before = last
-            .filter(|last| last.address == address)
-            .filter(|last| last.ends_with(address, last.ended.unwrap_or(now)))
-            .and_then(|last| last.ended);
-        Self {
-            address: address.to_owned(),
-            since: now,
-            ended: None,
-            before,
-        }
-    }
-
-    /// `true` when the phone was disconnected, called back, and disconnected again.
-    fn unwanted(&self) -> bool {
-        let (Some(before), Some(ended)) = (self.before, self.ended) else {
-            return false;
-        };
-        self.since.saturating_duration_since(before) <= CALLED_BACK
-            && ended.saturating_duration_since(self.since) <= UNWANTED
-    }
-
-    /// `true` when `address` going away now ends a link that worked.
-    fn ends_with(&self, address: &str, now: Instant) -> bool {
-        let end = self.ended.unwrap_or(now);
-        self.address == address
-            && end.saturating_duration_since(self.since) >= SETTLED
-            && now.saturating_duration_since(end) <= SAME_END
     }
 }
 
@@ -925,7 +877,8 @@ impl Actor<'_> {
                     // It comes only once, so a map in front must not hide it.
                     self.events.toast(ToastLevel::Warning, TURNED_DOWN);
                 }
-                None => {}
+                // Said when the link ends, not by an attempt.
+                Some(Tell::KeepsDropping) | None => {}
             }
         }
         if self
@@ -963,25 +916,16 @@ impl Actor<'_> {
     }
 
     fn note_link(&mut self, link: &HfpLink, now: Instant) {
-        let address = link.address.as_deref().filter(|_| link.up);
-        match (&mut self.last_link, address) {
-            (Some(last), Some(address)) if last.address == address && last.ended.is_none() => {}
-            (_, Some(address)) => {
-                self.last_link = Some(LastLink::new(address, now, self.last_link.as_ref()));
-            }
-            (Some(last), None) => {
-                if last.ended.is_none() {
-                    last.ended = Some(now);
-                    if last.unwanted() && !link.in_call {
-                        tracing::info!(
-                            "a phone was disconnected twice; not called until the car starts"
-                        );
-                        let address = last.address.clone();
-                        self.reconnect.hold(&address);
-                    }
-                }
-            }
-            (None, None) => {}
+        let seen = Seen {
+            up: link.address.as_deref().filter(|_| link.up),
+            in_call: link.in_call,
+            service_gone: link.service_gone,
+        };
+        if LastLink::follow(&mut self.last_link, &seen, self.reconnect, now)
+            == Some(Tell::KeepsDropping)
+        {
+            tracing::info!("the hands-free link drops again and again; called back less often");
+            self.events.toast(ToastLevel::Warning, KEEPS_DROPPING);
         }
     }
 
@@ -1304,37 +1248,6 @@ pub(super) async fn set_prop(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_link_that_worked_can_be_disconnected_on_purpose() {
-        let start = Instant::now();
-        let s = |s: u64| start + Duration::from_secs(s);
-        let mut link = LastLink::new("AA:BB:CC:DD:EE:01", s(0), None);
-        assert!(
-            !link.ends_with("AA:BB:CC:DD:EE:01", s(3)),
-            "it just came up"
-        );
-        assert!(link.ends_with("AA:BB:CC:DD:EE:01", s(60)));
-        assert!(!link.ends_with("AA:BB:CC:DD:EE:02", s(60)));
-        link.ended = Some(s(60));
-        assert!(link.ends_with("AA:BB:CC:DD:EE:01", s(62)));
-        assert!(!link.ends_with("AA:BB:CC:DD:EE:01", s(90)), "another end");
-
-        // Called back and ended again: nobody wants it.
-        let mut again = LastLink::new("AA:BB:CC:DD:EE:01", s(65), Some(&link));
-        again.ended = Some(s(75));
-        assert!(again.unwanted());
-        again.ended = Some(s(600));
-        assert!(!again.unwanted(), "it was in use");
-        // It came back later, or the first one never worked.
-        let mut later = LastLink::new("AA:BB:CC:DD:EE:01", s(300), Some(&link));
-        later.ended = Some(s(310));
-        assert!(!later.unwanted());
-        link.ended = Some(s(4));
-        let mut first = LastLink::new("AA:BB:CC:DD:EE:01", s(8), Some(&link));
-        first.ended = Some(s(12));
-        assert!(!first.unwanted());
-    }
 
     #[test]
     fn device_paths_round_trip_the_address() {

@@ -37,7 +37,7 @@ phone-facing destination API with its web page.
 | `location_feed.rs` | gpsd-compatible position server for `android/location-helper` on the `waydroid0` address |
 | `app_link.rs` | The link to that app for reading and pressing the navigation apps; `app_screen.rs` is its contract |
 | `waze.rs` | The driver for Waze's screens; `waze/labels.rs` has the names of the buttons |
-| `turns.rs` | The next turn out of the notifications of Waze and Google Maps and out of Waze's turn panel (off by default): `turns/read.rs` reads a notification, `turns/panel.rs` the panel, `turns/grid.rs` compares arrows, `turns/answer.rs` puts a turn into words, `turns/shapes.rs` is the diagnostic |
+| `turns.rs` | The next turn out of the notifications of Waze and Google Maps and out of Waze's turn panel: `turns/read.rs` reads a notification, `turns/panel.rs` the panel, `turns/grid.rs` compares arrows, `turns/answer.rs` puts a turn into words, `turns/shapes.rs` is the diagnostic |
 | `nav_control.rs` | Joins link and driver for `navigation.rs`; reads a guidance notification |
 | `pairing.rs` | Pairing by QR code or six digits, lockout, bearer tokens (only SHA-256 stored), the key and counter of each browser |
 | `seal.rs` | The sealed messages of the setup page (HKDF-SHA256, ChaCha20-Poly1305) |
@@ -486,9 +486,9 @@ be off. With an older `carlink-intent`, or while `carlinkd` does not run, switch
 
 ## The next turn
 
-**Off by default** (`nav.control.turns = false`). When it is on, the helper app reads the
+**On by default** (`nav.control.turns = true`). The helper app reads the
 notifications of Waze and Google Maps, and Waze's turn panel while Waze is in front. This probably conflicts with Waze's terms, which forbid
-automated access to its content; the choice is the owner's. Android gives a listener the
+automated access to its content; whoever does not want that sets `turns = false`. Android gives a listener the
 notifications of all apps: ours drops every other app by its package name before it reads
 anything else.
 
@@ -544,7 +544,6 @@ is surely a turn becomes one:
 
 ```toml
 [nav.control]
-turns = true
 diagnostic = true
 ```
 

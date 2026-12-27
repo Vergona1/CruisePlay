@@ -26,6 +26,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, watch as watch_channel};
 use tokio::task::JoinHandle;
 
+use crate::directions::Directions;
 use crate::hub::Hub;
 use crate::intro::Intro;
 use crate::link::{Link, Milestones, Notes};
@@ -236,7 +237,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         }
     };
 
-    let vehicle = VehicleHub::new(cfg.clone(), vehicle_bus.clone(), events.clone());
+    let vehicle = VehicleHub::new(settings.watch(), vehicle_bus.clone(), events.clone());
     {
         // After a restart only the feed of car positions to gpsd is missing.
         let (vehicle, stop) = (vehicle.clone(), shutdown.clone());
@@ -309,7 +310,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let (graph, apps) = tokio::join!(
         AudioGraph::start(cfg.clone(), shutdown.clone()),
         carlink_apps::start(
-            cfg.clone(),
+            settings.watch(),
             AppsDeps {
                 vehicle: vehicle_bus.clone(),
                 events: events.clone(),
@@ -488,6 +489,12 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
 
     // The car screen's state and its connection.
     let refresh = Arc::new(Notify::new());
+    let directions = Directions::load(
+        &cfg.general.data_dir,
+        vehicle_bus.clone(),
+        refresh.clone(),
+        shutdown.clone(),
+    );
     let clock: Arc<dyn resume::Clock> = Arc::new(resume::CarClock::new(
         vehicle_bus.clone(),
         cfg.vehicle.max_age_ms,
@@ -520,6 +527,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         telephony: phone.telephony.clone(),
         vehicle: vehicle_bus.clone(),
         carplay: carplay.clone(),
+        directions: directions.clone(),
     });
     hub.show(carlink_core::ShellEvent::Spotify(apps.spotify.status()));
     hub.show(carlink_core::ShellEvent::MusicStatus(music.music_status()));
@@ -662,7 +670,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let services = Arc::new(ipc::Services {
         hub: hub.clone(),
         events: events.clone(),
-        settings,
+        settings: settings.clone(),
         refresh,
         triggers,
         navigator: apps.navigator,
@@ -678,6 +686,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         android: apps.android,
         wifi,
         places,
+        directions: directions.clone(),
         removed,
     });
     tasks.needed(
@@ -713,6 +722,8 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
             calls: calls_tx,
             media,
             turns: apps.turns.clone(),
+            directions,
+            settings: settings.watch(),
             fixed_hint: car.as_ref().map(simulate::Car::hint),
             milestones: milestones.clone(),
             notes: Notes::start(&cfg),

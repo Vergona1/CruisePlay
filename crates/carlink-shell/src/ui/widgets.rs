@@ -463,7 +463,16 @@ fn fit_in(painter: &Painter, value: &str, font: &FontId, max_w: f32) -> String {
 
 /// The bold font, or the usual one where there is none.
 pub fn bold_font(painter: &Painter, size: f32) -> FontId {
-    let family = egui::FontFamily::Name(crate::theme::BOLD.into());
+    named_font(painter, crate::theme::BOLD, size)
+}
+
+/// The thin font for large numbers, or the usual one where there is none.
+pub(crate) fn light_font(painter: &Painter, size: f32) -> FontId {
+    named_font(painter, crate::theme::LIGHT, size)
+}
+
+fn named_font(painter: &Painter, name: &str, size: f32) -> FontId {
+    let family = egui::FontFamily::Name(name.into());
     let there = painter.fonts(|f| f.definitions().families.contains_key(&family));
     if there {
         FontId::new(size.max(1.0), family)
@@ -478,12 +487,13 @@ pub fn width_bold(painter: &Painter, value: &str, size: f32) -> f32 {
 }
 
 /// `value` with every figure in a cell as wide as the widest one, so that a clock
-/// does not shiver, and its width.
+/// does not shiver, and its width. All stand closer together by `close`.
 fn figures_job(
     painter: &Painter,
     value: &str,
     font: &FontId,
     color: Color32,
+    close: f32,
 ) -> (egui::text::LayoutJob, f32) {
     let width = |c: char| width_in(painter, c.encode_utf8(&mut [0; 4]), font);
     let cell = ('0'..='9').map(width).fold(0.0, f32::max);
@@ -498,15 +508,16 @@ fn figures_job(
             0.0
         };
         job.append(c.encode_utf8(&mut [0; 4]), after + side, format.clone());
-        after = side;
-        all += own + side * 2.0;
+        after = side - close;
+        all += own + side * 2.0 - close;
     }
-    (job, all)
+    // Behind the last one nothing comes closer.
+    (job, all + close)
 }
 
 /// Width of [`figures`].
 pub fn figures_width(painter: &Painter, value: &str, font: &FontId) -> f32 {
-    figures_job(painter, value, font, Color32::PLACEHOLDER).1
+    figures_job(painter, value, font, Color32::PLACEHOLDER, 0.0).1
 }
 
 /// Draws a clock or a running time, its figures in cells of one width.
@@ -518,7 +529,20 @@ pub fn figures(
     font: &FontId,
     color: Color32,
 ) {
-    let (job, width) = figures_job(painter, value, font, color);
+    figures_close(painter, pos, align, value, font, color, 0.0);
+}
+
+/// The same with the figures closer together by `close`.
+pub(crate) fn figures_close(
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    value: &str,
+    font: &FontId,
+    color: Color32,
+    close: f32,
+) {
+    let (job, width) = figures_job(painter, value, font, color, close);
     let galley = painter.layout_job(job);
     let place = align.anchor_size(pos, vec2(width, galley.size().y));
     painter.galley(place.min, galley, color);
@@ -1180,7 +1204,7 @@ mod tests {
             assert!(wide <= crate::sizes::bar::CLOCK_ROOM, "{wide}");
             // The colon and the middle of each figure stay where they are.
             let places = |value: &str| {
-                let (job, width) = figures_job(painter, value, &font, Color32::RED);
+                let (job, width) = figures_job(painter, value, &font, Color32::RED, 0.0);
                 assert!((width - wide).abs() < 0.01, "{value}");
                 let galley = painter.layout_job(job);
                 assert_eq!(galley.text(), value);

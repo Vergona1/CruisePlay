@@ -11,7 +11,7 @@
 //! the car's device vanishes, [`crate::reclaim::supervise`] drops the
 //! attachment and its byte pipe and asks for a new one: [`HostCar`] waits up to
 //! `usb.reattach_wait_ms` for the car to re-present and claims it again (the
-//! role is not touched), at most `usb.reattach_max` times per session.
+//! role is not touched), at most `usb.reattach_max` times in quick succession.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

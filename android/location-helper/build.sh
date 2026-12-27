@@ -53,6 +53,13 @@ fetch() {
     dpkg-deb -x "$deb" build/debs/root
 }
 
+# A new key would be refused by Android as long as the app with the old one is there.
+before=${HOME:-/root}/FordPiLink/android/location-helper/signing
+if [ ! -f signing/release.keystore ] && [ -f "$before/release.keystore" ]; then
+    die "the signing key is still in the old project folder. Copy it, then run this again:
+    cp -rp $before $PWD/"
+fi
+
 sh ./test.sh
 
 mkdir -p build/debs

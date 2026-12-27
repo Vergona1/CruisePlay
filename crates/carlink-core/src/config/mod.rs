@@ -103,6 +103,14 @@ impl CurrentConfig {
     pub fn get(&self) -> Arc<Config> {
         self.0.borrow().clone()
     }
+
+    /// Resolves at the next change. Never, when nothing can change it any more.
+    /// Safe to cancel.
+    pub async fn changed(&mut self) {
+        if self.0.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 impl From<watch::Receiver<Arc<Config>>> for CurrentConfig {
@@ -371,6 +379,10 @@ impl Config {
         check(
             self.usb.role_switch_grace_ms >= 500,
             "usb.role_switch_grace_ms must be at least 500",
+        );
+        check(
+            self.usb.role_switch_quiet_ms == 0 || self.usb.role_switch_quiet_ms >= 2_000,
+            "usb.role_switch_quiet_ms must be 0 (off) or at least 2000: the car asks once a second",
         );
         check(
             self.usb.ack_to_host_delay_ms <= 2_000,

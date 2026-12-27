@@ -381,7 +381,7 @@ impl ShellApp {
                 let now_ms = self.now_ms();
                 self.draw_sound(pen, a, now_ms);
             }
-            SettingsPage::Vehicle => self.draw_vehicle(pen),
+            SettingsPage::Vehicle => self.draw_vehicle(pen, a),
             SettingsPage::About => self.draw_about(pen),
         }
     }
@@ -667,8 +667,8 @@ impl ShellApp {
         }
     }
 
-    /// What the car reports.
-    fn draw_vehicle(&mut self, pen: &Pen<'_>) {
+    /// What the car reports, and whether we tell it the turns.
+    fn draw_vehicle(&mut self, pen: &Pen<'_>, a: &mut Vec<UiAction>) {
         let (v, imperial) = (&self.state.vehicle, self.imperial());
         let unknown = || "Not known".to_owned();
         let warm = v.outside_temp_c.map(|t| t.value);
@@ -682,10 +682,23 @@ impl ShellApp {
             ("Range", range.map(|r| format::range(r, imperial))),
             ("Fuel", fuel.map(format::percent)),
         ];
-        let mut group = Group::new(pen, FIRST, rows.len());
+        let mut group = Group::new(pen, FIRST, rows.len() + 1);
         for (name, value) in rows {
             let value = value.unwrap_or_else(unknown);
             group.row(pen, name, None, End::Value(&value), false);
+        }
+        let s = self.state.settings.clone().unwrap_or_default();
+        let hint = if s.car_directions_held {
+            "Off since the link broke. Tap to try again"
+        } else if s.car_directions && !s.reads_turns {
+            "The settings file switches off reading turns"
+        } else {
+            "The next turn behind the wheel, if the car shows it"
+        };
+        let name = "Directions on the car's displays";
+        let end = End::Switch(s.car_directions);
+        if group.row(pen, name, Some(hint), end, true) {
+            a.push(set("iap2.guidance", json!(!s.car_directions)));
         }
     }
 
@@ -1544,6 +1557,17 @@ mod tests {
             let video = !app.state.settings.as_ref().unwrap().allow_video_in_motion;
             let video = set_to("safety.allow_video_in_motion", json!(video));
             assert_eq!(tap_row(&mut app, size, "Video while"), video);
+            app.open(Screen::Settings);
+            app.stack.open_page(SettingsPage::Vehicle);
+            for on in [false, true] {
+                let chosen = set_to("iap2.guidance", json!(on));
+                assert_eq!(tap_row(&mut app, size, "Directions on"), chosen);
+                app.pump(0);
+            }
+            let settings = app.state.settings.as_mut().unwrap();
+            (settings.car_directions, settings.car_directions_held) = (false, true);
+            let chosen = set_to("iap2.guidance", json!(true));
+            assert_eq!(tap_row(&mut app, size, "Directions on"), chosen);
             app.open(Screen::Settings);
             app.stack.open_page(SettingsPage::Apps);
             for on in [true, false] {

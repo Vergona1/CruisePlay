@@ -350,6 +350,8 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
 
 /// Name of the bold font family.
 pub const BOLD: &str = "bold";
+/// Name of the thin one, for large numbers.
+pub const LIGHT: &str = "light";
 
 /// Where the package `fonts-inter` puts its files.
 const INTER_DIR: &str = "/usr/share/fonts/opentype/inter";
@@ -370,10 +372,13 @@ pub fn install_fonts(ctx: &egui::Context) {
     if text.is_none() || bold.is_none() {
         tracing::info!("the font Inter is not installed; using the built-in one");
     }
+    // Without it the large numbers have the usual letters.
+    let light = add("Inter-Light").or_else(|| text.clone());
     let with = |first: Option<String>| first.into_iter().chain(usual.iter().cloned()).collect();
     let families = &mut fonts.families;
     families.insert(egui::FontFamily::Proportional, with(text));
     families.insert(egui::FontFamily::Name(BOLD.into()), with(bold));
+    families.insert(egui::FontFamily::Name(LIGHT.into()), with(light));
     ctx.set_fonts(fonts);
 }
 

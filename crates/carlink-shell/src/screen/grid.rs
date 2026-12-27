@@ -216,10 +216,15 @@ impl<'a> Pen<'a> {
 
     /// The thin edge of a key or of glass.
     pub(crate) fn edge(&self, r: Rect, radius: f32) {
+        self.edge_in(r, radius, self.p.edge);
+    }
+
+    /// The same in a colour of its own.
+    pub(crate) fn edge_in(&self, r: Rect, radius: f32, colour: Color32) {
         self.painter.rect_stroke(
             self.g.rect(r),
             self.corner(r, radius),
-            Stroke::new(1.0, self.p.edge),
+            Stroke::new(1.0, colour),
             egui::StrokeKind::Inside,
         );
     }

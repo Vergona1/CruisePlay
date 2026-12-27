@@ -318,8 +318,9 @@ starts CarPlay over the network instead ([section 3.9](#39-finding-each-other-an
 
 **After the proof (SEEN).** We send our identifier, language, name and USB identifier, and ask for position and vehicle status.
 Within 10 ms the car asks for power, now playing, call state, call details, lists and turns, always in that order. We
-answer all but the turns. Leaving those unanswered did no harm. Sending turns to the car's own displays exists in
-[guidance.rs](../crates/carlink-iap2/src/guidance.rs), is off by default and was never tried in the truck.
+answer all but the turns. Leaving those unanswered did no harm. So nothing about turns goes out before there is a route
+and CarPlay has a picture. Then we send them to the car's own displays (CODE, on by default, never tried in the truck):
+[reference, section 3.5](SYNC4-REFERENCE.md#35-turns-on-the-cars-own-displays).
 
 Code: [session.rs](../crates/carlink-iap2/src/session.rs), [identification.rs](../crates/carlink-iap2/src/identification.rs).
 
@@ -775,7 +776,7 @@ The numbers are fixed names, given as the problems were written down. The text b
 | # | You see | Cause | Fix | Mark of the fix |
 |---|---|---|---|---|
 | [P1](#p1-the-role-knob-says-host-but-there-is-no-host) | The Pi reboots 1.1 s after the role switch | The kernel never really becomes host | Force host mode in the controller | SEEN |
-| [P2](#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) | No role switch request | Unknown | Wait 45 s, then present again | mixed |
+| [P2](#p2-the-car-sees-the-phone-but-does-not-ask-for-the-role-switch) | No role switch request | Unknown | Present again when it stops asking | mixed |
 | [P3](#p3-the-program-crashes-when-the-car-appears) | Crash when the car appears | USB library built without a feature | Switch the feature on | SEEN |
 | [P4](#p4-restarting-the-program-costs-the-power) | A restart in the truck reboots the Pi | The car's host vanishes | Do not restart there | rule only |
 | [P5](#p5-the-first-network-block-fails) | First network block fails | Car not ready | Retry, then claim again | SEEN |
@@ -817,12 +818,12 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 #### P2. The car sees the phone but does not ask for the role switch
 
 - **Symptom.** `C0 53` is answered. After that only the HID message of [section 3.2](#32-the-pi-as-a-phone-usb-device) comes once a second.
-- **Cause.** Unknown. Perhaps SYNC's CarPlay part is not ready yet (ASSUMED).
-- **Fix.** Be patient for 45 s (60 s from the second time on), then leave the bus for 1 s and present the phone again. Do not use a short limit: the request came by itself after 3, 11, 31 and 40 s.
+- **Cause.** Unknown. Perhaps SYNC's CarPlay part is not ready yet (ASSUMED). It asks exactly ten times in 9 s for each presenting, then it is silent (SEEN). It happens when the engine is cranked just as the Pi starts, and as long as the screen of the car is off (SEEN).
+- **Fix.** When the car has been silent for 3 s after its questions, leave the bus for 1 s and present the phone again. From the ninth time on wait at least 30 s. Without any question be patient for 45 s, then 60 s: the request also came by itself after 3, 11, 31 and 40 s.
 - **Result.** Mixed. Twice the request came about 0.1 s after the car had looked again: once after presenting again, once after a restart of the program. Two other times it did
   not come in the short time that the recording went on.
-- **Check.** `configured for 45000 ms with no role-switch request; re-presenting`.
-- **Where.** `role_switch_grace_ms` under `[usb]`, [driver.rs](../crates/carlink-usb/src/driver.rs). SEEN.
+- **Check.** `with no role-switch request, and the car stopped asking; re-presenting`.
+- **Where.** `role_switch_quiet_ms` and `role_switch_grace_ms` under `[usb]`, [driver.rs](../crates/carlink-usb/src/driver.rs). SEEN.
 
 #### P3. The program crashes when the car appears
 
@@ -972,7 +973,8 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 #### P13. The picture fills only part of the screen
 
 - **Symptom.** The picture covers about 70 % of the glass. `/info` names only 1334 x 882.
-- **Cause.** The car names the wide layout only after the phone has offered `viewAreas`.
+- **Cause.** The car names the wide layout only after the phone has offered `viewAreas`. The program stops offering it after two failed sessions in a row in which the car answered, or six in
+  which it stayed silent, until a picture came. Dials that never reached the car do not count (CODE).
 - **Fix.** Offer it in the first SETUP: `view_areas = true`.
 - **Check.** `enabled_features=Some("viewAreas")` and `screen of the car width=1920 height=886`.
 - **Proof.** On one day the setting was switched between starts. Off: 5 sessions with 1334 x 882. On: 5 sessions with 1920 x 886. The size followed the offer every time (SEEN).

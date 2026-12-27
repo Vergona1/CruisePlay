@@ -74,6 +74,15 @@ fn test_config(dir: &Path, port: u16) -> Config {
 
 impl Rig {
     async fn start(options: FakeCarOptions, tweak: impl FnOnce(&mut Config, &Path)) -> Rig {
+        Self::start_at(None, options, tweak).await
+    }
+
+    /// The start hint names `port` in place of the car's.
+    async fn start_at(
+        port: Option<u16>,
+        options: FakeCarOptions,
+        tweak: impl FnOnce(&mut Config, &Path),
+    ) -> Rig {
         let dir = scratch_dir();
         let car = FakeCar::start_with(options).await.expect("fake car starts");
         let mut cfg = test_config(&dir, car.control_port);
@@ -103,7 +112,7 @@ impl Rig {
         let runner = tokio::spawn(service.run(link_rx, listener));
         let (hint_tx, hint_rx) = watch::channel(Some(CarPlayStartHint {
             addresses: vec!["127.0.0.1".to_owned()],
-            port: Some(car.control_port),
+            port: port.or(Some(car.control_port)),
             device_id: Some(CAR_ID.to_owned()),
             ..CarPlayStartHint::default()
         }));
@@ -1900,6 +1909,93 @@ async fn a_silent_car_gets_one_view_area_request_for_two_taps() {
         |r| matches!(r, VideoRequest::Start { display } if display.width_px == 1920),
     )
     .await;
+    rig.finish().await;
+}
+
+/// The dial with this number (from 1) failed.
+async fn dial_failed(rig: &mut Rig, attempt: u32) {
+    rig.event("a failed dial", |e| {
+        matches!(e, CoreEvent::Link(l) if l.phase == LinkPhase::Backoff && l.attempt == attempt)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dials_that_never_reached_the_car_do_not_cost_the_wide_layout() {
+    let mut rig = Rig::start_at(Some(1), wide_car(AreaRequests::Follows), |_, _| {}).await;
+    dial_failed(&mut rig, 1).await;
+    dial_failed(&mut rig, 2).await;
+    let port = rig.car.control_port;
+    rig._hint.send_modify(|hint| {
+        if let Some(hint) = hint {
+            hint.port = Some(port);
+        }
+    });
+    rig.streaming().await;
+    assert_eq!(rig.car.observed().phone_features, ["viewAreas"]);
+    assert!(rig.handle.display().is_some_and(|d| d.stream.is_some()));
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_car_that_is_still_starting_does_not_cost_the_wide_layout() {
+    let options = FakeCarOptions {
+        hang_up_at: vec!["GET /info", "SETUP /setup", "GET /info"],
+        ..wide_car(AreaRequests::Follows)
+    };
+    let mut rig = Rig::start(options, |cfg, _| {
+        cfg.carplay.security_order = vec![SecurityProfile::None];
+    })
+    .await;
+    rig.streaming().await;
+    let seen = rig.car.observed();
+    assert_eq!(seen.control_connections, 4);
+    assert_eq!(seen.phone_features, ["viewAreas"]);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_car_that_fails_with_the_wide_layout_gets_the_plain_one() {
+    for (request, dials) in [("RECORD /", 2), ("GET /info", 6)] {
+        let options = FakeCarOptions {
+            hang_up_at: vec![request; dials],
+            ..wide_car(AreaRequests::Follows)
+        };
+        let mut rig = Rig::start(options, |_, _| {}).await;
+        rig.streaming().await;
+        let seen = rig.car.observed();
+        assert_eq!(seen.control_connections as usize, dials + 1, "{request}");
+        assert!(seen.phone_features.is_empty(), "{request}");
+        rig.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_speech_stream_nobody_waits_for_is_torn_down_before_the_music() {
+    let options = FakeCarOptions {
+        audio_setup_delay: Duration::from_millis(400),
+        ..FakeCarOptions::default()
+    };
+    let mut rig = Rig::start(options, |_, _| {}).await;
+    rig.streaming().await;
+    let is_media = |r: &CarReport| matches!(r, CarReport::AudioSetup { input: false, .. });
+    rig.saw("the music", is_media).await;
+    let request = SpeechRequest {
+        kind: SpeechKind::Assistant,
+        preferred_rate: 24_000,
+    };
+    // The driver presses the voice button again while the car still opens the stream.
+    let dropped = tokio::time::timeout(Duration::from_millis(200), rig.handle.open(request)).await;
+    assert!(dropped.is_err(), "the SETUP is still on its way");
+    rig.report("the speech stream", |r| {
+        matches!(r, CarReport::AudioSetup { input: true, .. })
+    })
+    .await;
+    rig.report("the music again", is_media).await;
+    let seen = rig.car.observed();
+    assert!(seen.violations.is_empty(), "{:?}", seen.violations);
+    assert_eq!(count(&seen.order, "TEARDOWN /"), 2, "{:?}", seen.order);
+    drop(open_assistant(&rig).await);
     rig.finish().await;
 }
 

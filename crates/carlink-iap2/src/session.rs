@@ -288,8 +288,11 @@ pub struct Iap2Session {
     /// The calls there are, each with its UUID.
     calls: Vec<(CallStateUpdate, String)>,
     comms_fields: Option<BTreeSet<u16>>,
-    /// `None` when both switches are off.
-    guidance: Option<RouteGuidance>,
+    guidance: RouteGuidance,
+    /// When the first message about a route went out on this link.
+    guidance_first: Option<Instant>,
+    /// The car has acknowledged all of the first round.
+    guidance_taken: bool,
     /// What the daemon asked for CarPlay availability, kept until Ready.
     availability_wanted: Option<bool>,
     availability_sent: bool,
@@ -372,7 +375,9 @@ impl Iap2Session {
             call_fields: None,
             calls: Vec::new(),
             comms_fields: None,
-            guidance: (cfg.guidance || cfg.guidance_demo).then(|| RouteGuidance::new(cfg.guidance)),
+            guidance: RouteGuidance::default(),
+            guidance_first: None,
+            guidance_taken: false,
             availability_wanted: None,
             availability_sent: false,
             power_sent: BTreeSet::new(),
@@ -410,6 +415,7 @@ impl Iap2Session {
         self.now = now;
         self.link.handle_bytes(data, now);
         self.pump();
+        self.send_guidance();
     }
 
     /// Runs every timer that is due at `now`.
@@ -429,8 +435,8 @@ impl Iap2Session {
             return;
         }
         self.try_send_now_playing();
-        self.send_guidance();
         self.pump();
+        self.send_guidance();
     }
 
     /// Next block for the car's bulk OUT endpoint, one link packet each.
@@ -466,12 +472,11 @@ impl Iap2Session {
                 .map_or(self.now, |last| last + NOW_PLAYING_INTERVAL);
             next = earliest(next, Some(due));
         }
-        earliest(
-            next,
-            self.guidance
-                .as_ref()
-                .and_then(RouteGuidance::next_deadline),
-        )
+        // While something is on its way the turns wait for its acknowledgement.
+        if self.link.is_quiet() {
+            next = earliest(next, self.guidance.next_deadline());
+        }
+        next
     }
 
     /// Queues a command from the daemon.
@@ -504,10 +509,12 @@ impl Iap2Session {
                 }
             }
             Iap2Command::RouteGuidance(route) => {
-                if let Some(guidance) = self.guidance.as_mut() {
-                    guidance.set(route, self.now);
-                    self.send_guidance();
-                }
+                self.guidance.set(route, self.now);
+                self.send_guidance();
+            }
+            Iap2Command::MetricUnits(metric) => {
+                self.guidance.set_metric(metric);
+                self.send_guidance();
             }
             Iap2Command::RequestStop => {
                 self.link.close(LinkDownReason::Requested);
@@ -739,9 +746,9 @@ impl Iap2Session {
         self.np_last = None;
         self.call_fields = None;
         self.comms_fields = None;
-        if let Some(guidance) = self.guidance.as_mut() {
-            guidance.link_restarted();
-        }
+        self.guidance.link_restarted();
+        self.guidance_first = None;
+        self.guidance_taken = false;
         self.availability_sent = false;
         self.power_sent.clear();
         self.carplay_hint = None;
@@ -881,14 +888,8 @@ impl Iap2Session {
                 let m = Message::new(id::WIFI_INFORMATION).u8(0, 2);
                 self.queue(m);
             }
-            id::START_ROUTE_GUIDANCE_UPDATES | id::STOP_ROUTE_GUIDANCE_UPDATES
-                if self.guidance.is_some() =>
-            {
+            id::START_ROUTE_GUIDANCE_UPDATES | id::STOP_ROUTE_GUIDANCE_UPDATES => {
                 self.on_guidance_request(&msg);
-            }
-            id::START_ROUTE_GUIDANCE_UPDATES => {
-                debug!("iap2: route guidance requested; switched off");
-                self.unhandled(msg);
             }
             // Actions the car asks of the phone: the daemon gets every one.
             id::INITIATE_CALL..=id::SEND_DTMF => {
@@ -914,7 +915,6 @@ impl Iap2Session {
             0x0D00
             | 0x10DA
             | 0x4C06..=0x4C09
-            | id::STOP_ROUTE_GUIDANCE_UPDATES
             | 0xAD00
             | 0xAD02
             | 0xAE05
@@ -1017,9 +1017,7 @@ impl Iap2Session {
             Iap2StartStrategy::RejectStartSession
         };
         self.strategy = chosen;
-        if let Some(guidance) = self.guidance.as_mut() {
-            guidance.set_displays(msg);
-        }
+        self.guidance.set_displays(msg);
         info!(strategy = ?chosen, "iap2: identification accepted");
         self.events
             .push_back(Iap2Event::Identified(Box::new(ident.clone())));
@@ -1303,41 +1301,57 @@ impl Iap2Session {
 
     /// The car starts (0x5200) or stops (0x5203) asking for turns.
     fn on_guidance_request(&mut self, msg: &Message) {
-        let Some(guidance) = self.guidance.as_mut() else {
-            return;
-        };
-        let before = guidance.wanted();
-        if msg.id == id::START_ROUTE_GUIDANCE_UPDATES {
-            guidance.start(msg);
+        let before = self.guidance.wanted();
+        if msg.id == id::STOP_ROUTE_GUIDANCE_UPDATES {
+            self.guidance.stop(msg);
+        } else if let Some(missing) = [id::ROUTE_GUIDANCE_UPDATE, id::ROUTE_GUIDANCE_MANEUVER]
+            .into_iter()
+            .find(|id| !self.accepted(*id))
+        {
+            // The list alone would name turns that the car never gets.
+            info!(
+                missing = format_args!("{missing:#06x}"),
+                "iap2: the car asks for turns but does not accept them; none are sent"
+            );
         } else {
-            guidance.stop(msg);
+            self.guidance.start(msg);
         }
-        let wanted = guidance.wanted();
+        let wanted = self.guidance.wanted();
         if wanted != before {
-            info!(wanted, "iap2: turns for the car's own displays");
             self.events.push_back(Iap2Event::RouteGuidance { wanted });
         }
         self.send_guidance();
     }
 
-    /// Sends what the car's displays do not know yet. A turn list never goes
-    /// out without the turns it names: the first refusal ends the round.
+    /// Sends the next message that the car's displays need. Only one is on its way
+    /// at a time, and only while nothing else is: so turns never fill the queue or
+    /// the window that all other messages need. The car's acknowledgement brings
+    /// the next one.
     fn send_guidance(&mut self) {
-        let Some(guidance) = self.guidance.as_mut() else {
-            return;
-        };
-        for msg in guidance.due(self.now) {
-            let Err(e) = self.send_gated(msg) else {
-                continue;
+        while self.link.is_quiet() {
+            let Some(msg) = self.guidance.next(self.now) else {
+                if let Some(first) = self.guidance_first.filter(|_| !self.guidance_taken) {
+                    self.guidance_taken = true;
+                    let ms = self.now.saturating_duration_since(first).as_millis();
+                    info!(ms, "iap2: the car acknowledged the first turns");
+                    self.events.push_back(Iap2Event::GuidanceTaken);
+                }
+                return;
             };
-            warn!(error = %e, "iap2: turns not sent");
-            if let Some(guidance) = self.guidance.as_mut() {
-                match e {
-                    Iap2Error::Gated(_) => guidance.give_up(),
-                    _ => guidance.retry(self.now),
+            match self.send_gated(msg) {
+                Ok(()) if self.guidance_first.is_none() => {
+                    self.guidance_first = Some(self.now);
+                    info!("iap2: the first turns go to the car's own displays");
+                }
+                Ok(()) => {}
+                Err(e) => {
+                    warn!(error = %e, "iap2: turns not sent");
+                    match e {
+                        Iap2Error::Gated(_) => self.guidance.give_up(),
+                        _ => self.guidance.retry(self.now),
+                    }
                 }
             }
-            return;
         }
     }
 
@@ -1543,13 +1557,14 @@ impl Iap2Session {
         }
     }
 
+    /// The send gate lets this message through.
+    fn accepted(&self, id: u16) -> bool {
+        !self.tun.send_gate || self.accepts.is_empty() || self.accepts.contains(&id)
+    }
+
     fn send_gated(&mut self, msg: Message) -> Result<(), Iap2Error> {
         let exempt = matches!(msg.id >> 8, 0x1D | 0xAA);
-        if self.tun.send_gate
-            && !exempt
-            && !self.accepts.is_empty()
-            && !self.accepts.contains(&msg.id)
-        {
+        if !exempt && !self.accepted(msg.id) {
             return Err(Iap2Error::Gated(msg.id));
         }
         self.send_raw(msg)

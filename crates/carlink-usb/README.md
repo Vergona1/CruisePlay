@@ -76,7 +76,8 @@ pumps and the host phase; the driver then reverts the role.
   "iAP2 link must restart".
 * No device within the wait ends the session as `Disconnected`; a device that cannot be
   claimed within it ends it as `TransferError`, and so does a lost pump after
-  `usb.reattach_max` re-claims. `ended` is set before the `reattached` channel closes.
+  `usb.reattach_max` re-claims in quick succession. An attachment that lived for 60 s gives
+  them all back, so single drops do not add up over a long drive. `ended` is set before the `reattached` channel closes.
 * The first claim is retried in the same way for 1 s: the kernel shows a device before its
   configuration is selected and all interface nodes exist. A device without a
   `bConfigurationValue` is not claimed yet.
@@ -186,7 +187,8 @@ Owned by `carlink-core` (`config/link.rs`). Keys this crate reads:
 * `usb.hide_carplay`, `usb.usbmux_mode_reply`, `usb.unknown_vendor_out`,
   `usb.role_switch_on_any_value` (true: every `40 51` value switches, wValue 0 included,
   as catplay does; false: only wValue 1 switches).
-* Timers: `role_switch_grace_ms` (45 s, at least 500 ms), `represent_off_ms` (1 s),
+* Timers: `role_switch_grace_ms` (45 s, at least 500 ms), `role_switch_quiet_ms` (3 s after the
+  car's last iAP2 question, 0 is off), `represent_off_ms` (1 s),
   `ack_to_host_delay_ms` (10 ms, at most 2 s, measured from the ACK), `car_enum_timeout_ms`
   (20 s), `car_enum_poll_ms` (25 ms, at least 5), `attempt_spacing_ms` (20 s).
 * Recovery: `reattach_wait_ms` (1500), `reattach_max` (3), `transfer_retries` (5).

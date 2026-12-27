@@ -68,7 +68,7 @@ The design is in [docs/design/STYLEGUIDE.md](../../docs/design/STYLEGUIDE.md).
 - **Icons:** 5 x 2 on a picture 1700 px wide or wider, else 4 x 2. The order is one list for both.
 - **Open:** tap an app. When it comes to the front, what is shown stays for 250 ms, so
   that no other window flashes. **Arrange:** hold an app, then drag it; the minus badge hides
-  it, the side bar takes up to four apps, and Undo and Done are at the top.
+  it, the side bar takes up to four apps, and Undo and Done are at the top. Each change is saved at once.
 - **Side bar:** see [below](#side-bar). It is always on the left; a right-hand-drive layout is
   not made.
 - **Settings, Display:** day, night or automatic colours, the size of the Android apps (100, 125 or
@@ -262,7 +262,7 @@ From top to bottom:
 
 ### Next turn
 
-`ShellEvent::Turns` comes only when `nav.control.turns` is on (off by default, see the README of the
+`ShellEvent::Turns` comes only when `nav.control.turns` is on (as it is by default, see the README of the
 repository). `ui/turn.rs` shows it in the side bar and in a line above the icons of the home screen. In the
 bar it is also there beside an external app, above Back, but never beside the map it comes from. A tap opens the app that said the turn (`Guidance::app`), which may be another
 than the one of the last route in `NavStatus`.
@@ -288,7 +288,8 @@ Settings:
   come takes no tap for 0.4 s. The settings ask for the list when their page opens and after each change. Pictures:
   `place`, `place-named`, `place-alone`, `places` and its pages.
 - One level per page, each with Back: Driving, Spotify, Display, Bluetooth, Vehicle (outside temperature,
-  range and fuel, "Not known" when the car says nothing) and About.
+  range and fuel, "Not known" when the car says nothing, and the switch "Directions on the car's displays") and
+  About. That switch is off, with a line that says why, after the daemon stopped the turns by itself; a tap tries again.
 - The Assistant line shows the estimated cost of today and of the month and the daily
   budget, in the warning colour once the budget is used up.
 

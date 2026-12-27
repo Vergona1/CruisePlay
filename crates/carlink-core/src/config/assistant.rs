@@ -33,7 +33,7 @@ pub struct AssistantConfig {
     pub half_duplex: bool,
     /// Close after this long without user speech once the reply ended, s.
     pub idle_close_s: u32,
-    /// Hard cap for one session, s.
+    /// After this long no new turn begins, s. The one that runs is finished.
     pub max_session_s: u32,
     /// Follow-up turns allowed without a new button press.
     pub max_followups: u8,
@@ -84,7 +84,7 @@ impl Default for AssistantConfig {
             sample_rate: 24_000,
             half_duplex: true,
             idle_close_s: 20,
-            max_session_s: 120,
+            max_session_s: 600,
             max_followups: 5,
             no_speech_timeout_ms: 8_000,
             max_listen_ms: 30_000,
@@ -461,6 +461,11 @@ const TOOL_TIMEOUTS_MS: &[(&str, u64)] = &[
     ("turn_map_with_car", 40_000),
     ("trip_progress", 40_000),
     ("report_road", 30_000),
+    // The browser may have to start (20 s), and its page to load (15 s for each step).
+    ("youtube_search", 60_000),
+    ("youtube_play", 60_000),
+    ("youtube_resume", 60_000),
+    ("youtube_fullscreen", 60_000),
 ];
 
 impl Default for ToolPolicyConfig {
@@ -536,5 +541,8 @@ mod tests {
         assert_eq!(p.timeout_ms("phone_call"), 8_000);
         assert_eq!(p.timeout_ms("navigate"), 30_000);
         assert_eq!(p.timeout_ms("find_fuel"), 100);
+        for tool in ["search", "play", "resume", "fullscreen"] {
+            assert_eq!(p.timeout_ms(&format!("youtube_{tool}")), 60_000, "{tool}");
+        }
     }
 }

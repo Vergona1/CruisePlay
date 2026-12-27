@@ -406,6 +406,11 @@ impl LinkLayer {
         self.events.pop_front()
     }
 
+    /// Everything we sent has been acknowledged, and nothing waits to go out.
+    pub fn is_quiet(&self) -> bool {
+        self.state == LinkState::Open && self.tx_queue.is_empty() && self.unacked.is_empty()
+    }
+
     /// Queues one payload for a session. Only valid once open.
     pub fn send(&mut self, session_type: SessionType, payload: Bytes) -> Result<(), Iap2Error> {
         if self.state != LinkState::Open {

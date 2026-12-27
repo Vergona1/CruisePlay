@@ -39,6 +39,7 @@ usbmux_mode_reply = [
 unknown_vendor_out = "stall"
 role_switch_on_any_value = false
 role_switch_grace_ms = 45000
+role_switch_quiet_ms = 3000
 represent_off_ms = 1000
 ack_to_host_delay_ms = 10
 car_enum_timeout_ms = 20000
@@ -114,7 +115,7 @@ challenge_ladder_rsa = [
     32,
     16,
 ]
-guidance = false
+guidance = true
 guidance_demo = false
 trace_packets = false
 trace_messages = true
@@ -353,7 +354,7 @@ max_body_bytes = 65536
 enabled = true
 waze_labels = "/etc/carlink/waze-labels.toml"
 diagnostic = false
-turns = false
+turns = true
 
 [http]
 enabled = true
@@ -431,7 +432,7 @@ allowed_hosts = ["api.openai.com"]
 sample_rate = 24000
 half_duplex = true
 idle_close_s = 20
-max_session_s = 120
+max_session_s = 600
 max_followups = 5
 no_speech_timeout_ms = 8000
 max_listen_ms = 30000
@@ -574,6 +575,22 @@ timeouts_ms = [
     [
     "report_road",
     30000,
+],
+    [
+    "youtube_search",
+    60000,
+],
+    [
+    "youtube_play",
+    60000,
+],
+    [
+    "youtube_resume",
+    60000,
+],
+    [
+    "youtube_fullscreen",
+    60000,
 ],
 ]
 confirm_calls = true

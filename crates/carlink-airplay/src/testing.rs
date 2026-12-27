@@ -128,6 +128,9 @@ pub struct FakeCarOptions {
     pub view_areas: Vec<(u32, u32, u32, u32)>,
     /// The phone's way from one view area to another.
     pub area_requests: AreaRequests,
+    /// Close the connection without an answer at these requests (`METHOD path`), one
+    /// connection for each entry, in this order.
+    pub hang_up_at: Vec<&'static str>,
 }
 
 impl Default for FakeCarOptions {
@@ -147,6 +150,7 @@ impl Default for FakeCarOptions {
             refuse_screen_sync: false,
             view_areas: Vec::new(),
             area_requests: AreaRequests::NotOffered,
+            hang_up_at: Vec::new(),
         }
     }
 }
@@ -831,6 +835,11 @@ impl Car {
             };
             let entry = format!("{} {}{kind}", request.method, request.path);
             push_bounded(&mut seen.order, entry, ORDER_KEEP);
+        }
+        let asked = format!("{} {}", request.method, request.path);
+        if self.options.hang_up_at.first() == Some(&asked.as_str()) {
+            self.options.hang_up_at.remove(0);
+            return Err(AirPlayError::Closed);
         }
         match (request.method.as_str(), request.path.as_str()) {
             ("POST", "/pair-setup") => self.pair_setup(conn, &request).await,

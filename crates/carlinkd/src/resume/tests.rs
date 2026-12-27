@@ -646,24 +646,51 @@ async fn our_own_screen_comes_with_the_side_bar_of_the_start_intro() {
         sleep(Duration::from_millis(60)).await;
         assert_eq!(b.log(), ["front Spotify"]);
     }
-    // Ended by the driver, or without a first picture: as without an intro.
-    for run in [true, false] {
+    // Ended by the driver: as without an intro.
+    let b = Bench::new();
+    b.save(&last(AppId::Spotify));
+    let (_stop, _task) = b.start();
+    intro(&b, IntroStep::Wait { greet: false });
+    pass(1).await;
+    b.streams(true);
+    intro(&b, IntroStep::Run { since_ms: 0 });
+    sleep(Duration::from_millis(400)).await;
+    intro(&b, IntroStep::Off);
+    sleep(Duration::from_millis(1_300)).await;
+    assert!(b.log().is_empty());
+    sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(b.log(), ["front Spotify"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn our_own_screen_does_not_cut_off_an_intro_whose_picture_came_late() {
+    let intro = |b: &Bench, step| b.hub.show(ShellEvent::Intro(step));
+    // As in the truck: the first picture went out 1.1 s after the stream was up. Then one
+    // that comes after the usual time of the screen.
+    for late_ms in [1_100, 2_600] {
         let b = Bench::new();
         b.save(&last(AppId::Spotify));
         let (_stop, _task) = b.start();
-        intro(&b, IntroStep::Wait { greet: false });
+        intro(&b, IntroStep::Wait { greet: true });
         pass(1).await;
         b.streams(true);
-        if run {
-            intro(&b, IntroStep::Run { since_ms: 0 });
-            sleep(Duration::from_millis(400)).await;
-            intro(&b, IntroStep::Off);
-        }
-        sleep(Duration::from_millis(1_300)).await;
+        sleep(Duration::from_millis(late_ms)).await;
         assert!(b.log().is_empty());
-        sleep(Duration::from_millis(1_000)).await;
-        assert_eq!(b.log(), ["front Spotify"]);
+        intro(&b, IntroStep::Run { since_ms: 0 });
+        sleep(Duration::from_millis(1_380)).await;
+        assert!(b.log().is_empty(), "{late_ms}");
+        sleep(Duration::from_millis(60)).await;
+        assert_eq!(b.log(), ["front Spotify"], "{late_ms}");
     }
+    // A picture that never comes does not keep the screen away.
+    let b = Bench::new();
+    b.save(&last(AppId::Spotify));
+    let (_stop, _task) = b.start();
+    intro(&b, IntroStep::Wait { greet: true });
+    pass(1).await;
+    b.streams(true);
+    pass(6).await;
+    assert_eq!(b.log(), ["front Spotify"]);
 }
 
 #[tokio::test(start_paused = true)]

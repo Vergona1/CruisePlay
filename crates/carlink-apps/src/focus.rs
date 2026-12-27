@@ -31,6 +31,8 @@ use crate::youtube::YouTubePlayer;
 #[derive(Debug, Clone, Default)]
 pub struct Wishes {
     count: Arc<AtomicU64>,
+    /// How many are being worked on: nobody knows yet whether they fail.
+    undecided: Arc<AtomicU64>,
     /// The count when music was asked to move here from the phone, until it is here.
     moves: Arc<Mutex<Option<u64>>>,
 }
@@ -57,18 +59,42 @@ impl Wishes {
         moves.is_some_and(|count| count != self.count())
     }
 
+    /// Something that was asked for is still being started. When it fails, the count goes
+    /// back.
+    pub fn is_undecided(&self) -> bool {
+        self.undecided.load(Ordering::SeqCst) > 0
+    }
+
     /// Counts from the start of `work`, which can take seconds. What failed was
-    /// no choice.
-    pub(crate) async fn unless_failed<T>(
+    /// no choice, nor was what is given up in the middle.
+    pub async fn unless_failed<T>(
         &self,
         work: impl Future<Output = ServiceResult<T>>,
     ) -> ServiceResult<T> {
+        self.undecided.fetch_add(1, Ordering::SeqCst);
         self.note();
+        let mut wish = Undecided {
+            wishes: self,
+            worked: false,
+        };
         let done = work.await;
-        if done.is_err() {
-            self.count.fetch_sub(1, Ordering::SeqCst);
-        }
+        wish.worked = done.is_ok();
         done
+    }
+}
+
+/// A wish that is being worked on. Also ends well when the work is dropped.
+struct Undecided<'a> {
+    wishes: &'a Wishes,
+    worked: bool,
+}
+
+impl Drop for Undecided<'_> {
+    fn drop(&mut self) {
+        if !self.worked {
+            self.wishes.count.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.wishes.undecided.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

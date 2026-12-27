@@ -131,9 +131,9 @@ storage, so that the link comes back when Android restarts the app.
 
 ## Next turn
 
-`TurnListener` is a notification listener. **It is off by default.** The daemon gives it its
-right only with `nav.control.turns = true`, and takes the right away without it. Reading Waze
-this way probably conflicts with Waze's terms: that is the owner's choice.
+`TurnListener` is a notification listener. The daemon gives it its
+right with `nav.control.turns = true`, the default, and takes the right away without it. Reading Waze
+this way probably conflicts with Waze's terms: whoever does not want that switches it off.
 
 Android gives a listener the notifications of **every** app. `TurnFeed` compares the package
 name first and drops all but `com.waze` and `com.google.android.apps.maps` before anything
@@ -212,7 +212,9 @@ app is compiled against API 23 and uses no lambdas.
 
 **Signing key.** The first build makes a key in `signing/`, which git ignores.
 Keep a private copy: Android accepts an update only with the same key. Without it,
-uninstall the app first and repeat the grant below. Never commit it.
+uninstall the app first and repeat the grant below. Never commit it. A new project
+folder needs the `signing/` of the old one; the script stops when it finds one in
+`~/FordPiLink` and none here.
 
 ## Install
 

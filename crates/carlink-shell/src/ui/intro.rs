@@ -30,7 +30,8 @@ const WAIT_MS: u64 = 10_000;
 /// stream, ms. That word still counts for as long.
 const ALONE_MS: u64 = 600;
 const AGAIN_MS: u64 = 1_000;
-/// A shell that joins later than this only fades to the screen, ms.
+/// A shell that joins later than this begins at the beginning, ms: the car had a picture,
+/// but nothing of ours in it yet.
 const LATE_MS: u64 = 250;
 /// Two pictures further apart than this are too slow, ms, ...
 const SLOW_MS: u64 = 100;
@@ -441,7 +442,7 @@ impl ShellApp {
         let Some(intro) = &mut self.intro else {
             return;
         };
-        let course = if look.reduce_motion || since_ms > LATE_MS {
+        let course = if look.reduce_motion {
             Course::Plain
         } else if !home {
             Course::Lit(SHORT)
@@ -450,7 +451,6 @@ impl ShellApp {
         } else {
             Course::Lit(FULL)
         };
-        // A late one shows all of its fade.
         let since_ms = if since_ms > LATE_MS { 0 } else { since_ms };
         intro.pace = Pace::default();
         intro.stage = Stage::Runs(Run {

@@ -35,7 +35,7 @@ SEEN with a real dish, asked from a PC: each answer comes in less than 0.2 s. On
 
 What the two views show and how they look is in the [style guide](design/STYLEGUIDE.md#9a-starlink). Three readings of
 ours, all **ASSUMED** to be helpful: a direction is named only with 10 or more blocked cells and a map that has seen a
-fifth of its cells; "Better: 20° right" comes only when the dish is more than 5 degrees off, is not turned by
+fifth of its cells; "Turn 20° right" comes only when the dish is more than 5 degrees off, is not turned by
 motors, does not lie flat and knows its direction to 10 degrees; the energy of a day is the mean of the shown time.
 
 ### Field numbers
@@ -110,7 +110,9 @@ Which way the map lies when the top is the earth's (1):
 paused ones get 2, with the *bottom* in the direction the dish looks to. We have not seen such a map. The one in the
 truck is likely of this kind, so the page has to look right without a compass on the map.
 
-To the shell the map goes with 16 values for each cell, as runs of letters.
+To the shell the map goes with 16 values for each cell, as runs of letters. The shell makes a picture of it for the dome on
+the page, once for each new map and once more for day or night. It does that beside the drawing, so a new map holds
+up no picture (CODE), and it forgets the picture together with the map: when the page is left and when the dish is lost.
 
 ### Compare with a real dish
 

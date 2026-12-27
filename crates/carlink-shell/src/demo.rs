@@ -492,6 +492,9 @@ impl FakeDaemon {
                 spotify_sound: Some(music::sound()),
                 suggest_places: true,
                 look_up_streets: false,
+                car_directions: true,
+                car_directions_held: false,
+                reads_turns: true,
                 look: Default::default(),
                 map_scale_pct: Some(70),
             },
@@ -1268,6 +1271,7 @@ impl FakeDaemon {
                 self.push(event);
                 done
             }
+            "iap2.guidance" => put(&mut self.settings.car_directions, value),
             "phone.play_audio" => put(&mut self.settings.phone_audio, value),
             "phone.to_spotify" => put(&mut self.settings.phone_to_spotify, value),
             "shell.theme" => put(&mut self.settings.look.theme, value),

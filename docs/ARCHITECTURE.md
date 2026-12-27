@@ -316,7 +316,7 @@ turn_map_with_car, trip_progress, cancel_navigation)
        Waze:        waze.rs (the driver) ─► AppScreen ─► app_link.rs, TCP 2948 on the Waydroid bridge
                       ◄─ our app in Android connects out, hello with token
                     ScreenService (accessibility) ─► looks at Waze and presses its buttons
-                    TurnListener (notifications) ─► turns.rs, the next turn; off unless nav.control.turns
+                    TurnListener (notifications) ─► turns.rs, the next turn, with nav.control.turns
                     PanelWatch (Waze's turn panel, only while Waze is in front) ─► turns.rs
        Google Maps: stops and roads to avoid: the route is fired again with Google's documented URL;
                     the state of the drive: its notification, else its screen
@@ -349,7 +349,8 @@ the table without a new build. It presses nothing when two elements fit equally 
   none, or 10 minutes after it was last seen. If no app is known to guide, a cancel says so.
 * **Cancel** brings Waze to the front and presses its own Stop. When that does not work, the driver is told
   to stop the route on the screen of Waze: Waze is never ended for it. Google Maps has no other way and is
-  stopped as an app.
+  stopped as an app, but only while it is known to guide. When it was in front, it opens again with its
+  plain map.
 * **A destination is sent once.** `opening` is no failure: the answer is `Started` with the reason "Waze is
   still opening", after 28 s at most, and the screen changes to the app only when it is there. A newer
   destination or a cancel ends a link that is still waiting to be sent. The same destination again while
@@ -520,7 +521,8 @@ What one sees is in the [style guide, 13a](design/STYLEGUIDE.md#13a-the-start). 
 * It plays when `shell.intro` is on, nothing more important is in front, and the car had no picture in this boot or none for
   `resume::CAR_AWAY` (120 s). `<runtime_dir>/intro` remembers the first of these over a restart of the daemon.
 * `<data_dir>/intro` lies there from 3 to 15 s after an intro began. Found at the start of the daemon, it means that the power went
-  in those seconds: that one start is without the intro. It is written beside everything else, after the busy seconds.
+  in those seconds: that one start is without the intro, also when its first attempts fail. It is
+  written beside everything else, after the busy seconds.
 * A shell without this message, or a daemon that never sends it, starts with the home screen. If the shell waits and nobody
   speaks, it begins 600 ms after `Streaming`; without a car it gives the screen back after 10 s; a stream without a picture (the
   car shows its camera) cancels it after 3 s. A shell that comes more than 250 ms late only fades. One that fell behind and gets
@@ -969,7 +971,8 @@ guarantees:
 2. When the car is claimed again within `usb.reattach_wait_ms`, it sends one `HostReattach` with a
    **fresh** `BytePipe::pair`. No byte of the old attachment ever appears in the new pipe.
 3. The channel has capacity `max(usb.reattach_max, 1)`, so the send never blocks; `try_send` is used.
-4. When the car does not come back in time, or after `usb.reattach_max` re-claims, `ended` becomes
+4. When the car does not come back in time, or after `usb.reattach_max` re-claims in quick succession
+   (an attachment that lived for 60 s gives them all back, `generation` goes on rising), `ended` becomes
    `Some(HostEnd::..)` and the sender is dropped. `ended` is set before the sender is dropped.
 5. A failed transfer that is cured by clearing the halt is not a re-attach and is not reported.
 
@@ -1132,7 +1135,7 @@ pub struct Apps {
 }
 /// Starts the actors (lazy: Waydroid and Chromium start on first use unless configured
 /// otherwise) and, when http.enabled, the phone-facing HTTP server.
-pub async fn start(cfg: Arc<Config>, deps: AppsDeps, shutdown: Shutdown) -> Result<Apps, AppsError>;
+pub async fn start(cfg: impl Into<CurrentConfig>, deps: AppsDeps, shutdown: Shutdown) -> Result<Apps, AppsError>;
 
 #[derive(Clone)] pub struct SpotifyAccounts;
 impl SpotifyAccounts {
@@ -1402,7 +1405,7 @@ Linux only behind `cfg`; elsewhere `start` returns a `Phone` whose telephony ans
 ```rust
 #[derive(Clone)] pub struct VehicleHub;
 impl VehicleHub {
-    pub fn new(cfg: Arc<Config>, bus: VehicleBus, events: EventBus) -> Self;
+    pub fn new(cfg: impl Into<CurrentConfig>, bus: VehicleBus, events: EventBus) -> Self;
     /// One NMEA sentence (iAP2 or any other feed). Bad checksums are counted and dropped.
     pub fn ingest_nmea(&self, sentence: &str, source: DataSource);
     pub fn ingest_iap2_status(&self, status: &Iap2VehicleStatus);
@@ -1595,7 +1598,7 @@ trigger `Activate` / `Cancel`). `CoreEvent`s map onto `ShellEvent`s; `VehicleSta
 at most once per second plus on every `MotionState` change, together with `Gates`. Failures
 without a dedicated answer become `ShellEvent::CommandFailed`. After `Hello` the daemon replays every
 state event (including `Spotify` and, within 500 ms, `Foreground`). `Arrival.timeout_s` is
-`shell.arrival_banner_s`.
+`shell.arrival_banner_s`. The shell takes a card away after its `timeout_s` and sends nothing; the daemon counts the same time (`Snapshot::card`).
 
 Button policy in the daemon: `PlayPause` / `Next` / `Previous` go to the foreground media owner
 (Spotify or YouTube); `PhoneAccept` / `PhoneEnd` go to `Telephony`; `Home` -> `AppLauncher::go_home`.
@@ -1617,6 +1620,26 @@ telephony format) nothing preempts media, so the daemon pauses the active player
 `CallState::status` is not `Idle` and resumes it afterwards.
 
 ---
+
+### 6.1 Turns on the car's own displays
+
+`directions.rs` decides whether turns may go to the car. Nobody has seen a car take them from us, so the first ones of
+each connection are a **trial**. They wait until the switch (`iap2.guidance`) is on, the car has asked, a route runs, CarPlay has a picture,
+and the trial is noted in `<data_dir>/car-directions.json`. When the card does not take the note, no turns go out.
+The trial is passed when the car acknowledged the first turns and CarPlay went on for 30 s; then the note says so. A link that the car starts over has a new trial.
+
+| What happens in the trial | Next connections |
+|---|---|
+| The car resets the link, starts it over or breaks its rules, while the car moves or is in R, N or D | no turns |
+| The pipe closes, the car falls silent or asleep, CarPlay loses its picture, the power goes, or the car ends the link in Park or without a known gear. Ignition off, an engine start and a pulled cable look the same | the next one without turns. When that one has run for 30 s, the one after it has one more trial; a second break means no turns |
+| We stop, or switch turns off | as before |
+
+After the trial only a break within 10 s of a turn counts: any break while the car moves, and one by the car itself also in R, N or D. Such a break has mostly
+other reasons, so the first one costs only the next connection its turns. A second one means no turns, unless turns went on for 10 minutes in between.
+"No turns" lasts until another build of the program runs or somebody taps the switch, which then shows as off with the reason. A tap also counts on the
+running connection.
+
+Turns never fill a queue: they use at most half of the commands channel, and the session sends one message at a time, only on a quiet link.
 
 ## 7. Threading, latency and RAM
 

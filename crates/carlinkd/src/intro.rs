@@ -11,7 +11,7 @@
 //! that the car had a picture in this boot, so that a daemon that starts anew does not
 //! play it again. `<data_dir>/intro` lies there for the first seconds after an intro
 //! ([`KEEP_UNTIL`]). One that is still there at the next boot means that the power went
-//! then: that one start is without the intro.
+//! then: that one start is without the intro, however many attempts it takes.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -41,7 +41,8 @@ const KEEP_UNTIL: Duration = Duration::from_secs(15);
 struct Rules {
     /// The car had a picture in this boot.
     shown: bool,
-    /// The power went shortly after the last intro.
+    /// The power went shortly after the last intro. Counts until the first picture: an
+    /// attempt that failed was no start.
     broke_off: bool,
     /// Since when the car has no picture; `None` while it has one.
     away: Option<Instant>,
@@ -84,6 +85,7 @@ impl Rules {
             CoreEvent::Link(link) => self.link(link.phase, around, now),
             CoreEvent::PictureStarted => {
                 let first = !std::mem::replace(&mut self.shown, true);
+                self.broke_off = false;
                 if self.away.take().is_some() && first {
                     tracing::debug!("the first picture of this boot");
                 }
@@ -119,8 +121,7 @@ impl Rules {
         let mut step = None;
         if !std::mem::replace(&mut self.decided, true) {
             let away = self.away.is_some_and(|at| now - at >= CAR_AWAY);
-            let skip = std::mem::take(&mut self.broke_off);
-            if around.on && around.quiet && !skip && (!self.shown || away) {
+            if around.on && around.quiet && !self.broke_off && (!self.shown || away) {
                 self.stage = Stage::Waits(None);
                 let greet = around.greet;
                 step = Some(IntroStep::Wait { greet });
@@ -158,7 +159,7 @@ fn is_quiet(now: &Snapshot) -> bool {
             now.assistant.phase,
             AssistantPhase::Idle | AssistantPhase::Error
         )
-        && now.arrival.is_none()
+        && now.card().is_none()
 }
 
 /// See the module documentation.
@@ -457,6 +458,23 @@ mod tests {
         bench.stop.take().unwrap().trigger();
         bench.task.take().unwrap().await.unwrap();
         assert!(!bench.kept());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_attempt_does_not_bring_the_intro_back_after_a_power_cut() {
+        let mut bench = Bench::new();
+        bench.start(true).await;
+        assert!(bench.connect().await);
+        sleep(KEEP_AFTER).await;
+        settle().await;
+        bench.start(true).await;
+        bench.publish(link(LinkPhase::HostAttached)).await;
+        bench.publish(link(LinkPhase::Connecting)).await;
+        bench.part().await;
+        assert!(!bench.connect().await, "the start after the cut");
+        bench.part().await;
+        sleep(CAR_AWAY).await;
+        assert!(bench.connect().await, "only that start");
     }
 
     #[tokio::test(start_paused = true)]

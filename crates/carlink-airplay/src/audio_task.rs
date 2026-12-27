@@ -1307,8 +1307,13 @@ impl Engine {
             control,
         }));
         if handed.is_err() {
-            // Nobody is waiting any more: close what was just opened.
-            self.close_speech(SpeechCloseReason::Done);
+            // Nobody is waiting any more. `install_main` still has to note the stream:
+            // a plan made now would not know that it owes the car a TEARDOWN.
+            if let Some(speech) = self.speech.take() {
+                speech.close(SpeechCloseReason::Done);
+            }
+            self.mgr.set_wanted(stream.kind, false);
+            self.replan_needed = true;
         }
     }
 

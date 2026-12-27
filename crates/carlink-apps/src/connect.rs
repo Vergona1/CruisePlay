@@ -94,12 +94,16 @@ use crate::spotify_local::{
 };
 use crate::spotify_pages::{Catalog, PLAYING_COVER, TrackRecord, best_picture};
 use crate::spotify_pictures::picture_address;
+use crate::way_out::{WayOut, way_out};
 
 /// How long a stopping `pw-cat` gets to play out its buffer before it is killed.
 const SINK_DRAIN: Duration = Duration::from_millis(300);
 
 /// How often a new sign-in is checked until it can be stored.
 const PROOF_POLL: Duration = Duration::from_secs(1);
+
+/// How often the way to Spotify is looked at.
+const LINE_POLL: Duration = Duration::from_secs(2);
 
 /// How many songs are loaded after the one that plays. They lie in memory (`/tmp`), about
 /// 2.4 MB a minute at the best quality.
@@ -925,11 +929,28 @@ impl ConnectDevice {
         tokio::pin!(spirc_task);
         let mut to_keep = Some(fresh);
         let mut proof = tokio::time::interval(PROOF_POLL);
+        let mut line = tokio::time::interval(LINE_POLL);
+        line.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut way = WayOut::default();
         loop {
             tokio::select! {
                 Ok(()) = changes.changed() => {
                     let view = changes.borrow_and_update().clone();
                     self.on_view(&view);
+                }
+                _ = line.tick() => {
+                    // Its task may wait for ever on a line that is gone. A pick in the
+                    // Spotify app and the play button then do nothing.
+                    let why = if session.is_invalid() {
+                        "Spotify stopped answering"
+                    } else if way.moved(way_out()) {
+                        "the car is on another network"
+                    } else {
+                        continue;
+                    };
+                    tracing::info!(why, "the Spotify device connects anew");
+                    session.shutdown();
+                    return SessionEnd::Lost;
                 }
                 _ = proof.tick(), if to_keep.is_some() => {
                     // librespot sets this after it accepted the account.

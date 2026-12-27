@@ -110,8 +110,10 @@ row (perhaps the truck's own Bluetooth has it) is asked after 30, 60, 120 and th
 every 300 s, and one note on the screen says so. The schedule starts over when the car starts (the
 CarPlay session comes up after at least a minute without one). A phone that its
 owner disconnected is left alone until then, unless it comes back by itself. A
-newer BlueZ gives the reason; with 5.82 the phone is called back once, and left
-alone when that link is ended within a minute. The phone book has its own link
+newer BlueZ gives the reason. With 5.82 nobody knows it: when the link ends again within a
+minute after it was called back, the phone is called after 30, 60, 120 and then every 300 s,
+and one note on the screen says so. A link that ended with the telephony service does not
+count. The phone book has its own link
 through obexd.
 
 Most phones bring their music profile (A2DP) with hands-free; one that does not
@@ -167,15 +169,15 @@ of phone books (service 112E).
 | Log `reason` | Cause | Read again after |
 | --- | --- | --- |
 | `ServiceNotReady` | obexd or its `Client1` is missing. Not counted as a failure. | 5 s, three times, then every 10 min |
-| `Refused` | OBEX 0x41, unauthorized | 1, 5, 30 min |
-| `SwitchOff` | OBEX 0x43, forbidden | 1, 5, 30 min |
-| `LinkTaken` | errno 111: the phone turned the link down | 30 s, 2 min, 10 min |
-| `Timeout`, `Other` | no answer; anything else | 2, 10, 30 min |
-| `NotAsked` | the list before it ended the session and no other one opened. Not a failure of this list. | 30 s, 2 min, 10 min |
+| `Refused` | OBEX 0x41, unauthorized | 15 s, from the fifth time 1 min |
+| `SwitchOff` | OBEX 0x43, forbidden | 15 s, from the fifth time 1 min |
+| `LinkTaken` | errno 111: the phone turned the link down | 5 s, later 15 s, then 30 s |
+| `Timeout`, `Other` | no answer; anything else | 15 s, from the ninth time 1 min |
+| `NotAsked` | the list before it ended the session and no other one opened. Not a failure of this list. | like `LinkTaken` |
 
-"phone book empty" is a result of its own, read again like `SwitchOff`; the cache is
-kept. After the last pause only a new connection or `contacts_refresh_min` reads
-again. The rules are in `pbap`, without a bus. The log holds the error name and
+The phone is asked as long as it is connected, so nobody has to press a button once it is
+unlocked. "phone book empty" is a result of its own, read again after 1, 5 and 30 min; the
+cache is kept. After that only a new connection or `contacts_refresh_min` reads again. The rules are in `pbap`, without a bus. The log holds the error name and
 number, never the address. `CallState::contacts` carries how the last read ended, and
 `contacts_at_unix_ms` when contacts last came.
 

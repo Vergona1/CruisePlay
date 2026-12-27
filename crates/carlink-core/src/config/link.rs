@@ -45,6 +45,10 @@ pub struct UsbConfig {
     /// How long to wait for `40 51` after the car configured us before
     /// re-presenting the gadget, ms.
     pub role_switch_grace_ms: u64,
+    /// SYNC 4 asks a phone that it does not switch yet ten times for iAP2, once a second,
+    /// and is silent after that. How long this silence lasts until we re-present the
+    /// gadget, ms. 0 waits for `role_switch_grace_ms` in every case.
+    pub role_switch_quiet_ms: u64,
     /// How long the gadget stays disconnected when re-presenting, ms.
     pub represent_off_ms: u64,
     /// Delay between ACKing `40 51` and switching the controller to host, ms.
@@ -72,7 +76,7 @@ pub struct UsbConfig {
     /// How long a car that dropped off the bus gets to come back before the
     /// host phase ends, ms (spec 01 §5.2).
     pub reattach_wait_ms: u64,
-    /// Re-claims allowed in one host phase.
+    /// Re-claims allowed in quick succession. A link that ran for a minute gives them back.
     pub reattach_max: u32,
     /// Failed bulk transfers in a row that end a pump.
     pub transfer_retries: u32,
@@ -106,6 +110,7 @@ impl Default for UsbConfig {
             unknown_vendor_out: UnknownRequestPolicy::Stall,
             role_switch_on_any_value: false,
             role_switch_grace_ms: 45_000,
+            role_switch_quiet_ms: 3_000,
             represent_off_ms: 1_000,
             ack_to_host_delay_ms: 10,
             car_enum_timeout_ms: 20_000,
@@ -345,8 +350,9 @@ pub struct Iap2Config {
     /// Challenge lengths tried in turn for certificates other than 607 to 609
     /// bytes (spec 02 §4.5).
     pub challenge_ladder_rsa: Vec<usize>,
-    /// Tell the car's own displays the next turn (0x5201 and 0x5202). Not
-    /// proven in the truck.
+    /// Tell the car's own displays the next turn (0x5201 and 0x5202), as
+    /// `nav.control.turns` reads it. Not proven in the truck: after a break of the
+    /// link shortly after the first turns the daemon stops this by itself.
     pub guidance: bool,
     /// Show a made-up route of 60 s on those displays, once after the car asks
     /// for turns and only while it stands still. For a test when parked.
@@ -396,7 +402,7 @@ impl Default for Iap2Config {
             device_uuid: None,
             device_uuid_path: PathBuf::from("/var/lib/carlink/iap2_device_uuid"),
             challenge_ladder_rsa: vec![20, 32, 16],
-            guidance: false,
+            guidance: true,
             guidance_demo: false,
             link: Iap2LinkParams::default(),
             trace_packets: false,

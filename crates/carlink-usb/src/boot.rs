@@ -198,6 +198,29 @@ pub fn represent_delay_ms(grace_ms: u64, attempt: u32) -> u64 {
     grace_ms.saturating_mul(factor).min(60_000)
 }
 
+/// This many times the gadget is re-presented as soon as the car is silent.
+const EAGER_REPRESENTS: u32 = 8;
+/// After that at most this often: the screen of the car is probably off.
+const LATER_REPRESENT_MS: u64 = 30_000;
+
+/// Whether the car gave up on this presentation, so that waiting longer is of no use: it
+/// asked for iAP2 (`last_ask` ago) and is silent since. After a start that found SYNC not
+/// ready yet, the role switch came at once when the gadget was presented again.
+pub fn car_gave_up(
+    configured: Duration,
+    last_ask: Option<Duration>,
+    quiet_ms: u64,
+    attempt: u32,
+) -> bool {
+    let least = match attempt < EAGER_REPRESENTS {
+        true => 0,
+        false => LATER_REPRESENT_MS,
+    };
+    quiet_ms > 0
+        && configured >= Duration::from_millis(least)
+        && last_ask.is_some_and(|ago| ago >= Duration::from_millis(quiet_ms))
+}
+
 /// Waits until `ready` holds, at most `budget`. `false` when shutdown fired.
 ///
 /// The daemon starts as early in the boot as it can, possibly before the kernel
@@ -382,5 +405,25 @@ mod tests {
         assert_eq!(represent_delay_ms(45_000, 1), 60_000);
         assert_eq!(represent_delay_ms(500, 3), 4_000);
         assert_eq!(represent_delay_ms(500, 200), 60_000);
+    }
+
+    #[test]
+    fn the_silence_of_the_car_after_its_questions_ends_the_wait() {
+        let s = Duration::from_secs;
+        // It still asks once a second.
+        assert!(!car_gave_up(
+            s(9),
+            Some(Duration::from_millis(1_100)),
+            3_000,
+            0
+        ));
+        assert!(car_gave_up(s(12), Some(s(3)), 3_000, 0));
+        // It never asked: the long wait counts. So it does with the setting off.
+        assert!(!car_gave_up(s(40), None, 3_000, 0));
+        assert!(!car_gave_up(s(40), Some(s(31)), 0, 0));
+        // Its screen is off for longer.
+        assert!(car_gave_up(s(12), Some(s(3)), 3_000, 7));
+        assert!(!car_gave_up(s(12), Some(s(3)), 3_000, 8));
+        assert!(car_gave_up(s(30), Some(s(21)), 3_000, 8));
     }
 }

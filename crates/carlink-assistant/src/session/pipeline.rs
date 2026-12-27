@@ -233,6 +233,10 @@ impl<'a> Pipeline<'a> {
                     // Media starts after the stream closes; no follow-up listen in between.
                     return Ok(SessionEnd::Completed);
                 }
+                Answer::Done if s.is_over() => {
+                    tracing::info!("the session's time is over; no further turn");
+                    return Ok(SessionEnd::Completed);
+                }
                 Answer::Done | Answer::Barged => {}
             }
             followups = followups.saturating_add(1);

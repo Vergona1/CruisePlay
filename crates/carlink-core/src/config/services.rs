@@ -672,9 +672,9 @@ pub struct NavControlConfig {
     /// notifications and Waze's turn panel are made of, without their text.
     pub diagnostic: bool,
     /// Read the next turn from the notifications of Waze and Google Maps, and
-    /// from Waze's turn panel while Waze is in front. Off, because
-    /// it probably conflicts with Waze's terms: the choice is the owner's.
-    /// Needs `enabled`.
+    /// from Waze's turn panel while Waze is in front. This probably conflicts
+    /// with Waze's terms: whoever does not want that switches it off. Needs
+    /// `enabled`.
     pub turns: bool,
 }
 
@@ -684,7 +684,7 @@ impl Default for NavControlConfig {
             enabled: true,
             waze_labels: PathBuf::from("/etc/carlink/waze-labels.toml"),
             diagnostic: false,
-            turns: false,
+            turns: true,
         }
     }
 }

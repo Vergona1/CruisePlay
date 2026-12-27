@@ -22,7 +22,7 @@ use carlink_core::config::UnknownRequestPolicy;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::UsbError;
-use crate::boot::represent_delay_ms;
+use crate::boot::{car_gave_up, represent_delay_ms};
 use crate::ep0::{self, Answer, AnswerPolicy, Decision, EVENT_SIZE, Event, Setup};
 use crate::gadget;
 use crate::probe_log::{ROLE_SWITCH_CANCELLED, ROLE_SWITCH_SUFFIX};
@@ -68,6 +68,8 @@ pub struct Ep0Settings {
     pub role_switch_on_any_value: bool,
     /// Grace before re-presenting after `configured` without `40 51`, ms.
     pub represent_grace_ms: u64,
+    /// Silence of the car after its iAP2 questions that ends the grace early, ms. 0: never.
+    pub represent_quiet_ms: u64,
     /// How long the gadget stays off the bus when re-presenting, ms.
     pub represent_off_ms: u64,
     /// The UDC whose state is watched.
@@ -111,6 +113,8 @@ pub fn run(
     let mut last_state: Option<String> = None;
     let mut configured_since: Option<Instant> = None;
     let mut represent_attempt: u32 = 0;
+    // The last iAP2 question (HID SET_REPORT) of this presentation.
+    let mut last_ask: Option<Instant> = None;
     let mut last_check = Instant::now();
     let mut stay_requested = false;
     // The car cancelled its role-switch request before our ACK.
@@ -193,6 +197,9 @@ pub fn run(
                     );
                 }
                 Some(Event::Setup(setup)) => {
+                    if (setup.request_type, setup.request) == (0x21, 0x09) {
+                        last_ask = Some(Instant::now());
+                    }
                     let decision = ep0::classify(&setup, &policy);
                     let on_the_wire = ep0::carry_out(
                         &decision,
@@ -246,6 +253,7 @@ pub fn run(
                     }
                 } else {
                     configured_since = None;
+                    last_ask = None;
                     stay_requested = false;
                 }
                 last_state = state;
@@ -254,12 +262,25 @@ pub fn run(
                 && !stay_requested
             {
                 let wait = represent_delay_ms(settings.represent_grace_ms, represent_attempt);
-                if since.elapsed() >= Duration::from_millis(wait) {
+                let waited = since.elapsed();
+                let gave_up = car_gave_up(
+                    waited,
+                    last_ask.map(|at| at.elapsed()),
+                    settings.represent_quiet_ms,
+                    represent_attempt,
+                );
+                if gave_up || waited >= Duration::from_millis(wait) {
                     emit(
                         settings,
                         started,
                         &format!(
-                            "configured for {wait} ms with no role-switch request; re-presenting (attempt {})",
+                            "configured for {} ms with no role-switch request{}; re-presenting (attempt {})",
+                            waited.as_millis(),
+                            if gave_up {
+                                ", and the car stopped asking"
+                            } else {
+                                ""
+                            },
                             represent_attempt + 1
                         ),
                     );
@@ -276,6 +297,7 @@ pub fn run(
                     gadget::set_soft_connect(&settings.udc, true)?;
                     represent_attempt = represent_attempt.saturating_add(1);
                     configured_since = None;
+                    last_ask = None;
                     last_state = None;
                 }
             }

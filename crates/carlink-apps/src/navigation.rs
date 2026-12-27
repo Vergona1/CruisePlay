@@ -15,13 +15,13 @@
 //! ([`crate::app_link`]) only what goes by URL works.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use carlink_core::apps::AppId;
-use carlink_core::config::{Config, VehicleConfig};
+use carlink_core::config::{Config, CurrentConfig, VehicleConfig};
 use carlink_core::event::{CoreEvent, EventBus};
 use carlink_core::nav::{
     Destination, DestinationSource, FuelQuery, GeoPoint, Guidance, MapTurn, NavAction, NavApp,
@@ -278,6 +278,8 @@ impl ArrivalTimer {
 /// The navigation service. Cheap to share through `Arc`.
 pub struct NavigationService {
     cfg: Arc<Config>,
+    /// The same with what the driver changed since the start.
+    current: CurrentConfig,
     vehicle: VehicleBus,
     events: EventBus,
     host: Arc<dyn AndroidHost>,
@@ -293,6 +295,8 @@ pub struct NavigationService {
     turns: Option<watch::Receiver<Option<Guidance>>>,
     /// Which apps have a route, from the same source.
     signs: Option<watch::Receiver<Signs>>,
+    /// Google Maps is what the driver sees.
+    maps_in_front: AtomicBool,
     /// Held while an app is operated.
     turn: Arc<AsyncMutex<()>>,
     /// Changes when a new destination or a cancel ends what is going on.
@@ -368,16 +372,19 @@ impl std::fmt::Debug for NavigationService {
 impl NavigationService {
     /// Creates the service and loads the recents file.
     pub fn new(
-        cfg: Arc<Config>,
+        cfg: impl Into<CurrentConfig>,
         vehicle: VehicleBus,
         events: EventBus,
         host: Arc<dyn AndroidHost>,
         geo: Arc<GeocoderChain>,
         last_resort: Option<Arc<NominatimGeocoder>>,
     ) -> Self {
+        let current = cfg.into();
+        let cfg = current.get();
         let recents = RecentStore::load(&cfg.nav.recents_path, cfg.nav.recents_limit);
         Self {
             cfg,
+            current,
             vehicle,
             events,
             host,
@@ -391,6 +398,7 @@ impl NavigationService {
             control: None,
             turns: None,
             signs: None,
+            maps_in_front: AtomicBool::new(false),
             turn: Arc::default(),
             overtaken: watch::Sender::new(0),
             under_way: AtomicUsize::new(0),
@@ -962,7 +970,8 @@ impl NavigationService {
 
     /// The app a request without a name means.
     fn app_in_use(&self) -> NavApp {
-        self.guiding_app().unwrap_or(self.cfg.nav.default_app)
+        self.guiding_app()
+            .unwrap_or(self.current.get().nav.default_app)
     }
 
     /// The link to the apps, when it is up.
@@ -1489,6 +1498,44 @@ impl NavigationService {
         stopped
     }
 
+    /// The app that a cancel means: the one that guides, else the last one. Google Maps
+    /// loses everything with a cancel, so there the last use is not enough.
+    fn app_to_stop(&self) -> Option<NavApp> {
+        let shows = |app| {
+            let signs = self.signs.as_ref().map(|signs| *signs.borrow());
+            signs.is_some_and(|signs| signs.of(app) != Sign::None)
+        };
+        let last = lock(&self.status).app;
+        self.guiding_app()
+            .or(last.filter(|app| *app == NavApp::Waze || shows(*app)))
+    }
+
+    /// Notes what is in front, whoever put it there.
+    pub(crate) fn note_front(&self, app: &AppId) {
+        self.maps_in_front
+            .store(*app == AppId::GoogleMaps, Ordering::SeqCst);
+    }
+
+    /// Google Maps was stopped with its route. The driver gets his map back when it was
+    /// what he looked at.
+    async fn reopen_gmaps(&self) {
+        let in_front = || self.maps_in_front.load(Ordering::SeqCst);
+        if !in_front() {
+            return;
+        }
+        let opened = timeout(FRONT, self.host.launch(NavApp::GoogleMaps.package())).await;
+        // He may have gone somewhere else meanwhile.
+        if in_front() {
+            let there = matches!(opened, Ok(Ok(())));
+            let front = if there {
+                AppId::GoogleMaps
+            } else {
+                AppId::Home
+            };
+            self.events.publish(CoreEvent::Foreground(front));
+        }
+    }
+
     /// Ends the route in Waze, or says that it could not. Waze itself is never
     /// ended: that would take the driver's app off the screen.
     async fn cancel_waze(&self, app: Option<NavApp>) -> ServiceResult<()> {
@@ -1753,7 +1800,7 @@ impl Navigator for NavigationService {
             .destination
             .validate()
             .map_err(|e| ServiceError::invalid(e.to_string()))?;
-        let requested = request.app.unwrap_or(self.cfg.nav.default_app);
+        let requested = request.app.unwrap_or(self.current.get().nav.default_app);
         let mut app = requested;
         let mut dest = request.destination.clone();
 
@@ -1979,7 +2026,7 @@ impl Navigator for NavigationService {
 
     async fn cancel(&self) -> ServiceResult<()> {
         let _turn = self.overtake().await;
-        let app = lock(&self.status).app;
+        let app = self.app_to_stop();
         if app == Some(NavApp::GoogleMaps) {
             // It has no other way.
             timeout(
@@ -1988,10 +2035,12 @@ impl Navigator for NavigationService {
             )
             .await
             .map_err(|_| ServiceError::timeout("the navigation app did not stop in time"))??;
+            self.forget_route();
+            self.reopen_gmaps().await;
         } else {
             self.cancel_waze(app).await?;
+            self.forget_route();
         }
-        self.forget_route();
         Ok(())
     }
 
@@ -2158,7 +2207,7 @@ impl Navigator for NavigationService {
     }
 
     async fn next_turn(&self) -> ServiceResult<RouteProgress> {
-        let units = self.cfg.general.units;
+        let units = self.current.get().general.units;
         let known = self
             .live_turn()
             .and_then(|now| turns::from_memory(&now, units));
@@ -2173,7 +2222,7 @@ impl Navigator for NavigationService {
         let known = self
             .live_turn()
             .filter(|now| now.seconds_left.is_some() && now.metres_left.is_some())
-            .and_then(|now| turns::from_memory(&now, self.cfg.general.units));
+            .and_then(|now| turns::from_memory(&now, self.current.get().general.units));
         if let Some(known) = known {
             return Ok(known);
         }
@@ -2192,7 +2241,7 @@ impl Navigator for NavigationService {
         let read = read.await;
         // Without a known route it may be the turn of another app.
         match self.live_turn() {
-            Some(turn) => turns::answer(read, &turn, self.cfg.general.units),
+            Some(turn) => turns::answer(read, &turn, self.current.get().general.units),
             None => read,
         }
     }
@@ -2286,6 +2335,57 @@ mod tests {
             Arc::new(GeocoderChain::new(Vec::new(), 3)),
             None,
         )
+    }
+
+    #[tokio::test]
+    async fn the_app_and_the_units_chosen_during_the_drive_count_at_once() {
+        use carlink_core::config::Units;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.nav.recents_path = dir.path().join("recents.json");
+        let settings = watch::Sender::new(Arc::new(cfg.clone()));
+        let host = Arc::new(RecordingHost {
+            ready: true,
+            ..RecordingHost::default()
+        });
+        let turn = Guidance {
+            turns: vec![carlink_core::nav::Turn {
+                kind: carlink_core::nav::TurnKind::Left,
+                road: None,
+                metres: None,
+            }],
+            metres_to_turn: Some(152),
+            ..Guidance::default()
+        };
+        let turns = watch::Sender::new(Some(turn));
+        let nav = NavigationService::new(
+            settings.subscribe(),
+            VehicleBus::new(5_000),
+            EventBus::new(64),
+            host.clone(),
+            Arc::new(GeocoderChain::new(Vec::new(), 3)),
+            None,
+        )
+        .with_turns(turns.subscribe());
+        assert_eq!(nav.app_in_use(), NavApp::Waze);
+        cfg.nav.default_app = NavApp::GoogleMaps;
+        settings.send_replace(Arc::new(cfg.clone()));
+        assert_eq!(nav.app_in_use(), NavApp::GoogleMaps);
+        let camp = GeoPoint::new(0.5, -20.0);
+        let request = NavRequest {
+            destination: Destination::from_coords("Camp", camp, DestinationSource::Assistant),
+            app: None,
+            action: NavAction::Navigate,
+            replace_active: false,
+        };
+        let sent = nav.navigate(request).await.unwrap();
+        assert_eq!(sent.app, NavApp::GoogleMaps);
+        for (units, end) in [(Units::Imperial, " ft"), (Units::Metric, " m")] {
+            cfg.general.units = units;
+            settings.send_replace(Arc::new(cfg.clone()));
+            let far = nav.next_turn().await.unwrap().next_turn_distance;
+            assert!(far.as_ref().is_some_and(|d| d.ends_with(end)), "{far:?}");
+        }
     }
 
     struct OnePlace;
@@ -2755,6 +2855,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_route_of_the_last_drive_starts_only_after_a_tap() {
+        crate::install_test_crypto();
         let dir = tempfile::tempdir().unwrap();
         let host = Arc::new(crate::testkit::RecordingHost::ready());
         let router = crate::testkit::router_for(dir.path(), host.clone());

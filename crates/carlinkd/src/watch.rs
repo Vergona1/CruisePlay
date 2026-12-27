@@ -20,6 +20,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, watch};
 use tokio::time::MissedTickBehavior;
 
+use crate::directions::Directions;
 use crate::hub::{Hub, Snapshot};
 use crate::resume::Clock;
 use crate::settings::{SHORTS_AUTOPLAY, Settings};
@@ -78,6 +79,7 @@ pub struct Sources {
     pub carplay: carlink_airplay::CarPlayHandle,
     pub clock: Arc<dyn Clock>,
     pub wifi: Wifi,
+    pub directions: Arc<Directions>,
 }
 
 /// Feeds the hub from the bus. `rx` must have been subscribed before anything
@@ -556,6 +558,9 @@ async fn summary(src: &Sources, net: &WifiState) -> SettingsSnapshot {
         spotify_sound: Some(cfg.apps.spotify.sound()),
         suggest_places: cfg.nav.suggest_places,
         look_up_streets: cfg.nav.look_up_streets,
+        car_directions: cfg.iap2.guidance && !src.directions.held(),
+        car_directions_held: src.directions.held(),
+        reads_turns: cfg.nav.control.enabled && cfg.nav.control.turns,
         look: cfg.shell.look(),
         map_scale_pct: src.android.map_scale(),
     }

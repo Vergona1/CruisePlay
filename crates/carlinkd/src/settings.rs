@@ -33,6 +33,10 @@ pub const SPOTIFY_SOUND: [&str; 3] = [
 /// nowhere else: no log, no error text, no answer of the setup page.
 pub const GREET_NAME: &str = "shell.greet_name";
 
+/// The next turn on the car's own displays. A tap on this switch also tries again
+/// after [`crate::directions`] has stopped them.
+pub const CAR_DIRECTIONS: &str = "iap2.guidance";
+
 type Saved = BTreeMap<String, Value>;
 
 /// Where a setting is kept.
@@ -61,6 +65,7 @@ fn apply(cfg: &mut Config, key: &str, value: &Value) -> ServiceResult<()> {
         "nav.suggest_places" => cfg.nav.suggest_places = typed(key, value)?,
         "nav.look_up_streets" => cfg.nav.look_up_streets = typed(key, value)?,
         "general.units" => cfg.general.units = typed::<Units>(key, value)?,
+        CAR_DIRECTIONS => cfg.iap2.guidance = typed(key, value)?,
         SHORTS_AUTOPLAY => cfg.apps.youtube.shorts_autoplay = typed(key, value)?,
         "apps.spotify.bitrate_kbps" => {
             let kbps: u32 = typed(key, value)?;
@@ -204,6 +209,19 @@ mod tests {
         let mut cfg = Config::default();
         cfg.general.data_dir = dir.to_path_buf();
         cfg
+    }
+
+    #[tokio::test]
+    async fn the_switch_for_the_cars_displays_goes_before_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(config(dir.path()).iap2.guidance, "on by default");
+        let mut file = config(dir.path());
+        file.iap2.guidance = false;
+        let settings = Settings::new(Arc::new(file.clone()), Saved::new());
+        settings.set(CAR_DIRECTIONS, true.into()).await.unwrap();
+        assert!(settings.current().iap2.guidance);
+        overlay(&mut file);
+        assert!(file.iap2.guidance, "also after a restart");
     }
 
     #[tokio::test]
