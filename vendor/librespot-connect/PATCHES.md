@@ -90,6 +90,8 @@ What plays, and what comes next:
   `set_episode_speed` (the position of a faster episode).
 - `spirc.rs`, `handle_disconnect` and `handle_stop`: end `stop_after_track`. It stayed set when
   another device took the music, and stopped what played here next after one song.
+- `spirc.rs`, `handle_cluster_update`: stop the player and become inactive also when `handle_disconnect` fails,
+  so that a bad connection does not leave the car playing beside the other device.
 - `SpircView`: 50 next songs with their uid and origin, the options, the devices of the account.
   `Spirc::changes` tells every change of it.
 

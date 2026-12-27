@@ -887,6 +887,28 @@ async fn a_stop_after_the_track_ends_with_the_music() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_music_ends_here_when_the_farewell_does_not_get_through() {
+    let (mut task, spirc, _told) = task();
+    task.handle_activate();
+    let request = LoadRequest::from_tracks(uris(0..5), plain());
+    task.handle_load(request, None, None).await.unwrap();
+    assert!(task.connect_state.is_active());
+
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "the phone".into();
+    let update = ClusterUpdate {
+        cluster: MessageField::some(cluster),
+        ..Default::default()
+    };
+    // nobody answers here
+    assert!(task.handle_cluster_update(update).await.is_err());
+    assert!(matches!(task.play_status, SpircPlayStatus::Stopped));
+    assert!(!task.connect_state.is_active());
+    task.show_state();
+    assert!(!spirc.view().active);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_faster_episode_has_the_right_place() {
     let (mut task, _spirc, _told) = task();
     task.handle_activate();

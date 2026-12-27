@@ -1221,8 +1221,12 @@ impl SpircTask {
                 && cluster.active_device_id != self.session.device_id();
             if became_inactive {
                 info!("device became inactive");
-                self.handle_disconnect().await?;
+                // Without a good connection the farewell fails. The music must end here all the
+                // same, and the next state must not take it back from the other device.
+                let told = self.handle_disconnect().await;
                 self.handle_stop();
+                self.connect_state.set_active(false);
+                told?;
             } else if self.connect_state.is_active() {
                 // fixme: workaround fix, because of missing information why it behaves like it does
                 //  background: when another device sends a connect-state update, some player's position de-syncs
