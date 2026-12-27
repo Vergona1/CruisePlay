@@ -206,10 +206,14 @@ pub fn parse_duration_text(text: &str) -> Option<u32> {
     }
 }
 
-/// Checks a URL the player may open: https, an allowed host, a YouTube path.
+/// Where the page goes to sign in, and only the page. The addresses that somebody asks for
+/// play something: this one could send the window on to another site of Google.
+const SIGN_IN_HOST: &str = "accounts.google.com";
+
+/// Checks a URL the player may open: https, an allowed host, and no sign-in page.
 pub fn checked_url(raw: &str, allowed: &[String]) -> ServiceResult<Url> {
     let url = Url::parse(raw).map_err(|_| ServiceError::invalid("not a valid URL"))?;
-    if !host_allowed(&url, allowed) {
+    if !host_allowed(&url, allowed) || url.host_str() == Some(SIGN_IN_HOST) {
         return Err(ServiceError::denied(
             "that site is not allowed in the player",
         ));
@@ -1213,6 +1217,8 @@ mod tests {
         assert!(checked_url("https://youtu.be/dQw4w9WgXcQ", &allowed).is_ok());
         assert!(checked_url("http://www.youtube.com/", &allowed).is_err());
         assert!(checked_url("https://evil.example/", &allowed).is_err());
+        let through = "https://accounts.google.com/ServiceLogin?continue=https://mail.google.com/";
+        assert!(checked_url(through, &allowed).is_err());
         assert!(checked_url("javascript:alert(1)", &allowed).is_err());
     }
 

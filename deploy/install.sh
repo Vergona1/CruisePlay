@@ -13,7 +13,7 @@ REPO=$(dirname "$DEPLOY")
 # shellcheck source=lib/common.sh
 . "$DEPLOY/lib/common.sh"
 
-DEFAULT_STEPS="packages user config build modules udev sysctl network bluetooth audio compositor sudoers units usb-overlay boot-tuning enable"
+DEFAULT_STEPS="packages user config build modules udev sysctl network bluetooth audio compositor browser sudoers units usb-overlay boot-tuning enable"
 OPTIONAL_STEPS="gpsd eeprom"
 
 usage() {
@@ -473,6 +473,37 @@ step_compositor() {
     put 0644 root:root "$DEPLOY/labwc/rc.xml" /etc/carlink/labwc/rc.xml
     put 0755 root:root "$DEPLOY/bin/compositor" /usr/libexec/carlink/compositor
     put 0755 root:root "$DEPLOY/bin/wait-wayland" /usr/libexec/carlink/wait-wayland
+}
+
+POLICIES=/etc/chromium/policies/managed
+
+# The browser has the owner's Google account for YouTube. This file keeps its mail, files
+# and the like closed in every window (crates/carlink-apps/src/browser_policy.rs). Chromium
+# reads the whole folder by itself.
+step_browser() {
+    local file=$POLICIES/carlink-google.json f other
+    if [ "$(toml_get apps google_account <"$DEST/etc/carlink/carlink.toml" 2>/dev/null || true)" = shared ]; then
+        unput "$file"
+        warn "google_account is \"shared\": everybody in the truck can open the mail and the files of the Google account in the browser"
+        return 0
+    fi
+    if [ -e "$DEST$file" ] && ! in_manifest "$file"; then
+        warn "$file is not from here and stays as it is: the mail and the files of the Google account may be open in the browser"
+        return 0
+    fi
+    put 0644 root:root "$DEPLOY/chromium/carlink-google.json" "$file"
+    # Chromium does not join lists: of two files with the same policy the last name counts.
+    for f in "$DEST$POLICIES"/*; do
+        other=${f#"$DEST"}
+        if [ -f "$f" ] && [ "$other" != "$file" ] && grep -qE '"URL(Block|Allow)list"' "$f"; then
+            warn "$other sets a list of websites too. Chromium takes each list from one file only, the one whose name comes last"
+        fi
+    done
+    # Some builds of Chromium look elsewhere, and then the file does nothing.
+    f=/usr/lib/chromium/chromium
+    if ! pretend && [ -f "$f" ] && ! grep -aqF /etc/chromium/policies "$f"; then
+        warn "this Chromium does not read $POLICIES: the mail and the files of the Google account are open in the browser"
+    fi
 }
 
 step_sudoers() {

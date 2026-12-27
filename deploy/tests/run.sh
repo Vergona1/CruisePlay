@@ -512,6 +512,38 @@ printf '[general]\nlog_level = "info,carlink_usb=trace"\n' >>"$root/etc/carlink/
 check "a log level for tests is told" 1 "$(bash install.sh --steps config 2>&1 | grep -c 'log_level under')"
 cp "$work/carlink.toml" "$root/etc/carlink/carlink.toml"
 
+# --- the browser keeps the owner's Google account closed ---
+managed=$root/etc/chromium/policies/managed
+check "the browser gets its list of websites" "$(cat chromium/carlink-google.json)" "$(cat "$managed/carlink-google.json")"
+old=$(snapshot)
+cp "$root/etc/carlink/carlink.toml" "$work/carlink.toml"
+printf '[apps]\ngoogle_account = "shared"\n' >>"$root/etc/carlink/carlink.toml"
+check "a shared account is told" 1 "$(bash install.sh --steps browser 2>&1 | grep -c 'google_account is "shared"')"
+check "and has no list" no "$([ -e "$managed/carlink-google.json" ] && echo yes || echo no)"
+for value in private share; do
+    cp "$work/carlink.toml" "$root/etc/carlink/carlink.toml"
+    printf '[apps]\ngoogle_account = "%s"\n' "$value" >>"$root/etc/carlink/carlink.toml"
+    bash install.sh --steps browser >/dev/null 2>&1
+    check "\"$value\" closes it" yes "$([ -e "$managed/carlink-google.json" ] && echo yes || echo no)"
+done
+cp "$work/carlink.toml" "$root/etc/carlink/carlink.toml"
+check "back to the first state" "$old" "$(snapshot)"
+echo '{"HomepageLocation": "https://example.com"}' >"$managed/a.json"
+check "another policy file is no warning" "" "$(bash install.sh --steps browser 2>&1 | grep '^warning' || true)"
+echo '{"URLBlocklist": ["example.com"]}' >"$managed/z.json"
+check "another list of websites is told" 1 "$(bash install.sh --steps browser 2>&1 | grep -c '^warning: .*/z.json sets a list of websites too')"
+check "and both files stay" '{"HomepageLocation": "https://example.com"}{"URLBlocklist": ["example.com"]}' "$(tr -d '\n' <"$managed/a.json")$(tr -d '\n' <"$managed/z.json")"
+rm "$managed/a.json" "$managed/z.json"
+(
+    export FPL_DESTDIR=$work/foreign
+    mkdir -p "$FPL_DESTDIR/etc/chromium/policies/managed"
+    echo '{"of": "somebody else"}' >"$FPL_DESTDIR/etc/chromium/policies/managed/carlink-google.json"
+    bash install.sh --steps browser 2>&1 | grep -c 'is not from here and stays'
+    bash uninstall.sh >/dev/null 2>&1 || true
+    cat "$FPL_DESTDIR/etc/chromium/policies/managed/carlink-google.json"
+) >"$work/foreign.txt"
+check "a file of somebody else with this name stays, also after uninstall" $'1\n{"of": "somebody else"}' "$(cat "$work/foreign.txt")"
+
 # With a package manager that has a new BlueZ.
 mkdir "$work/dpkg"
 printf '#!/bin/sh\n[ "$*" = "-W -f \${Version} bluez" ] && echo 5.86-1\n' >"$work/dpkg/dpkg-query"
@@ -562,6 +594,7 @@ cp "$root/var/lib/fordpilink-install/original/etc/bluetooth/main.conf" "$root/et
 check "cmdline.txt words restored" "$(tr ' ' '\n' <<<"$line" | sort)" "$(tr ' ' '\n' <"$root/boot/firmware/cmdline.txt" | sort)"
 printf '%s\n' "$line" >"$root/boot/firmware/cmdline.txt"
 check "uninstall restores everything else" "$before" "$(snapshot)"
+check "and the browser has no list any more" no "$([ -e "$managed/carlink-google.json" ] && echo yes || echo no)"
 unset FPL_DESTDIR
 
 for bad in '--steps nope' '--arm-freq 9000' '--dock-width x' '--wifi-country usa' '--hdmi maybe' '--aac maybe' '--steps'; do

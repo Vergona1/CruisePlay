@@ -35,7 +35,7 @@ pub const SPOTIFY_ACCOUNTS_HOST: &str = "accounts.spotify.com";
 /// Hosts a sign-in may pass through, next to the configured ones: Spotify and
 /// the services it offers to continue with. Only hosts that do nothing else:
 /// `www.google.com` would be an open browser.
-const SIGN_IN_HOSTS: [&str; 5] = [
+pub(crate) const SIGN_IN_HOSTS: [&str; 5] = [
     SPOTIFY_ACCOUNTS_HOST,
     "challenge.spotify.com",
     "accounts.google.com",

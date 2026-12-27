@@ -1,0 +1,16 @@
+{
+  "URLBlocklist": [
+    "google.com",
+    "gmail.com",
+    "googlemail.com"
+  ],
+  "URLAllowlist": [
+    "accounts.google.com",
+    "gds.google.com",
+    "consent.google.com",
+    "recaptcha.google.com",
+    "www.google.com/recaptcha",
+    "www.google.com/sorry",
+    "pay.google.com/gp/p/ui/payframe"
+  ]
+}
