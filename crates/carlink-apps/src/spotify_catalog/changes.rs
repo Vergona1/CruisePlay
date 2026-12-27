@@ -206,16 +206,27 @@ fn removal(found: &SelectedListContent, uri: &str, uid: Option<&str>) -> Option<
     Some(remove(rem))
 }
 
+/// What has to be done for a change; nothing when somebody else took the line out already.
+/// That is only known when the list was read to its end.
+fn wanted(
+    found: &SelectedListContent,
+    whole: bool,
+    change: &ListChange,
+) -> Result<Option<Op>, Error> {
+    Ok(match change {
+        ListChange::Add(uris) => Some(add(uris.iter().map(|uri| added(uri)).collect(), true)),
+        ListChange::Remove { uri, uid } => match removal(found, uri, uid.as_deref()) {
+            None if !whole => return Err(Error::unavailable("a part of the list did not come")),
+            op => op,
+        },
+    })
+}
+
 /// Changes a playlist of the owner.
 pub(super) async fn change(session: &Session, uri: &str, change: &ListChange) -> Result<(), Error> {
-    let (found, _) = read(session, uri).await?;
-    let op = match change {
-        ListChange::Add(uris) => add(uris.iter().map(|uri| added(uri)).collect(), true),
-        // Somebody else took it out already.
-        ListChange::Remove { uri, uid } => match removal(&found, uri, uid.as_deref()) {
-            Some(op) => op,
-            None => return Ok(()),
-        },
+    let (found, whole) = read(session, uri).await?;
+    let Some(op) = wanted(&found, whole, change)? else {
+        return Ok(());
     };
     let revision = found.revision().to_vec();
     let revision = Some(revision).filter(|revision| !revision.is_empty());
@@ -288,6 +299,15 @@ mod tests {
         let op = removal(&found, "spotify:track:b", None).unwrap();
         assert_eq!((op.rem.from_index(), op.rem.length()), (1, 1));
         assert!(removal(&found, "spotify:track:a", Some("09")).is_none());
+
+        // It may be in the part that did not come: that is no success.
+        let gone = |uid: &str| ListChange::Remove {
+            uri: "spotify:track:a".into(),
+            uid: Some(uid.into()),
+        };
+        assert!(wanted(&found, true, &gone("09")).unwrap().is_none());
+        assert!(wanted(&found, false, &gone("09")).is_err());
+        assert!(wanted(&found, false, &gone("03")).unwrap().is_some());
     }
 
     #[test]
