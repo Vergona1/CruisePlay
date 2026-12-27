@@ -834,6 +834,8 @@ async fn requested_media_starts_after_the_car_stream_is_closed() {
 async fn the_time_limit_lets_the_reply_end_and_begins_no_new_turn() {
     let mut car = car(Start::Accept, &[(200, false), (500, true)], |cfg| {
         cfg.assistant.max_session_s = 2;
+        cfg.assistant.idle_close_s = 20;
+        cfg.assistant.max_followups = 5;
     })
     .await;
     let started = Instant::now();
