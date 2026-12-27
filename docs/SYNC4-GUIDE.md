@@ -462,7 +462,7 @@ The research notes were our best guess. This is what the truck changed (all SEEN
 |---|---|
 | Writing `host` to the role knob is enough | It is not. Host mode must be forced |
 | The car cuts the 5 V for a moment at the switch, so extra hardware is needed | No dip. The car switches the port off when no host appears |
-| The role switch request comes quickly | Usually. It also came by itself after 3, 11, 31 and 40 s, and on one day only after 57, about 390 and 608 s |
+| The role switch request comes quickly | Usually. It also came by itself after 3, 11, 31 and 40 s, and on one day only after 57, about 390, 608 and 880 s |
 | The car also sends `40 40` and other requests first | None of them was found |
 | iAP2 messages `4300` and `4301` may start CarPlay | Neither is listed. The network invite starts it |
 | Pairing with a PIN is probably required | Never asked for |
@@ -833,11 +833,11 @@ marker is removed as soon as the car is found: [boot.rs](../crates/carlink-usb/s
 - **Symptom.** `C0 53` is answered. After that only the HID message of [section 3.2](#32-the-pi-as-a-phone-usb-device) comes once a second.
 - **Cause.** SYNC decides when it is ready, not we. Probably the port has power before SYNC's CarPlay part is awake (ASSUMED). It happens when the engine is cranked just as the Pi starts, and as long as the
   screen of the car is off (SEEN). The questions and the times are in [section 3.2](#32-the-pi-as-a-phone-usb-device).
-- **It can take long (SEEN).** On one day the request came 0.6, 57, about 390 and 608 s after the first presenting, all with the same truck and the same cable. The one with 608 s had 23 presentings. Before the fast one there had been a start of only a few seconds.
+- **It can take long (SEEN).** On one day the request came 0.6, 57, about 390, 608 and 880 s after the first presenting, all with the same truck and the same cable. The one with 880 s had 32 presentings. Before the fast one there had been a start of only a few seconds.
   Slow starts came with the truck started from afar and nobody in it yet (reported by the driver for some of them), so SYNC may wait for the driver (ASSUMED, [E4](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments)).
 - **Fix.** Look again soon. When the car has been silent for 3 s after its ten questions, so about 12 s after a presenting, leave the bus for 1 s and present the phone again. It was 45 s before. From the ninth time on wait
   at least 30 s. Without any question be patient for 45 s, then 60 s.
-- **Result.** Presenting again 36 times did no harm, nor did 23 times in one start (SEEN). It does not seem to wake SYNC, but it gives the request a chance as soon as SYNC is ready: one start waited the full 45 s for nothing, and had the request 1.4 s after the new
+- **Result.** Presenting again 36 times did no harm, nor did 32 times in one start (SEEN). It does not seem to wake SYNC, but it gives the request a chance as soon as SYNC is ready: one start waited the full 45 s for nothing, and had the request 1.4 s after the new
   presenting (SEEN).
 - **Check.** `with no role-switch request, and the car stopped asking; re-presenting`.
 - **Where.** `role_switch_quiet_ms` and `role_switch_grace_ms` under `[usb]`, [ffs.rs](../crates/carlink-usb/src/ffs.rs) and [driver.rs](../crates/carlink-usb/src/driver.rs), commit
@@ -1083,7 +1083,7 @@ AAC should keep more of the music, but it does not cure holes (ASSUMED). [How to
 
 - **Symptom.** Calls work, but the phone book, the favourites or the recent calls stay empty. The iPhone refuses the lists (SEEN).
 - **Cause.** Not the lock alone: one iPhone, reported as unlocked, turned the link down (errno 111, `LinkTaken`) at every try for 18 minutes (SEEN). In four of five starts with a picture it did so, in one it sent all three lists at once (SEEN). ASSUMED: another car kit, such as the truck's own Bluetooth, has the lists ([E26](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments)). For the other reasons in the log "Sync Contacts" may be off for the Pi.
-- **Fix.** With `LinkTaken`: disconnect the iPhone from the truck's own Bluetooth, or remove that pairing (ASSUMED, not tried yet). Nobody has to press a button in the car: the Pi asks again every few seconds, later every minute, as long as the phone is connected. Before, it gave up after three more tries.
+- **Fix.** With `LinkTaken`: disconnect the iPhone from the truck's own Bluetooth, or remove that pairing. In the first start after the pairing was removed on the iPhone, all three lists came at the first try, 10 s after the phone had connected (SEEN once; more starts have to show it). Nobody has to press a button in the car: the Pi asks again every few seconds, later every minute, as long as the phone is connected. Before, it gave up after three more tries.
 - **Check.** The `reason` in the log. What each one means, and all pauses: [README of carlink-phone](../crates/carlink-phone/README.md).
 - **Where.** [pbap.rs](../crates/carlink-phone/src/pbap.rs), commit [3dfac93](https://github.com/Vergona1/CruisePlay/commit/3dfac93). CODE.
 
