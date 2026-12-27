@@ -14,6 +14,8 @@ pub struct ShuffleVec<T> {
     /// that the shuffle state is consistent between resets of the state because the first track is
     /// always the track with which we started playing when switching to shuffle.
     original_first_position: Option<usize>,
+    /// what was swapped after that, in this order
+    later_swaps: Vec<(usize, usize)>,
 }
 
 impl<T: PartialEq> PartialEq for ShuffleVec<T> {
@@ -51,6 +53,7 @@ impl<T> From<Vec<T>> for ShuffleVec<T> {
             vec,
             original_first_position: None,
             indices: None,
+            later_swaps: Vec::new(),
         }
     }
 }
@@ -66,9 +69,7 @@ impl<T> ShuffleVec<T> {
             return;
         }
 
-        if self.indices.is_some() {
-            self.unshuffle()
-        }
+        self.unshuffle();
 
         let indices: Vec<_> = {
             (1..self.vec.len())
@@ -89,7 +90,20 @@ impl<T> ShuffleVec<T> {
         }
     }
 
+    /// Shuffles only what stands at `from` and behind it.
+    pub fn shuffle_from(&mut self, from: usize, mut rng: impl Rng) {
+        for i in (from + 1..self.vec.len()).rev() {
+            let other = rng.random_range(from..i + 1);
+            self.vec.swap(i, other);
+            self.later_swaps.push((i, other));
+        }
+    }
+
     pub fn unshuffle(&mut self) {
+        for (a, b) in std::mem::take(&mut self.later_swaps).into_iter().rev() {
+            self.vec.swap(a, b);
+        }
+
         let indices = match self.indices.take() {
             Some(indices) => indices,
             None => return,

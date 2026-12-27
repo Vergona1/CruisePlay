@@ -19,7 +19,7 @@ was loaded at that moment, and "not found" became index 0.
   jumps to it (`state/tracks.rs`, `jump_to_track`). It looped forever or stopped.
 - `spirc.rs`, `handle_load`: forgets an unfinished transfer. Shuffle waits only for
   pages of the list, not for autoplay.
-- `spirc.rs`, `handle_next_context`: when the last page fails, the queue is still
+- `spirc.rs`, `handle_next_context`: when the last page is given up, the queue is still
   built from the others.
 - `context_resolver.rs`, `state/transfer.rs`: when the playing song is not in the
   loaded list it stays the current one; it was replaced by the first song.
@@ -72,8 +72,19 @@ What plays, and what comes next:
   list is what goes on, also while a song of the queue plays. The next song failed, and the
   rest of the queue was lost. `next_track` and `prev_track` play their song also when what
   follows it is not known.
+- `context_resolver.rs`, `try_page_again`: a page of the list that does not come is asked for
+  again after 5 s, then ever later, at most every minute, and at once when the list is nearly
+  over (`hurry`). It was left out, and the list ended there. A page that is refused is still
+  left out. When the last song plays and similar songs are to follow, nobody waits any longer
+  for it. A repeated list goes round without it (`spirc.rs`, `handle_next`), and music that
+  was moved here goes on with the part that is there (`finish_transfer`).
+- `state/options.rs`, `shuffle_rest`: a page that comes late is mixed only with the songs that
+  were not heard yet.
 - `state/context.rs`, `add_similar`: more similar songs follow the similar ones. They were added
   to the list, so nothing followed, and the list had songs that are not in it.
+- `context_resolver.rs`, `get_next_context`: waits 30 s for an answer at most. The request for a
+  transfer waits 6 s.
+- `spirc.rs`, `transfer_asked`: music that is paused while it is on its way here arrives paused.
 - `Spirc::skip_to`, `add_to_queue`, `remove_queued`, `move_queued`, `clear_queue`,
   `stop_after_track`, `set_autoplay` (instead of what the account says) and
   `set_episode_speed` (the position of a faster episode).

@@ -1,5 +1,5 @@
 use crate::{
-    core::{Error, Session},
+    core::{Error, Session, error::ErrorKind},
     protocol::{
         autoplay_context_request::AutoplayContextRequest, context::Context,
         transfer_state::TransferState,
@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use thiserror::Error as ThisError;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep_until, timeout};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 enum Resolve {
@@ -126,12 +126,25 @@ pub struct ContextResolver {
     /// what the requests of a test give, by their uri
     #[cfg(test)]
     pub answers: HashMap<String, Context>,
+    /// and until when there is no answer to some
+    #[cfg(test)]
+    pub gaps: HashMap<String, Instant>,
     queue: VecDeque<ResolveContext>,
     unavailable_contexts: HashMap<ResolveContext, Instant>,
+    /// how often the next page of the list did not come, and when it is asked for again
+    missed: u32,
+    retry_at: Option<Instant>,
+    /// a page of this list did not come at once
+    late: bool,
 }
 
 // time after which an unavailable context is retried
 const RETRY_UNAVAILABLE: Duration = Duration::from_secs(3600);
+// a page of the list that didn't come is asked for again after a while, each time a longer one
+const RETRY_PAGE: Duration = Duration::from_secs(5);
+const RETRY_PAGE_MAX: Duration = Duration::from_secs(60);
+// without a network an answer might never come
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl ContextResolver {
     pub fn new(session: Session) -> Self {
@@ -139,12 +152,27 @@ impl ContextResolver {
             session,
             #[cfg(test)]
             answers: HashMap::new(),
+            #[cfg(test)]
+            gaps: HashMap::new(),
             queue: VecDeque::new(),
             unavailable_contexts: HashMap::new(),
+            missed: 0,
+            retry_at: None,
+            late: false,
         }
     }
 
     pub fn add(&mut self, resolve: ResolveContext) {
+        let is_list = resolve.update == ContextType::Default;
+        if is_list && resolve.action == ContextAction::Replace {
+            if self.missed > 0 {
+                // the new list brings its own pages, and must not wait for one of the old
+                self.queue.retain(|c| c.update != ContextType::Default);
+                self.expect_next();
+            }
+            self.late = false;
+        }
+
         let last_try = self.unavailable_contexts.get(&resolve).map(|i| i.elapsed());
 
         let last_try = if matches!(last_try, Some(last_try) if last_try > RETRY_UNAVAILABLE) {
@@ -176,6 +204,8 @@ impl ContextResolver {
 
     pub fn add_list(&mut self, resolve: Vec<ResolveContext>) {
         for resolve in resolve {
+            // the list was asked for anew, and so are its pages
+            self.unavailable_contexts.remove(&resolve);
             self.add(resolve)
         }
     }
@@ -185,6 +215,46 @@ impl ContextResolver {
             let _ = self.queue.drain(0..remove); // remove invalid
         }
         self.queue.pop_front(); // remove used
+        self.expect_next();
+    }
+
+    fn expect_next(&mut self) {
+        self.missed = 0;
+        self.retry_at = None;
+    }
+
+    /// Keeps the next page of the list, which did not come, and asks for it again after a
+    /// while. `false` when it is no such page, or when there is no use in it.
+    pub fn try_page_again(&mut self, why: &Error) -> bool {
+        let is_page = matches!(self.find_next(), Some((next, _, _))
+            if next.update == ContextType::Default && next.action == ContextAction::Append);
+        let is_refused = matches!(
+            why.kind,
+            ErrorKind::NotFound
+                | ErrorKind::PermissionDenied
+                | ErrorKind::FailedPrecondition
+                | ErrorKind::InvalidArgument
+                | ErrorKind::OutOfRange
+                | ErrorKind::Unimplemented
+        );
+        if !is_page || is_refused {
+            return false;
+        }
+        let pause = RETRY_PAGE * 2u32.pow(self.missed.min(4));
+        self.missed += 1;
+        self.late = true;
+        self.retry_at = Some(Instant::now() + pause.min(RETRY_PAGE_MAX));
+        true
+    }
+
+    /// The next page of the list did not come yet when it was asked for.
+    pub fn is_page_missed(&self) -> bool {
+        self.missed > 0
+    }
+
+    /// Does not wait any longer before it asks for the missing page again.
+    pub fn hurry(&mut self) {
+        self.retry_at = None;
     }
 
     /// Nothing similar is to follow the list any more.
@@ -195,7 +265,9 @@ impl ContextResolver {
     pub fn clear(&mut self) {
         self.queue = VecDeque::new();
         // one failed request must not keep a list from being played later
-        self.unavailable_contexts.clear()
+        self.unavailable_contexts.clear();
+        self.expect_next();
+        self.late = false;
     }
 
     /// Whether pages of the list are still to come after the next context.
@@ -233,16 +305,26 @@ impl ContextResolver {
     ) -> Result<Context, Error> {
         let (next, resolve_uri, _) = self.find_next().ok_or(ContextResolverError::NoNext)?;
 
+        if let Some(at) = self.retry_at {
+            sleep_until(at).await;
+        }
+
         #[cfg(test)]
         if let Some(answer) = self.answers.get(resolve_uri) {
             // a moment, as from a service that is near
             tokio::time::sleep(Duration::from_millis(5)).await;
+            let gap = self.gaps.get(resolve_uri);
+            if gap.is_some_and(|till| *till > Instant::now()) {
+                return Err(Error::unavailable("no network"));
+            }
             return Ok(answer.clone());
         }
 
+        let late = |_| Error::deadline_exceeded("no answer to the request for a context");
         match next.update {
             ContextType::Default => {
-                let mut ctx = self.session.spclient().get_context(resolve_uri).await;
+                let asked = self.session.spclient().get_context(resolve_uri);
+                let mut ctx = timeout(ANSWER_TIMEOUT, asked).await.map_err(late)?;
                 if let Ok(ctx) = ctx.as_mut() {
                     ctx.uri = Some(next.context_uri().to_string());
                     ctx.url = ctx.uri.as_ref().map(|s| format!("context://{s}"));
@@ -264,7 +346,8 @@ impl ContextResolver {
                     recent_track_uri: recent_track_uri(),
                     ..Default::default()
                 };
-                self.session.spclient().get_autoplay_context(&request).await
+                let asked = self.session.spclient().get_autoplay_context(&request);
+                timeout(ANSWER_TIMEOUT, asked).await.map_err(late)?
             }
         }
     }
@@ -349,7 +432,12 @@ impl ContextResolver {
         let res = if let Some(transfer_state) = transfer_state.take() {
             state.finish_transfer(transfer_state)
         } else if state.shuffling_context() && next.update == ContextType::Default {
-            state.shuffle_new()
+            if self.late {
+                // much may have been heard since, and that does not come again
+                state.shuffle_rest()
+            } else {
+                state.shuffle_new()
+            }
         } else if next.update == ContextType::Default
             && (next.action == ContextAction::Replace || !state.has_next_tracks(None))
         {

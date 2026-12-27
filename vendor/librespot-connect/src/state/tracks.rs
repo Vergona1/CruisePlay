@@ -406,6 +406,12 @@ impl<'ct> ConnectState {
         Ok(())
     }
 
+    /// Whether more than this round of the list was put into the next tracks
+    pub(super) fn has_next_round(&self) -> bool {
+        let mut next = self.next_tracks().iter().chain(&self.overflow);
+        next.any(|t| t.uid.starts_with(IDENTIFIER_DELIMITER))
+    }
+
     /// Throws out what comes after this round of the list: its next rounds, or similar tracks
     pub(super) fn end_with_list(&mut self) -> Result<(), Error> {
         let is_after =

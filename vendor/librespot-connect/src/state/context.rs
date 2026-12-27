@@ -302,8 +302,17 @@ impl ConnectState {
         Ok(Some(next_contexts))
     }
 
+    /// Whether the current track is in what is there of the list
+    pub fn is_track_in_list(&self) -> bool {
+        let ctx = self.get_context(ContextType::Default);
+        ctx.is_ok_and(|ctx| {
+            let mut tracks = ctx.tracks.iter();
+            tracks.any(|t| self.current_track(|now| now.uri == t.uri))
+        })
+    }
+
     /// Where the last track of the list that was the current one is in `ctx`
-    fn place_in_list(&self, ctx: &StateContext) -> Option<usize> {
+    pub(super) fn place_in_list(&self, ctx: &StateContext) -> Option<usize> {
         let last = self.last_of_list()?;
         last.get_context_index()
             .filter(|i| ctx.tracks.get(*i).is_some_and(|t| t.uri == last.uri))
