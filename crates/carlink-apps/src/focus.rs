@@ -98,8 +98,15 @@ impl Drop for Undecided<'_> {
     }
 }
 
-/// Whether the music plays, or does so in a moment unless it is paused.
+/// Whether music plays in the car, or does so in a moment unless it is paused. A speaker at
+/// home on the same account takes no sound from the car and is left alone.
 pub(crate) async fn music_plays(music: &dyn MusicPlayer) -> ServiceResult<bool> {
+    let now = music.now_playing().await?;
+    Ok(now.is_some_and(|now| now.playing && now.device.is_none()) || music.is_starting())
+}
+
+/// The same, or it plays on another device. To start it here would take it away there.
+pub(crate) async fn music_plays_anywhere(music: &dyn MusicPlayer) -> ServiceResult<bool> {
     let now = music.now_playing().await?;
     Ok(now.is_some_and(|now| now.playing) || music.is_starting())
 }

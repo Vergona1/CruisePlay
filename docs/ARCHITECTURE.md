@@ -150,7 +150,9 @@ pause their players), and restores it afterwards with `MediaInterrupted(false)`.
 MainAudio for its own sound for more than 1 s, `CoreEvent::CarSound(true)` pauses them in the same way.
 A shorter borrow, a chime say, leaves them running. A voice turn or a call under the radio changes
 nothing in that. What the driver asks a player for meanwhile (`focus::Wishes`: play, resume, pause, the
-phone) wins: nothing that was paused goes on over it. An alert opens
+phone, a sleep timer that runs out) wins: nothing that was paused goes on over it. Only what plays in the car is
+paused like this, and by a video. Music of the same account on a speaker at home goes on; the driver's own Pause is
+for it too, where the second sign-in allows that. An alert opens
 on sound only: silence in its sink never takes the music away.
 
 **Prompts without a media stream.** Waze plays into `carlink_media`, like the music. While the car

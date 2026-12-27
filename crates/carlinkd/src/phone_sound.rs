@@ -37,6 +37,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::handover::{Act, Answer, Handover, Look, Song};
 use crate::hub::Hub;
 use crate::relay;
+use crate::resume::here;
 
 /// Samples up to this are silence: noise of the codec.
 const QUIET: i16 = 64;
@@ -504,10 +505,11 @@ impl PhoneSound {
     }
 
     fn apps(&self) -> Apps {
-        // The screen may know a song from Spotify's web address that the phone itself plays.
+        // The screen may know a song from Spotify's web address that the phone itself plays,
+        // or a speaker at home.
         let local = match &self.player {
             Some(player) => player.now(),
-            None => self.hub.read(|s| s.local.clone()),
+            None => self.hub.read(|s| here(s).cloned()),
         };
         Apps {
             music: local.as_ref().is_some_and(|n| n.playing),

@@ -2847,6 +2847,11 @@ mod tests {
 
     /// A Web API that notes each request and has no device with music when `idle`.
     async fn noting_api(idle: bool) -> (String, Arc<Mutex<Vec<String>>>) {
+        noting_api_of(idle, json!({})).await
+    }
+
+    /// The same, and this plays.
+    async fn noting_api_of(idle: bool, playing: Value) -> (String, Arc<Mutex<Vec<String>>>) {
         let asked = Arc::<Mutex<Vec<String>>>::default();
         let notes = asked.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2868,6 +2873,7 @@ mod tests {
                         let car = json!({"name": Config::default().apps.spotify.device_name, "id": "car"});
                         ("200 OK", json!({"devices": [car]}))
                     }
+                    "/me/player" => ("200 OK", playing.clone()),
                     list if list.starts_with("/me/tracks") => {
                         let song =
                             json!({"name": "Song", "uri": format!("spotify:track:{:0>22}", 7)});
@@ -2896,6 +2902,50 @@ mod tests {
         inner.token.get_mut().value =
             Some(("AT".into(), Instant::now() + Duration::from_secs(3600)));
         player
+    }
+
+    #[tokio::test]
+    async fn a_call_pauses_the_car_and_no_speaker_at_home() {
+        let car = Config::default().apps.spotify.device_name;
+        for (name, paused) in [("Made-up speaker", false), (car.as_str(), true)] {
+            let playing = json!({
+                "is_playing": true,
+                "device": {"name": name},
+                "item": {"name": "Song", "uri": format!("spotify:track:{:0>22}", 7)},
+            });
+            let (base, asked) = noting_api_of(false, playing).await;
+            let dir = tempfile::tempdir().unwrap();
+            let player = web_player(dir.path(), base).await;
+            // It is online and has nothing loaded.
+            let here = crate::spotify_local::fake::FakeLocal::new(false);
+            player.attach_local(Arc::new(here));
+            let events = EventBus::new(16);
+            let (_stop, stopped) = carlink_core::ShutdownHandle::new();
+            let video = crate::youtube::YouTubePlayer::new(
+                Config::default().apps.youtube,
+                crate::process::ChildEnv::inherit(),
+                events.clone(),
+            );
+            tokio::spawn(crate::media_guard(
+                events.clone(),
+                Arc::new(video),
+                player.clone(),
+                player.wishes(),
+                stopped,
+            ));
+            tokio::task::yield_now().await;
+            events.publish(CoreEvent::MediaInterrupted(true));
+            let asked_for = |what: &str| asked.lock().unwrap().iter().any(|t| t == what);
+            let pause = async {
+                while !asked_for("/me/player/pause") {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let wait = Duration::from_secs(if paused { 10 } else { 1 });
+            let done = tokio::time::timeout(wait, pause).await.is_ok();
+            assert!(asked_for("/me/player"), "{name}");
+            assert_eq!(done, paused, "{name}");
+        }
     }
 
     #[tokio::test]
