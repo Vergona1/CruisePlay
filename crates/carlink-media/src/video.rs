@@ -2243,10 +2243,11 @@ mod tests {
         commands.send(WorkerCommand::Stop).unwrap();
         assert!(thread.join().unwrap().is_ok());
 
-        // The grey value of a picture is the number of its refresh.
+        // The grey value of a picture is the number of its refresh, which begins again at 200. A
+        // busy machine gets that far, and an older picture is a small step back.
         let numbers: Vec<u8> = pictures.lock().unwrap().iter().map(|p| p.1[0]).collect();
         assert!(
-            numbers.windows(2).all(|n| n[0] <= n[1]),
+            numbers.windows(2).all(|n| (n[1] + 200 - n[0]) % 200 < 100),
             "an older picture after a newer one: {numbers:?}"
         );
         let fps = 90.0 / (arrived[90] - arrived[0]).as_secs_f64();
