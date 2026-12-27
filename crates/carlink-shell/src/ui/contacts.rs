@@ -12,6 +12,7 @@ use crate::dictation::Target;
 use crate::format;
 use crate::icons::IconKind;
 use crate::layout::Layout;
+use crate::photos::Photo;
 use crate::screen::Screen;
 use crate::screen::grid::{EDGE, Pen, area, around, letters};
 use crate::sizes::phone::{LEFT, LETTER_HIGH, PERSON_ROW, PORTRAIT, STRIP as STRIP_WIDE};
@@ -45,6 +46,8 @@ const ASK_AGAIN_MS: u64 = 15_000;
 const CONTACTS_OLD_MS: u64 = 5 * 60_000;
 /// A page that was not drawn for this long was closed, ms.
 const CLOSED_MS: u64 = 2_500;
+/// So many names above and below the screen have their photos loaded as well.
+const AHEAD: usize = 4;
 
 /// The contacts page's memory, from picture to picture.
 #[derive(Debug, Clone, Copy, Default)]
@@ -208,18 +211,29 @@ impl ShellApp {
         let from = (list.seen.top() - list.top).max(0.0);
         let to = list.seen.bottom() - list.top;
         let mut tapped = None;
-        for slot in book.slot_at(from)..book.order.len() {
+        let flies = self.list.flies();
+        let first = book.slot_at(from);
+        let mut shown = first;
+        for slot in first..book.order.len() {
             let top = book.row_top(slot);
             if top >= to {
                 break;
             }
             let who = book.order[slot];
-            let first = slot == 0 || book.sections.iter().any(|s| s.first == slot);
+            let begins = slot == 0 || book.sections.iter().any(|s| s.first == slot);
             let r = area(LEFT, list.top + top, right - LEFT, PERSON_ROW);
             let part = open.reach(r);
-            if draw_contact(names, r, part, !first, &contacts[who], slot) {
+            let photo = self.photos.get(contacts[who].photo.as_deref(), flies);
+            let photo = photo.as_ref();
+            if draw_contact(names, r, part, !begins, &contacts[who], photo, slot) {
                 tapped = Some(who);
             }
+            shown = slot + 1;
+        }
+        // Who comes next has the photo before that.
+        for slot in (shown..shown + AHEAD).chain(first.saturating_sub(AHEAD)..first) {
+            let who = book.order.get(slot).map(|who| &contacts[*who]);
+            self.photos.get(who.and_then(|w| w.photo.as_deref()), flies);
         }
         if lettered {
             draw_letters(ink, book, list.top, list.seen);
@@ -290,7 +304,11 @@ impl ShellApp {
         let high = PORTRAIT + 30.0 + lines * 62.0;
         let top = DETAIL_CY - high / 2.0;
         let face = [cx, top + PORTRAIT / 2.0, PORTRAIT];
-        people::monogram(pen, face, Some(&contact.name), None);
+        let photo = {
+            let first = contact.numbers.first().map(|n| n.number.as_str());
+            self.photo_of(contact.photo.as_deref(), first)
+        };
+        people::monogram(pen, face, Some(&contact.name), photo.as_ref(), None);
         let cy = top + PORTRAIT + 30.0 + 31.0;
         pen.bold(cx, cy, middle, first, TITLE, p.text, room + 2.0);
         pen.bold(cx, cy + 62.0, middle, rest, TITLE, p.text, room + 2.0);
@@ -472,12 +490,15 @@ impl ShellApp {
         let rolled = self.roll_page(pen, frame, true);
         let ink = &pen.clipped(rolled.seen);
         let mut tapped = None;
+        let flies = self.list.flies();
         for slot in rolled.shown() {
             let y = rolled.first() + row * slot as f32;
             let r = area(room.left(), y, room.width(), row);
             let who = matches[slot];
             let contact = &self.state.contacts[who];
-            if draw_contact(ink, r, rolled.reach(r), slot > 0, contact, slot) {
+            let photo = self.photos.get(contact.photo.as_deref(), flies);
+            let (part, photo) = (rolled.reach(r), photo.as_ref());
+            if draw_contact(ink, r, part, slot > 0, contact, photo, slot) {
                 tapped = Some(who);
             }
         }
@@ -584,6 +605,7 @@ fn draw_contact(
     part: Option<Rect>,
     line: bool,
     contact: &Contact,
+    photo: Option<&Photo>,
     index: usize,
 ) -> bool {
     let numbers = numbers_of(contact);
@@ -598,6 +620,7 @@ fn draw_contact(
     let row = Person {
         name: &name,
         letters: Some(&contact.name),
+        photo,
         end,
         leads_on: numbers.len() > 1,
         ..Person::default()

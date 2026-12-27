@@ -6,6 +6,7 @@ use egui::{Align, Align2, Color32, FontId, Rect, Response, pos2, vec2};
 
 use crate::icons::IconKind;
 use crate::motion::Motion;
+use crate::photos::Photo;
 use crate::screen::PhoneTab;
 use crate::screen::grid::{EDGE, Pen, area, around};
 use crate::sizes::phone::{FACE, FACE_ALONE, FACE_CELL, LEFT, PERSON, PERSON_ROW};
@@ -115,6 +116,7 @@ pub(super) struct Person<'a> {
     pub name: &'a str,
     /// Whose letters are in the picture; `None` for a mere number.
     pub letters: Option<&'a str>,
+    pub photo: Option<&'a Photo>,
     /// Stands after the name, also when that is cut.
     pub count: usize,
     pub missed: bool,
@@ -149,6 +151,7 @@ pub(super) fn person(
         pen,
         [r.left() + PERSON / 2.0, cy, across],
         who.letters,
+        who.photo,
         None,
     );
 

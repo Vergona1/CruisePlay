@@ -329,6 +329,12 @@ pub mod phone {
     pub const STRIP: f32 = 110.0;
     /// The round picture on the page of a contact.
     pub const PORTRAIT: f32 = 220.0;
+    /// The round picture of the other side of a call, and its middle.
+    pub const PARTY: f32 = 164.0;
+    pub const PARTY_CY: f32 = 202.0;
+    /// The same above a name on two lines.
+    pub const PARTY_LOW: f32 = 144.0;
+    pub const PARTY_LOW_CY: f32 = 192.0;
     /// Diameter of a key beside a call.
     pub const KEY: f32 = 130.0;
     /// Diameter of a key of the dial pad.
@@ -395,12 +401,19 @@ pub mod card {
     pub const CALL: Rect = rect(frame::LEFT, 16.0, 1134.0, 176.0);
     /// Its height with a name on two lines and a line below them.
     pub const CALL_HIGH: f32 = 210.0;
+    /// The round picture of the caller: its size and its left edge.
+    pub const CALL_FACE: f32 = 108.0;
+    pub const CALL_FACE_X: f32 = 196.0;
+    /// The one on the card over an app.
+    pub const SMALL_FACE: f32 = 96.0;
+    /// Between a picture and the words.
+    pub const FACE_GAP: f32 = 24.0;
     /// Left edge of the caller's name.
-    pub const CALL_NAME_X: f32 = 200.0;
+    pub const CALL_NAME_X: f32 = CALL_FACE_X + CALL_FACE + FACE_GAP;
     /// Its greatest width in the small picture.
-    pub const CALL_NAME_WIDTH: f32 = 507.0;
-    /// Text size of a name on two lines.
-    pub const CALL_NAME_TWO_LINES: f32 = 46.0;
+    pub const CALL_NAME_WIDTH: f32 = 379.0;
+    /// Text sizes of a name on two lines: the first with which it fits.
+    pub const CALL_NAME_TWO_LINES: [f32; 3] = [46.0, 42.0, 38.0];
     /// "Answer" and "Decline" on it, [`TOUCH_GAP`] apart.
     pub const CALL_BUTTON: Vec2 = vec2(256.0, 110.0);
     /// Right end of the second one in the small picture.

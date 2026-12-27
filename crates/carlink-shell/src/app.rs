@@ -225,6 +225,8 @@ pub struct ShellApp {
     /// The music screen: where it is, and the pictures it shows.
     pub(crate) music: crate::ui::music::MusicView,
     pub(crate) covers: crate::covers::Covers,
+    /// The photos of contacts.
+    pub(crate) photos: crate::photos::Photos,
     /// "Set up with your phone", while it is open.
     pub(crate) setup: Option<crate::ui::setup::SetupSheet>,
     /// Text for the type-into-app sheet, while it is open.
@@ -370,6 +372,7 @@ impl ShellApp {
             video_query: String::new(),
             music: crate::ui::music::MusicView::default(),
             covers: crate::covers::Covers::default(),
+            photos: crate::photos::Photos::default(),
             setup: None,
             type_sheet: None,
             sheet_field: None,
@@ -1329,7 +1332,11 @@ impl ShellApp {
             self.send(command);
         }
         for (url, data) in std::mem::take(&mut self.state.pictures) {
-            self.covers.answer(url, data, now_ms);
+            if url.starts_with(carlink_core::contact_photo::PREFIX) {
+                self.photos.answer(url, data, now_ms);
+            } else {
+                self.covers.answer(url, data, now_ms);
+            }
         }
         self.ask_covers(now_ms);
         self.state.prune_toasts(now_ms);
@@ -1902,6 +1909,7 @@ impl ShellApp {
                 self.state.call.status = CallStatus::Active;
                 self.state.call.can_add = true;
                 self.state.call.name = Some("Alex Demo".into());
+                self.state.call.photo = crate::demo::photos::of("Alex Demo");
                 self.adding_call = true;
             }
             (None, "phone-alone" | "phone-contacts-alone") => {
@@ -1930,7 +1938,7 @@ impl ShellApp {
                         number("work", "+15125550125"),
                     ],
                     address: None,
-                    photo: None,
+                    photo: crate::demo::photos::of("Alex Demo"),
                 });
             }
             (None, "phone-filter") => {
@@ -2007,6 +2015,9 @@ impl ShellApp {
             wait = wait.min(left.max(1));
         }
         if let Some(left) = self.turn.wait(now_ms) {
+            wait = wait.min(left);
+        }
+        if let Some(left) = self.photos.wait() {
             wait = wait.min(left);
         }
         let wishes = [
@@ -2137,6 +2148,7 @@ impl eframe::App for ShellApp {
         self.begin_intro(now, touched, &palette);
         theme::apply(&ctx, &palette);
         self.covers.receive(&ctx, now);
+        self.photos.receive(&ctx, now);
 
         // Follow the car's resolution: resize the window when the display changes.
         if let Some((w, h)) = self.display_change() {
@@ -2157,6 +2169,9 @@ impl eframe::App for ShellApp {
         let reduced = self.look().reduce_motion;
         self.motion.begin(now, layout.px(1.0), reduced);
         self.motion.fit(layout.screen());
+        // Nothing moves over a map.
+        let still = self.motion.rests() || !self.centre_is_ours();
+        self.photos.begin(now, layout.px(1.0), still);
         let place = self.place().filter(|_| self.state.ready());
         self.motion.show(place);
         self.move_intro();

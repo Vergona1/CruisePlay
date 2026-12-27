@@ -8,12 +8,13 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Align2, Color32, Response, Shape};
+use egui::{Align2, Color32, Pos2, Response, Shape, TextureId};
 
 use carlink_core::Contact;
 
 use crate::format;
 use crate::icons::IconKind;
+use crate::photos::Photo;
 use crate::screen::grid::{Pen, around};
 use crate::sizes::SMALL_TEXT;
 use crate::sizes::phone::{LETTER_HIGH, PERSON_ROW};
@@ -36,6 +37,9 @@ const TINTS: [[Color32; 2]; 8] = [
 ];
 /// The ground of somebody without letters.
 const NOBODY: [Color32; 2] = [rgb(0x74, 0x74, 0x7F), rgb(0x5E, 0x5E, 0x69)];
+
+/// Size of the letters for the width of the picture.
+pub(super) const LETTERS: f32 = 0.39;
 
 /// Words before a name.
 const TITLES: [&str; 6] = ["dr", "mr", "mrs", "ms", "prof", "sir"];
@@ -91,32 +95,43 @@ pub(super) fn initials(name: &str) -> String {
     letters.filter_map(|c| c.to_uppercase().next()).collect()
 }
 
-/// Draws a round picture with letters, or with a sign for somebody without them.
-/// `press` is the finger, where the picture itself shows it.
+/// Draws the round picture of somebody: the photo, else letters, or a sign for somebody
+/// without them. `press` is the finger, where the picture itself shows it.
 pub(super) fn monogram(
     pen: &Pen<'_>,
     [cx, cy, across]: [f32; 3],
     name: Option<&str>,
+    photo: Option<&Photo>,
     press: Option<&Response>,
 ) {
-    let size = (across * 0.39).max(SMALL_TEXT);
-    let mut letters = name.map(initials).unwrap_or_default();
-    // Two wide letters would touch the edge.
-    if pen.width_bold(&letters, size) > across * 0.74 {
-        letters.truncate(letters.chars().next().map_or(0, char::len_utf8));
+    let whole = photo.is_some_and(|photo| photo.share >= 1.0);
+    let mut ground = NOBODY[0];
+    // Below a photo that is there they would show as a line around it.
+    if !whole {
+        let size = (across * LETTERS).max(SMALL_TEXT);
+        let mut letters = name.map(initials).unwrap_or_default();
+        // Two wide letters would touch the edge.
+        if pen.width_bold(&letters, size) > across * 0.74 {
+            letters.truncate(letters.chars().next().map_or(0, char::len_utf8));
+        }
+        let known = !letters.is_empty() && has_glyphs(pen, &letters);
+        let colours = name.filter(|_| known).map_or(NOBODY, tint);
+        disc(pen, [cx, cy, across], colours);
+        if known {
+            let middle = Align2::CENTER_CENTER;
+            pen.bold(cx, cy, middle, &letters, size, Color32::WHITE, across);
+        } else {
+            pen.icon(IconKind::Artist, cx, cy, across * 0.54, Color32::WHITE);
+        }
+        ground = colours[0];
     }
-    let known = !letters.is_empty() && has_glyphs(pen, &letters);
-    let ground = name.filter(|_| known).map_or(NOBODY, tint);
-    disc(pen, [cx, cy, across], ground);
+    if let Some(photo) = photo {
+        portrait(pen, [cx, cy, across], photo);
+        ground = photo.ground;
+    }
     if let Some(response) = press {
         let r = around(cx, cy, across, across);
-        pen.press_on(r, across / 2.0, response, ground[0]);
-    }
-    if known {
-        let middle = Align2::CENTER_CENTER;
-        pen.bold(cx, cy, middle, &letters, size, Color32::WHITE, across);
-    } else {
-        pen.icon(IconKind::Artist, cx, cy, across * 0.54, Color32::WHITE);
+        pen.press_on(r, across / 2.0, response, ground);
     }
 }
 
@@ -129,18 +144,37 @@ fn has_glyphs(pen: &Pen<'_>, letters: &str) -> bool {
     }
 }
 
-/// A disc whose colour runs from the first at the top to the second at the bottom,
-/// with a soft edge of one pixel.
-fn disc(pen: &Pen<'_>, [cx, cy, across]: [f32; 3], [top, bottom]: [Color32; 2]) {
+/// A disc whose colour runs from the first at the top to the second at the bottom.
+fn disc(pen: &Pen<'_>, face: [f32; 3], [top, bottom]: [Color32; 2]) {
+    round(pen, face, TextureId::default(), |at| {
+        (WHITE_UV, top.lerp_to_gamma(bottom, at.y.clamp(0.0, 1.0)))
+    });
+}
+
+/// A photo in the same disc.
+fn portrait(pen: &Pen<'_>, face: [f32; 3], photo: &Photo) {
+    let texture = photo.texture(pen.g.px(face[2]));
+    let ink = Color32::WHITE.gamma_multiply(photo.share);
+    round(pen, face, texture.id(), |at| (at, ink));
+}
+
+/// A disc with a soft edge of one pixel. `paint` gives the place in the texture and the
+/// colour for a place in the square around it, from 0 to 1.
+fn round(
+    pen: &Pen<'_>,
+    [cx, cy, across]: [f32; 3],
+    texture: TextureId,
+    paint: impl Fn(Pos2) -> (Pos2, Color32),
+) {
     let (c, r) = (pen.g.at(cx, cy), pen.g.px(across) / 2.0);
     let steps: u32 = if r > 60.0 { 96 } else { 56 };
-    let mut mesh = Mesh::default();
-    let mut point = |at: egui::Pos2, opacity: f32| {
-        let share = ((at.y - c.y) / r / 2.0 + 0.5).clamp(0.0, 1.0);
+    let mut mesh = Mesh::with_texture(texture);
+    let mut point = |at: Pos2, opacity: f32| {
+        let (uv, color) = paint(((at - c) / r / 2.0 + egui::vec2(0.5, 0.5)).to_pos2());
         mesh.vertices.push(Vertex {
             pos: at,
-            uv: WHITE_UV,
-            color: top.lerp_to_gamma(bottom, share).gamma_multiply(opacity),
+            uv,
+            color: color.gamma_multiply(opacity),
         });
     };
     // Around from the top.
@@ -373,8 +407,14 @@ pub(super) fn strip_mark(letter: char) -> (usize, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::ShellApp;
+    use crate::screen::{PhoneTab, Screen};
     use crate::theme::contrast;
-    use carlink_core::PhoneNumber;
+    use crate::ui::testing::demo_sized;
+    use carlink_core::ipc::ShellEvent;
+    use carlink_core::{CallState, CallStatus, PhoneNumber, contact_photo};
+    use eframe::App as _;
+    use egui::{Rect, vec2};
 
     fn contact(name: &str, number: &str) -> Contact {
         Contact {
@@ -481,5 +521,298 @@ mod tests {
         assert_eq!(String::from_iter(all), "ABCDEFGHIJKLMNOPQRSTUVWXYZ#");
         assert_eq!(strip_mark('K'), (3, false));
         assert_eq!(strip_mark('Z'), (8, false));
+    }
+
+    /// A screen of the demo, 50 ms from picture to picture.
+    struct Stage {
+        app: ShellApp,
+        ctx: egui::Context,
+        size: egui::Vec2,
+        now: u64,
+    }
+
+    /// What one sees of the people: the photos and where they are, and the words.
+    struct Seen {
+        photos: Vec<(Rect, f32)>,
+        words: Vec<(String, Rect)>,
+        shapes: usize,
+    }
+
+    impl Stage {
+        fn new(width: u32, set: impl Fn(&mut ShellApp)) -> Self {
+            let mut stage = Self {
+                app: demo_sized(&format!("{width}x882")),
+                ctx: egui::Context::default(),
+                size: vec2(width as f32, 882.0),
+                now: 10_000,
+            };
+            stage.app.still_demo();
+            stage.draw(vec![]);
+            set(&mut stage.app);
+            stage
+        }
+
+        fn draw(&mut self, events: Vec<egui::Event>) -> Seen {
+            self.now += 50;
+            self.app.set_clock(self.now);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                time: Some(self.now as f64 / 1e3),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear();
+            let mut seen = Seen {
+                photos: Vec::new(),
+                words: Vec::new(),
+                shapes: out.shapes.len(),
+            };
+            let named = self.ctx.tex_manager();
+            for shape in &out.shapes {
+                match &shape.shape {
+                    Shape::Mesh(mesh) => {
+                        let texture = named.read().meta(mesh.texture_id).cloned();
+                        if texture.is_some_and(|t| t.name == "photo") {
+                            let share = f32::from(mesh.vertices[0].color.a()) / 255.0;
+                            seen.photos.push((mesh.calc_bounds(), share));
+                        }
+                    }
+                    Shape::Text(text) => {
+                        let words = text.galley.text().to_owned();
+                        seen.words.push((words, text.visual_bounding_rect()));
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        }
+
+        /// Draws until every photo has come and is there as a whole.
+        fn rest(&mut self) -> Seen {
+            for _ in 0..500 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                self.draw(vec![]);
+                if !self.app.photos.busy() {
+                    break;
+                }
+            }
+            for _ in 0..8 {
+                self.draw(vec![]);
+            }
+            self.draw(vec![])
+        }
+    }
+
+    fn says(seen: &Seen, what: &str) -> bool {
+        seen.words.iter().any(|(words, _)| words == what)
+    }
+
+    fn call(app: &mut ShellApp, status: CallStatus, number: Option<&str>) {
+        app.show_event(ShellEvent::Call(CallState {
+            phone_connected: true,
+            status,
+            name: Some("Alex Demo".into()),
+            number: number.map(Into::into),
+            photo: crate::demo::photos::of("Alex Demo").filter(|_| number.is_none()),
+            ..CallState::default()
+        }));
+    }
+
+    #[test]
+    fn a_photo_takes_the_place_of_the_letters_and_moves_nothing() {
+        type Set = fn(&mut ShellApp);
+        let pages: [(&str, usize, f32, Set); 8] = [
+            ("favourites", 3, 160.0, |app| app.open(Screen::Phone)),
+            ("recent calls", 5, 76.0, |app| {
+                app.open(Screen::Phone);
+                app.stack.phone = PhoneTab::Recents;
+            }),
+            ("contacts", 2, 76.0, |app| {
+                app.open(Screen::Phone);
+                app.stack.phone = PhoneTab::Contacts;
+            }),
+            ("contact", 1, 220.0, |app| {
+                assert!(app.show_page("phone-contact"));
+            }),
+            ("call", 1, 164.0, |app| {
+                app.open(Screen::Phone);
+                call(app, CallStatus::Active, None);
+            }),
+            ("a call that rings", 1, 164.0, |app| {
+                app.open(Screen::Phone);
+                call(app, CallStatus::Incoming, None);
+            }),
+            ("card of a call", 1, 108.0, |app| {
+                app.open(Screen::Home);
+                call(app, CallStatus::Incoming, None);
+            }),
+            // The daemon did not name the photo: the contact with this number has it.
+            ("card over an app", 1, 96.0, |app| {
+                let app_id = carlink_core::AppId::Waze;
+                app.show_event(ShellEvent::Foreground { app: app_id });
+                call(app, CallStatus::Incoming, Some("5125550123"));
+            }),
+        ];
+        for width in [1334, 1920] {
+            for (name, least, across, set) in pages {
+                let mut stage = Stage::new(width, set);
+                let before = stage.draw(vec![]);
+                assert!(before.photos.is_empty(), "{width} {name}");
+                assert!(says(&before, "AD"), "{width} {name}: {:?}", before.words);
+                let after = stage.rest();
+                assert!(after.photos.len() >= least, "{width} {name}");
+                assert!(!says(&after, "AD"), "{width} {name}");
+                for (place, share) in &after.photos {
+                    assert_eq!(*share, 1.0, "{width} {name}");
+                    // With the soft edge. A row of favourites that is alone is larger.
+                    let edge = place.width();
+                    let alone = name == "favourites" && (edge - 211.0).abs() < 0.6;
+                    assert!((edge - across - 1.0).abs() < 0.6 || alone, "{name} {edge}");
+                    assert!((edge - place.height()).abs() < 0.1, "{name}");
+                }
+                let words = |seen: &Seen| {
+                    let all = seen.words.iter().filter(|(w, _)| w.chars().count() > 2);
+                    // The time of the call goes on.
+                    let all = all.filter(|(w, _)| !w.contains(':'));
+                    all.map(|(w, r)| format!("{w} {r:?}")).collect::<Vec<_>>()
+                };
+                // The home screen goes when the app comes.
+                let (before, after) = (words(&before), words(&after));
+                let stays = after.iter().all(|w| before.contains(w));
+                assert!(stays && after.len() > 1, "{name} {before:?} {after:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_photo_that_does_not_come_leaves_the_letters() {
+        let nowhere = contact_photo::address(&[0xAB; contact_photo::HASH_BYTES]);
+        for data in [None, Some("bm8gcGljdHVyZQ==".to_owned())] {
+            let mut stage = Stage::new(1334, |app| app.open(Screen::Phone));
+            stage.rest();
+            for favourite in &mut stage.app.state.phone_lists.favourites {
+                favourite.photo = Some(nowhere.clone());
+            }
+            stage.draw(vec![]);
+            let answer = (nowhere.clone(), data);
+            stage.app.state.pictures.push(answer);
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                stage.draw(vec![]);
+            }
+            let seen = stage.draw(vec![]);
+            assert!(seen.photos.is_empty());
+            assert!(says(&seen, "AD") && says(&seen, "SS") && says(&seen, "MF"));
+        }
+    }
+
+    #[test]
+    fn a_new_photo_comes_softly_and_one_that_is_known_at_once() {
+        for reduced in [false, true] {
+            let mut stage = Stage::new(1334, |app| app.open(Screen::Phone));
+            stage.app.motion.set_instant(false);
+            if let Some(settings) = &mut stage.app.state.settings {
+                settings.look.reduce_motion = reduced;
+            }
+            let mut shares = Vec::new();
+            for _ in 0..400 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let seen = stage.draw(vec![]);
+                shares.extend(seen.photos.iter().map(|(_, share)| *share));
+                if shares.last().is_some_and(|last| *last >= 1.0) {
+                    break;
+                }
+            }
+            assert_eq!(shares.iter().any(|s| *s < 1.0), !reduced, "{shares:?}");
+            stage.rest();
+            // The same people on another page.
+            stage.app.stack.phone = PhoneTab::Recents;
+            let seen = stage.draw(vec![]);
+            assert!(seen.photos.iter().all(|(_, share)| *share == 1.0));
+            assert!(seen.photos.len() >= 4);
+        }
+    }
+
+    #[test]
+    fn a_finger_on_a_photo_is_seen() {
+        let mut stage = Stage::new(1334, |app| app.open(Screen::Phone));
+        let rest = stage.rest();
+        let at = rest.photos[0].0.center();
+        let held = stage.draw(vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let held = held.shapes.max(stage.draw(vec![]).shapes);
+        assert!(held > rest.shapes, "{held} {}", rest.shapes);
+    }
+
+    /// A phone book with 828 names, all with a photo.
+    fn whole_book(app: &mut ShellApp) {
+        app.open(Screen::Phone);
+        app.stack.phone = PhoneTab::Contacts;
+        app.state.expected.contacts = None;
+        app.state.contacts = (0..828_usize)
+            .map(|n| {
+                let mut hash = [7; contact_photo::HASH_BYTES];
+                hash[..8].copy_from_slice(&n.to_be_bytes());
+                Contact {
+                    photo: Some(contact_photo::address(&hash)),
+                    ..contact(&format!("Person {n:03}"), &format!("5125{n:06}"))
+                }
+            })
+            .collect();
+    }
+
+    #[test]
+    fn who_flies_past_is_not_asked_for() {
+        let mut stage = Stage::new(1920, whole_book);
+        stage.draw(vec![]);
+        for n in 1..100 {
+            stage.app.list.put(n as f32 * 700.0);
+            stage.draw(vec![]);
+        }
+        let known = stage.app.photos.known();
+        assert!(known < 20, "{known} of the names that flew past");
+        // Where it comes to rest they are asked for, and a few beside them.
+        for _ in 0..3 {
+            stage.draw(vec![]);
+        }
+        let more = stage.app.photos.known() - known;
+        assert!((6..=20).contains(&more), "{more}");
+    }
+
+    #[test]
+    #[ignore = "only measures"]
+    fn time_to_draw_a_list_full_of_photos() {
+        let file = crate::demo::photos::of("Alex Demo").expect("one");
+        let file = crate::demo::photos::file(&file);
+        let mut stage = Stage::new(1920, whole_book);
+        let (mut longest, mut photos) = (0.0_f64, 0);
+        for n in 0..600 {
+            stage.app.list.put(n as f32 * 60.0);
+            for contact in &stage.app.state.contacts {
+                let url = contact.photo.clone().expect("one");
+                if stage.app.photos.waits(&url) {
+                    stage.app.state.pictures.push((url, file.clone()));
+                }
+            }
+            let begin = std::time::Instant::now();
+            photos += stage.draw(vec![]).photos.len();
+            if n > 2 {
+                longest = longest.max(begin.elapsed().as_secs_f64() * 1e3);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        println!("{longest:.2} ms at most, {photos} photos drawn");
+        assert!(longest < 33.0, "{longest:.2} ms at most");
+        assert!(photos > 1_000, "{photos}");
     }
 }

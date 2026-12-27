@@ -51,6 +51,8 @@ pub const COVER_MS: f32 = 233.0;
 pub const PILL_MS: f32 = 167.0;
 /// The picture of an app that opens.
 pub const OPENING_MS: f32 = 133.0;
+/// The photo of somebody comes over the letters.
+pub const PHOTO_MS: f32 = 167.0;
 
 /// The scale of a graph that got another end.
 pub const LEVEL_MS: f32 = 233.0;
@@ -95,6 +97,11 @@ pub fn opening(from: u64, now: u64) -> f32 {
     } else {
         done(from, OPENING_MS, now)
     }
+}
+
+/// How much one sees of the photo of somebody that came at `since`.
+pub(crate) fn photo(since: u64, now: u64) -> f32 {
+    done(since, PHOTO_MS, now)
 }
 
 /// A share that goes to its end in a given time, from where it is.
@@ -862,7 +869,8 @@ fn fade(shape: &mut Shape, share: f32) {
 mod tests {
     use super::*;
 
-    const EVERY: [f32; 13] = [
+    const EVERY: [f32; 14] = [
+        PHOTO_MS,
         DEEPER_MS,
         BACK_MS,
         TAB_MS,

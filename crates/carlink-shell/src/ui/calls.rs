@@ -34,6 +34,8 @@ const KEEP_FREE_MS: u64 = 30_000;
 /// After the page has moved by itself a tap does nothing for this long, ms: the
 /// finger was on its way to something else.
 const MOVED_MS: u64 = 500;
+/// So many calls below the screen have their photos loaded as well.
+const AHEAD: usize = 4;
 
 /// The memory of a page, from picture to picture.
 #[derive(Debug, Clone, Copy, Default)]
@@ -92,17 +94,29 @@ fn best_number(contact: &Contact) -> Option<&PhoneNumber> {
     mobile.or(numbers.first()).copied()
 }
 
+/// Somebody on the page of the favourites.
+#[derive(Debug, Clone)]
+struct Favourite {
+    name: String,
+    number: PhoneNumber,
+    /// The address of the photo.
+    photo: Option<String>,
+}
+
 /// The favourites that can be called, each once.
-fn favourites(all: &[Contact]) -> Vec<(String, PhoneNumber)> {
-    let mut out: Vec<(String, PhoneNumber)> = Vec::new();
+fn favourites(all: &[Contact]) -> Vec<Favourite> {
+    let mut out: Vec<Favourite> = Vec::new();
     for contact in all {
         let Some(number) = best_number(contact) else {
             continue;
         };
         let name = who(Some(&contact.name), Some(&number.number), "No name");
-        let entry = (name, number.clone());
-        if !out.contains(&entry) {
-            out.push(entry);
+        if !out.iter().any(|f| f.name == name && f.number == *number) {
+            out.push(Favourite {
+                name,
+                number: number.clone(),
+                photo: contact.photo.clone(),
+            });
         }
     }
     out
@@ -134,6 +148,7 @@ fn joined(calls: Vec<RecentCall>) -> Vec<Joined> {
             };
             if same && last.call.missed == call.missed {
                 last.count += 1;
+                last.call.photo = last.call.photo.take().or(call.photo);
                 continue;
             }
         }
@@ -217,7 +232,7 @@ impl ShellApp {
     /// The people one calls most, as large round pictures.
     pub(super) fn draw_favourites(&mut self, pen: &Pen<'_>, a: &mut Vec<UiAction>, now_ms: u64) {
         let people = favourites(&self.state.phone_lists.favourites);
-        let places = places(people.iter().map(|(name, number)| (name, &number.number)));
+        let places = places(people.iter().map(|f| (&f.name, &f.number.number)));
         let ready = self.has_settled(pen, PhoneTab::Favourites, places, now_ms);
         if people.is_empty() {
             return self.draw_empty(pen, a, PhoneTab::Favourites, now_ms);
@@ -230,8 +245,13 @@ impl ShellApp {
         let ink = &pen.clipped(list.seen);
         let shown = list.shown();
         let shown = shown.start * columns..(shown.end * columns).min(people.len());
+        let (flies, next) = (self.list.flies(), shown.end);
         for index in shown {
-            let (name, number) = &people[index];
+            let Favourite {
+                name,
+                number,
+                photo,
+            } = &people[index];
             let x = faces.left + wide * (index % columns) as f32;
             let y = list.first() + FACE_CELL.y * (index / columns) as f32;
             let high = faces.face - FACE + FACE_CELL.y - BELOW_FACE;
@@ -241,7 +261,8 @@ impl ShellApp {
             let response = list.reach(r).map(|part| ink.hit(part, salt));
             let cx = r.center().x;
             let face = [cx, y + faces.face / 2.0, faces.face];
-            monogram(ink, face, Some(name), response.as_ref());
+            let photo = self.photos.get(photo.as_deref(), flies);
+            monogram(ink, face, Some(name), photo.as_ref(), response.as_ref());
             let (middle, room) = (Align2::CENTER_CENTER, wide - 32.0);
             let p = &pen.p;
             // A long name goes on below: two of one family must not look the same.
@@ -259,6 +280,9 @@ impl ShellApp {
                 self.dial(number.number.clone(), a);
             }
         }
+        for person in people.iter().skip(next).take(columns) {
+            self.photos.get(person.photo.as_deref(), flies);
+        }
     }
 
     /// The last calls, the newest first.
@@ -275,6 +299,7 @@ impl ShellApp {
         let list = self.roll_page(pen, frame.of(PERSON_ROW, calls.len()), true);
         let ink = &pen.clipped(list.seen);
         let now = crate::app::unix_ms();
+        let next = list.shown().end;
         for index in list.shown() {
             let y = list.first() + PERSON_ROW * index as f32;
             let r = area(LEFT, y, rows::right(&pen.g) - LEFT, PERSON_ROW);
@@ -284,11 +309,15 @@ impl ShellApp {
                 self.dial(number, a);
             }
         }
+        for joined in calls.iter().skip(next).take(AHEAD) {
+            let photo = joined.call.photo.as_deref();
+            self.photos.get(photo, self.list.flies());
+        }
     }
 
     /// One of the last calls, a missed one in red. A tap calls back.
     fn draw_recent(
-        &self,
+        &mut self,
         pen: &Pen<'_>,
         r: Rect,
         part: Option<Rect>,
@@ -302,17 +331,20 @@ impl ShellApp {
         let known = number.and_then(|n| self.book.with_number(n));
         let known = known.and_then(|(who, which)| {
             let contact = self.state.contacts.get(who)?;
-            Some((contact.name.as_str(), contact.numbers.get(which)?))
+            Some((contact, contact.numbers.get(which)?))
         });
         let favourite = || {
             let number = number?;
             let contact = contact_of(&self.state.phone_lists.favourites, number)?;
             let same = |n: &&PhoneNumber| number_key(&n.number) == number_key(number);
-            Some((contact.name.as_str(), contact.numbers.iter().find(same)?))
+            Some((contact, contact.numbers.iter().find(same)?))
         };
         let known = known.or_else(favourite);
         let theirs = call.name.as_deref().filter(|n| !n.trim().is_empty());
-        let letters = theirs.or(known.map(|(name, _)| name));
+        let letters = theirs.or(known.map(|(contact, _)| contact.name.as_str()));
+        let photo = call.photo.as_deref();
+        let photo = photo.or(known.and_then(|(contact, _)| contact.photo.as_deref()));
+        let photo = self.photos.get(photo, self.list.flies());
         let name = who(letters, number, "Unknown caller");
 
         let kind = known.map(|(_, number)| first_large(&number.label));
@@ -334,6 +366,7 @@ impl ShellApp {
         let row = Person {
             name: &name,
             letters,
+            photo: photo.as_ref(),
             count: joined.count,
             missed: call.missed,
             below: Some((sign, &word)),
@@ -519,7 +552,7 @@ mod tests {
         let nobody = contact("Mail only", vec![]);
         let all = [ana.clone(), nobody, ana, bo];
         let found = favourites(&all);
-        let numbers: Vec<&str> = found.iter().map(|(_, n)| n.number.as_str()).collect();
+        let numbers: Vec<&str> = found.iter().map(|f| f.number.number.as_str()).collect();
         assert_eq!(numbers, ["5550102", "5550103"]);
         let many: Vec<Contact> = (0..20)
             .map(|i| contact("X", vec![number("", &format!("55501{i:02}"))]))
@@ -536,6 +569,7 @@ mod tests {
             missed,
             unsure: false,
             at_unix_ms: None,
+            photo: None,
         };
         let all = joined(vec![
             call(Some("Ana"), "5125550101", true),
@@ -552,6 +586,11 @@ mod tests {
         assert_eq!(counts, [2, 1, 2, 1, 1, 1]);
         assert_eq!(all[0].call.number.as_deref(), Some("5125550101"));
         assert!(all[0].call.missed && !all[1].call.missed);
+        // One of them knows the photo.
+        let (none, mut some) = (call(Some("Bo"), "1", false), call(Some("Bo"), "1", false));
+        some.photo = Some("a".into());
+        let all = joined(vec![none, some]);
+        assert_eq!((all.len(), all[0].call.photo.as_deref()), (1, Some("a")));
     }
 
     #[test]

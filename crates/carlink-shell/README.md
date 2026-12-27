@@ -185,6 +185,10 @@ Who owns the centre of the screen:
   them at once. A long list comes in parts of 200 while one moves down, and a page that is old or has gaps is
   asked for once more while the one there is stays. Covers are asked for with `Music(Picture)` when they are first drawn,
   a few at a time, and unpacked on a thread of their own (`covers.rs`).
+- Photos of contacts: `Contact`, `CallRecord` and `CallState` name one (`contact-photo:`), and it is asked for like a cover,
+  but kept in a store of its own (`photos.rs`): 200 of them, square, in the size of the largest use and in that of a list. Only
+  people on the screen and a few beside them are asked for, and nobody while a list flies past. Until a photo is there the
+  letters stay (`ui/people.rs`, `monogram`).
 - What the music can do comes from `MusicStatus::can`; a control without its ability is not drawn. The files: `player.rs`,
   `page.rs` (lists, albums, shelves), `songs.rs` (a row), `menu.rs` (More), `queue.rs` (Up next), `library.rs` (chips, order,
   search in a list), `search.rs` (last searches), `choices.rs` (sleep timer, speed, order, devices, sound), `lyrics.rs`.

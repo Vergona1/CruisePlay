@@ -25,6 +25,9 @@ const BAR_FADE_MS: f32 = 300.0;
 const BAR_WIDE: f32 = 6.0;
 const BAR_RIGHT: f32 = 15.0;
 const BAR_LEAST: f32 = 60.0;
+/// Faster than this, in design pixels a second, a list flies past: nobody can look at
+/// who is in it.
+const FLYING: f32 = 2_500.0;
 
 /// What moves a list, in design pixels.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +191,8 @@ pub(crate) struct List {
     rolling: Rolling<()>,
     /// Where it was in the last picture that moved it, and when that was.
     moved: Option<(f32, u64)>,
+    /// Where it was in the last picture, when that was, and how fast it went there.
+    pace: Option<(f32, u64, f32)>,
     /// How far it could be moved in the last picture, and where one saw it.
     #[cfg(test)]
     last: Option<(f32, Rect)>,
@@ -222,6 +227,21 @@ impl List {
     pub(crate) fn put(&mut self, y: f32) {
         self.y = y;
         self.rolling.stop();
+    }
+
+    /// It moves too fast to look at.
+    pub(crate) fn flies(&self) -> bool {
+        self.pace.is_some_and(|(.., speed)| speed > FLYING)
+    }
+
+    /// Notes where it is in this picture.
+    fn note_pace(&mut self, now: u64) {
+        let speed = match self.pace {
+            Some((_, at, speed)) if at == now => speed,
+            Some((y, at, _)) => (self.y - y).abs() * 1_000.0 / now.saturating_sub(at).max(1) as f32,
+            None => 0.0,
+        };
+        self.pace = Some((self.y, now, speed));
     }
 
     #[cfg(test)]
@@ -401,6 +421,11 @@ impl ShellApp {
             _ => now,
         };
         self.list.moved = Some((y, since));
+        self.list.note_pace(now);
+        if self.list.flies() {
+            // It may stand still in the next picture, and nothing else would draw that.
+            self.motion.moves();
+        }
         if bar && frame.is_long() {
             let share = self.motion.lingers(since, BAR_MS, BAR_FADE_MS);
             if share > 0.0 {

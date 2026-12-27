@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use base64::Engine as _;
 use egui::{Color32, ColorImage, Context, CornerRadius, Rect, TextureHandle, TextureOptions};
 use image::imageops::{self, FilterType};
-use image::{ImageReader, Limits, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage};
 
 /// Requests on their way at one time.
 const IN_FLIGHT: usize = 6;
@@ -21,6 +21,8 @@ const KEPT: usize = 90;
 const EDGE: u32 = 640;
 /// Largest picture that is unpacked, px per edge.
 const LARGEST: u32 = 3_000;
+/// Most memory for it, bytes.
+const MOST_BYTES: u64 = 64 * 1024 * 1024;
 /// Edge of the small copy that the ground is taken from, px.
 const SMALL_EDGE: u32 = 48;
 /// Most light of the ground, as a luminance: also the paler second line has a
@@ -202,20 +204,31 @@ impl Covers {
     }
 }
 
-/// The picture in a size to keep, and its ground.
-fn unpack(bytes: &[u8]) -> Option<(ColorImage, Color32)> {
+/// Unpacks a picture file from outside, the right way up. One that is too large is not
+/// unpacked at all.
+pub(crate) fn decode(bytes: &[u8]) -> Option<RgbImage> {
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(LARGEST);
     limits.max_image_height = Some(LARGEST);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_alloc = Some(MOST_BYTES);
     reader.limits(limits);
-    let mut picture = reader.decode().ok()?.into_rgb8();
-    if picture.width() == 0 || picture.height() == 0 {
+    let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > MOST_BYTES {
         return None;
     }
+    let turned = decoder.orientation().ok()?;
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(turned);
+    let picture = picture.into_rgb8();
+    (picture.width() > 0 && picture.height() > 0).then_some(picture)
+}
+
+/// The picture in a size to keep, and its ground.
+fn unpack(bytes: &[u8]) -> Option<(ColorImage, Color32)> {
+    let mut picture = decode(bytes)?;
     let longest = picture.width().max(picture.height());
     if longest > EDGE {
         let edge = |n: u32| (n * EDGE / longest).max(1);
@@ -252,7 +265,7 @@ fn ground_of(small: &RgbImage) -> Color32 {
     dimmed(dim)
 }
 
-fn to_egui(picture: &RgbImage) -> ColorImage {
+pub(crate) fn to_egui(picture: &RgbImage) -> ColorImage {
     let size = [picture.width() as usize, picture.height() as usize];
     ColorImage::from_rgb(size, picture.as_raw())
 }

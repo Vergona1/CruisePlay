@@ -11,13 +11,18 @@ use crate::app::{ShellApp, UiAction};
 use crate::format;
 use crate::icons::IconKind;
 use crate::layout::Layout;
+use crate::photos::Photo;
 use crate::screen::PhoneTab;
 use crate::screen::grid::{Pen, area, around};
-use crate::sizes::phone::{CALL_TIME, CALLER, DIGIT, KEY, LEFT, QUIET_HEIGHT, ROUND};
+use crate::sizes::phone::{
+    CALL_TIME, CALLER, DIGIT, KEY, LEFT, PARTY, PARTY_CY, PARTY_LOW, PARTY_LOW_CY, QUIET_HEIGHT,
+    ROUND,
+};
 use crate::sizes::{CONTROL, HERO_TWO_LINES, TOUCH_GAP, frame, lists};
 use crate::theme::{self, Palette};
 use crate::ui::dial_pad::key_ground;
 use crate::ui::pages;
+use crate::ui::people::monogram;
 use crate::ui::roll::List;
 use crate::ui::search::rows;
 use crate::ui::widgets::{self, Look};
@@ -38,9 +43,12 @@ const BESIDE_TABS: f32 = 24.0;
 const CALL_KEYS_TOP: f32 = 216.0;
 /// Where the keys end.
 const KEYS_RIGHT: f32 = LEFT + KEY_PITCH.x * 2.0 + KEY;
-/// Height of the name of a call on one line and on two.
-const NAME_CY: f32 = 284.0;
-const LONG_NAME_CY: [f32; 2] = [264.0, 328.0];
+/// Height of the name of a call on one line and on two, below the picture.
+const NAME_CY: f32 = 334.0;
+const LONG_NAME_CY: [f32; 2] = [308.0, 366.0];
+/// Height of the time below it.
+const TIME_CY: f32 = 418.0;
+const LONG_TIME_CY: f32 = 424.0;
 /// Height of the buttons of a call, and the distance between them at most.
 const CALL_CY: f32 = 590.0;
 const CALL_STEP: f32 = 300.0;
@@ -166,7 +174,8 @@ impl ShellApp {
         let side = area(left, 0.0, rows::right(&pen.g) - left, pen.g.height);
         let now = self.motion.now();
 
-        draw_party(pen, side, call);
+        let photo = self.photo_of(call.photo.as_deref(), call.number.as_deref());
+        draw_party(pen, side, call, photo.as_ref());
         let (row, quiet) = if call.status == CallStatus::Incoming {
             // One answer is enough, however long the phone takes.
             (ringing_row(!self.guard.answered(now)), Vec::new())
@@ -262,6 +271,21 @@ impl ShellApp {
 }
 
 impl ShellApp {
+    /// The photo at `own`, else the one of the contact with this number.
+    pub(super) fn photo_of(&mut self, own: Option<&str>, number: Option<&str>) -> Option<Photo> {
+        if own.is_some() {
+            return self.photos.get(own, false);
+        }
+        let number = number.filter(|n| !n.trim().is_empty())?;
+        self.follow_book();
+        let (contacts, lists) = (&self.state.contacts, &self.state.phone_lists);
+        let known = self.book.with_number(number);
+        let known = known.and_then(|(who, _)| contacts.get(who)?.photo.as_deref());
+        let known = known
+            .or_else(|| contact_of(&lists.favourites, number).and_then(|c| c.photo.as_deref()));
+        self.photos.get(known, false)
+    }
+
     /// Who has this number, as far as it is known here.
     fn name_of(&mut self, number: &str) -> Option<String> {
         self.follow_book();
@@ -571,10 +595,11 @@ fn standing(call: &CallState) -> String {
 }
 
 /// Who the call is with and how it stands, in the middle of `side`.
-fn draw_party(pen: &Pen<'_>, side: Rect, call: &CallState) {
+fn draw_party(pen: &Pen<'_>, side: Rect, call: &CallState, photo: Option<&Photo>) {
     let p = &pen.p;
     let (cx, room, middle) = (side.center().x, side.width() - 40.0, Align2::CENTER_CENTER);
     let (name, number) = (call.name.as_deref(), call.number.as_deref());
+    let whose = name;
     let name = widgets::one_line(who(name, number, "Unknown number").chars());
     let mut two = false;
     if pen.width(&name, CALLER) <= room {
@@ -588,10 +613,19 @@ fn draw_party(pen: &Pen<'_>, side: Rect, call: &CallState) {
             pen.text(cx, cy, middle, line, size, p.text, room + 2.0);
         }
     }
-    let cy = if two { 404.0 } else { 380.0 };
+    // The card of another call takes its place, and the words stay where they are.
+    if call.waiting.is_none() {
+        let face = if two {
+            [cx, PARTY_LOW_CY, PARTY_LOW]
+        } else {
+            [cx, PARTY_CY, PARTY]
+        };
+        monogram(pen, face, whose, photo, None);
+    }
+    let cy = if two { LONG_TIME_CY } else { TIME_CY };
     pen.figures(cx, cy, middle, &standing(call), CALL_TIME, p.text);
     if let Some(text) = beside_time(call) {
-        pen.text(cx, cy + 56.0, middle, &text, CONTROL, p.text_dim, room);
+        pen.text(cx, cy + 52.0, middle, &text, CONTROL, p.text_dim, room);
     }
 }
 

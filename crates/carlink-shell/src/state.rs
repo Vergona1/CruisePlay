@@ -133,6 +133,8 @@ pub struct RecentCall {
     pub unsure: bool,
     /// When it began, Unix milliseconds. The phone may not tell it.
     pub at_unix_ms: Option<u64>,
+    /// The address of their photo.
+    pub photo: Option<String>,
 }
 
 /// The clocks of the phone and of the car differ by this much at most, ms.
@@ -627,7 +629,12 @@ impl ShellState {
                     self.no_contacts = items.is_empty();
                     // Also in place of nothing: the finger may be on the button of the
                     // empty page.
-                    if self.contacts != items {
+                    let same = |(a, b): (&Contact, &Contact)| {
+                        // A photo that comes later moves nobody.
+                        (&a.name, &a.numbers) == (&b.name, &b.numbers)
+                    };
+                    let mut pairs = self.contacts.iter().zip(&items);
+                    if self.contacts.len() != items.len() || !pairs.all(same) {
                         self.contacts_changed += 1;
                     }
                     self.contacts = items;
@@ -730,6 +737,7 @@ impl ShellState {
                 missed: false,
                 unsure: false,
                 at_unix_ms: self.clock_known().then(crate::app::unix_ms),
+                photo: None,
             });
         }
         if let Some(last) = self.recent_calls.front_mut() {
@@ -738,6 +746,10 @@ impl ShellState {
             if call.status != CallStatus::Idle {
                 last.name = last.name.take().or_else(|| call.name.clone());
                 last.number = last.number.take().or_else(|| call.number.clone());
+                // The photo is only right for the one whose name it is.
+                if last.number == call.number {
+                    last.photo = last.photo.take().or_else(|| call.photo.clone());
+                }
             }
         }
         self.call = call;
@@ -754,6 +766,7 @@ impl ShellState {
             at_unix_ms: call
                 .at_clock_ms
                 .map(|ms| crate::format::unix_of_clock(ms, call.at_utc)),
+            photo: call.photo.clone(),
         });
         merge_calls(history.collect(), &self.recent_calls)
     }

@@ -36,6 +36,7 @@ use carlink_core::{DictationPhase, DictationState};
 
 pub(crate) mod dish;
 mod music;
+pub mod photos;
 
 use self::music::Music;
 
@@ -211,7 +212,7 @@ fn phone_lists(unix_ms: u64) -> PhoneLists {
             number: (*number).into(),
         }],
         address: None,
-        photo: None,
+        photo: photos::of(name),
     };
     let call =
         |(name, number, min, kind): &(Option<&str>, Option<&str>, u64, CallKind)| CallRecord {
@@ -220,7 +221,7 @@ fn phone_lists(unix_ms: u64) -> PhoneLists {
             kind: *kind,
             at_clock_ms: Some(unix_ms.saturating_sub(min * 60_000)),
             at_utc: true,
-            photo: None,
+            photo: name.and_then(photos::of),
         };
     PhoneLists {
         favourites: FAVOURITES.iter().map(favourite).collect(),
@@ -992,6 +993,7 @@ impl FakeDaemon {
                 self.call.status = CallStatus::Dialing;
                 self.call.number = Some(number);
                 self.call.name = None;
+                self.call.photo = None;
                 self.call.incoming = false;
                 self.call_ticks_left = 2;
                 self.push(ShellEvent::Call(self.call.clone()));
@@ -1035,6 +1037,7 @@ impl FakeDaemon {
                 self.call.status = CallStatus::Idle;
                 self.call.number = None;
                 self.call.name = None;
+                self.call.photo = None;
                 self.call.active_since_unix_ms = None;
                 self.call.muted = false;
                 self.call_ticks_left = 0;
@@ -1078,9 +1081,9 @@ impl FakeDaemon {
                             number: "+15125550160".into(),
                         }))
                         .collect(),
+                        photo: photos::of(&name),
                         name,
                         address: None,
-                        photo: None,
                     })
                     .collect();
                 self.push(ShellEvent::Contacts { request_id, items });
@@ -1098,6 +1101,7 @@ impl FakeDaemon {
 
     fn set_party(&mut self, party: WaitingCall) {
         self.call.number = party.number;
+        self.call.photo = party.name.as_deref().and_then(photos::of);
         self.call.name = party.name;
         self.call.incoming = party.incoming;
     }
@@ -1408,6 +1412,7 @@ impl FakeDaemon {
             self.call.status = CallStatus::Incoming;
             self.call.number = Some("+15125550123".into());
             self.call.name = Some("Alex Demo".into());
+            self.call.photo = photos::of("Alex Demo");
             self.call.incoming = true;
             self.push(ShellEvent::Call(self.call.clone()));
         }

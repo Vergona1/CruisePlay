@@ -18,6 +18,8 @@
 //!
 //! With `SNAPSHOT_UNDER=map.ppm` that picture of the same size is behind it, as an app is.
 //!
+//! With `SNAPSHOT_PRESS=340,300` a finger is down there.
+//!
 //! With `SNAPSHOT_DRAG=-150` a finger moves the list of the screen up by that many pixels.
 //!
 //! `intro` is the start intro, `intro-name` greets a made-up name, `intro-long` one that
@@ -160,6 +162,13 @@ fn main() -> anyhow::Result<()> {
         Ok(way) => Some(way.parse().context("SNAPSHOT_DRAG")?),
         Err(_) => None,
     };
+    let press: Option<Pos2> = match std::env::var("SNAPSHOT_PRESS") {
+        Ok(at) => {
+            let (x, y) = at.split_once(',').context("SNAPSHOT_PRESS")?;
+            Some(pos2(x.parse()?, y.parse()?))
+        }
+        Err(_) => None,
+    };
     // The screen is asked for in picture 2, and an icon is carried away in picture 18.
     // The clock is ours: a slow PC draws the same pictures.
     let start = if carried.is_some() { 18 } else { 2 };
@@ -209,6 +218,15 @@ fn main() -> anyhow::Result<()> {
                 8 => vec![Event::PointerMoved(begun)],
                 9 | 10 => vec![Event::PointerMoved(to)],
                 _ => vec![button(to, false), Event::PointerGone],
+            });
+        }
+        if let Some(at) = press.filter(|_| i == 9) {
+            events.push(Event::PointerMoved(at));
+            events.push(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
             });
         }
         if screen == "phone-letters" && i == 6 {
@@ -737,6 +755,8 @@ fn call(screen: &str) -> Option<(CallState, bool)> {
     let party = |name: &str| {
         Some(WaitingCall {
             name: Some(name.into()),
+            // With this one the demo knows the photo.
+            number: (name == "Sam Sample").then(|| "+15125550199".into()),
             ..WaitingCall::default()
         })
     };
@@ -762,6 +782,10 @@ fn call(screen: &str) -> Option<(CallState, bool)> {
             "unknown" => None,
             "long" => Some("Dr. Bartholomew Featherstonehaugh von und zu Hohenschwangau".into()),
             _ => Some("Alex Demo".into()),
+        },
+        photo: match word {
+            "unknown" | "long" => None,
+            _ => carlink_shell::demo::photos::of("Alex Demo"),
         },
         muted: word == "muted",
         audio_in_car: (status == CallStatus::Active).then_some(!word.ends_with("phone")),

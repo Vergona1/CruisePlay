@@ -22,9 +22,12 @@ use crate::format;
 use crate::icons::{self, IconKind};
 use crate::layout::Layout;
 use crate::motion::{self, CardKey, Edge};
+use crate::photos::Photo;
+use crate::screen::grid::Pen;
 use crate::screen::{Screen, SettingsPage};
 use crate::sizes::{self, card, phone};
 use crate::theme::Palette;
+use crate::ui::people::monogram;
 use crate::ui::search::rows;
 use crate::ui::widgets::{self, Look};
 
@@ -233,7 +236,7 @@ impl ShellApp {
     /// The same card shows a call that waits while another one is up (`second`).
     /// Decline then rejects only the waiting call.
     fn draw_incoming_call(
-        &self,
+        &mut self,
         ui: &Ui,
         l: &Layout,
         p: &Palette,
@@ -245,7 +248,11 @@ impl ShellApp {
         };
         let number = || caller.number.as_deref().map(format::phone_number);
         let who = caller.name.clone().or_else(number);
-        card.paint(ui, l, p, who.as_deref().unwrap_or("Unknown caller"), second);
+        let own = self.state.call.photo.clone().filter(|_| !second);
+        let photo = self.photo_of(own.as_deref(), caller.number.as_deref());
+        let who = who.as_deref().unwrap_or("Unknown caller");
+        let face = (caller.name.as_deref(), photo.as_ref());
+        card.paint(ui, l, p, who, face, second);
         let (answer, decline) = (card.answer, card.decline);
         let size = l.text(sizes::CONTROL);
         let icon = Some(IconKind::Phone);
@@ -602,31 +609,56 @@ impl CallCard {
 
     /// The card with who calls. A long name takes the place of what goes without
     /// saying; what Answer does to a first call is always there.
-    fn paint(&self, ui: &Ui, l: &Layout, p: &Palette, who: &str, second: bool) {
+    fn paint(
+        &self,
+        ui: &Ui,
+        l: &Layout,
+        p: &Palette,
+        who: &str,
+        (name, photo): (Option<&str>, Option<&Photo>),
+        second: bool,
+    ) {
+        let pen = &Pen::new(ui, l, p);
+        let whole = pen.g.back(self.rect);
         let below = if second {
-            "Answer holds the first call"
+            "Answer holds first call"
         } else {
             "Incoming call"
         };
         if !self.flat {
-            return Question::new(l, 1).paint(ui, l, p, who, below);
+            let (across, edge) = (card::SMALL_FACE, 24.0);
+            let left = edge + across + card::FACE_GAP;
+            Question::new(l, 1).paint_from(l.px(left), ui, l, p, who, below);
+            // As large as the card, also on a narrow screen.
+            let scale = l.px(1.0) / pen.g.px(1.0);
+            let cx = whole.left() + (edge + across / 2.0) * scale;
+            let cy = whole.top() + 74.0 * scale;
+            return monogram(pen, [cx, cy, across * scale], name, photo, None);
         }
         let _ = widgets::hit(ui, self.rect, "question");
         let painter = ui.painter();
         paint_card(painter, self.rect, l, p);
+        let across = card::CALL_FACE;
+        let cx = whole.left() + card::CALL_FACE_X - card::CALL.left() + across / 2.0;
+        monogram(pen, [cx, whole.center().y, across], name, photo, None);
         let left = self.rect.left() + l.px(card::CALL_NAME_X - card::CALL.left());
         let room = self.decline.left() - l.px(CARD_INSET) - left;
         let middle = self.rect.center().y;
         let at = |y: f32| pos2(left, middle + l.px(y));
         let side = Align2::LEFT_CENTER;
         let who = widgets::one_line(who.chars());
-        let (hero, two) = (l.text(sizes::HERO), l.text(card::CALL_NAME_TWO_LINES));
+        let hero = l.text(sizes::HERO);
         let fits = |line: &str, size: f32| widgets::width_bold(painter, line, size) <= room;
         let mut below_y = Some(40.0);
         if fits(&who, hero) {
             widgets::bold(painter, at(-22.0), side, &who, hero, p.text, room);
         } else {
-            let (first, rest) = rows::split_line(&who, |line| fits(line, two));
+            // A long surname gets smaller letters before it is cut.
+            let sizes = card::CALL_NAME_TWO_LINES.map(|size| l.text(size));
+            let split = |two: f32| rows::split_line(&who, |line| fits(line, two));
+            let whole = |two: &f32| fits(split(*two).1, *two);
+            let two = sizes.into_iter().find(whole).unwrap_or(sizes[0]);
+            let (first, rest) = split(two);
             let up = if second { 20.0 } else { 0.0 };
             let ys = if rest.is_empty() {
                 [-22.0, 0.0]
@@ -676,11 +708,16 @@ impl Question {
 
     /// The card with its two lines of text.
     pub(super) fn paint(&self, ui: &Ui, l: &Layout, p: &Palette, title: &str, below: &str) {
+        self.paint_from(l.px(32.0), ui, l, p, title, below);
+    }
+
+    /// The same with the text `inset` px from its left edge.
+    fn paint_from(&self, inset: f32, ui: &Ui, l: &Layout, p: &Palette, title: &str, below: &str) {
         let _ = widgets::hit(ui, self.rect, "question");
         let painter = ui.painter();
         paint_card(painter, self.rect, l, p);
-        let left = self.rect.left() + l.px(32.0);
-        let room = self.rect.width() - l.px(64.0);
+        let left = self.rect.left() + inset;
+        let room = self.rect.width() - inset - l.px(32.0);
         let at = |y: f32| pos2(left, self.rect.top() + l.px(y));
         let size = l.text(sizes::HEADING);
         let side = Align2::LEFT_CENTER;
@@ -1047,7 +1084,7 @@ mod tests {
         let long = "Dr. Bartholomew Featherstonehaugh";
         for w in [1334, 1920] {
             for second in [false, true] {
-                let hint = "Answer holds the first call".to_owned();
+                let hint = "Answer holds first call".to_owned();
                 let words = call_words(w, "Alex Demo", second);
                 assert!(words.contains(&"Alex Demo".to_owned()), "{words:?}");
                 assert_eq!(words.contains(&hint), second);

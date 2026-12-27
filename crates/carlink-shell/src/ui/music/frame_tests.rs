@@ -16,6 +16,7 @@ use crate::screen::grid::Pen;
 use crate::screen::{PhoneTab, Screen};
 use crate::sizes::{self, frame, playing};
 use crate::theme::{self, Palette};
+use crate::ui::people::LETTERS;
 use crate::ui::testing::{demo_sized, take_targets};
 
 pub(super) const WIDTHS: [u32; 2] = [1334, 1920];
@@ -526,6 +527,10 @@ fn a_screen_has_three_sizes_of_text_none_small_and_none_cut() {
         seen.dedup();
         // The keys have a size of their own, and so has the line that is sung.
         seen.retain(|size| *size != sizes::search::LETTER as u32);
+        // The letters in the round picture of a caller are a part of the picture.
+        let party = [sizes::phone::PARTY, sizes::phone::PARTY_LOW];
+        let party = party.map(|across| (across * LETTERS) as u32);
+        seen.retain(|size| !party.contains(size));
         let most = if what.contains("lyrics") { 4 } else { 3 };
         if seen.len() > most || seen[0] < sizes::MIN_TEXT as u32 {
             wrong.push(format!("{what}: sizes {seen:?}"));

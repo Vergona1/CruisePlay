@@ -24,6 +24,7 @@ pub mod keyboard;
 pub mod layout;
 pub mod motion;
 mod music_pages;
+pub mod photos;
 pub mod pins;
 pub mod screen;
 pub mod search;

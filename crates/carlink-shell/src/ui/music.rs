@@ -524,6 +524,7 @@ impl ShellApp {
     /// Asks for the visible page again, for a daemon that knows nothing of it.
     pub(crate) fn refresh_music(&mut self) {
         self.covers.ask_again();
+        self.photos.ask_again();
         match self.music.spot() {
             Spot::Page(_) => self.ask_page_again(false),
             Spot::Choice(Choice::Devices, _) => self.ask_devices(),
@@ -555,12 +556,14 @@ impl ShellApp {
         self.send(ShellCommand::Music(command));
     }
 
-    /// Asks the daemon for the pictures that were drawn as empty places.
+    /// Asks the daemon for the pictures that were drawn as empty places, and for the
+    /// photos of people that were drawn with letters.
     pub(crate) fn ask_covers(&mut self, now_ms: u64) {
         if !self.state.ready() {
             return;
         }
-        for url in self.covers.due(now_ms) {
+        let covers = self.covers.due(now_ms);
+        for url in covers.into_iter().chain(self.photos.due(now_ms)) {
             self.send(ShellCommand::Music(MusicCommand::Picture { url }));
         }
     }

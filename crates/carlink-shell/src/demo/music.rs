@@ -452,7 +452,11 @@ impl Music {
                 });
             }
             MusicCommand::Picture { url } => {
-                let data = Some(cover(&url));
+                let data = if url.starts_with(carlink_core::contact_photo::PREFIX) {
+                    super::photos::file(&url)
+                } else {
+                    Some(cover(&url))
+                };
                 said.push(ShellEvent::Picture { url, data });
             }
             _ => {}

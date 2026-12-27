@@ -851,7 +851,7 @@ mod screens {
             for round in 0..500 {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 stage.draw(vec![]);
-                if round >= 25 && !stage.app.covers.busy() {
+                if round >= 25 && !stage.app.covers.busy() && !stage.app.photos.busy() {
                     break;
                 }
             }
