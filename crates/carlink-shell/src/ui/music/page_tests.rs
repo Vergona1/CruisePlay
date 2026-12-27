@@ -334,7 +334,7 @@ fn said(stage: &mut Stage) -> Vec<String> {
 fn music_on_another_device_is_brought_here_with_one_tap() {
     for width in WIDTHS {
         let mut stage = page(width, "player-elsewhere");
-        assert!(stage.says("Playing on Kitchen"));
+        assert!(stage.says("On Kitchen"), "it pauses there");
         assert!(!stage.has("\"lower\""), "they are for the car");
         tap(&mut stage, "play-here");
         assert_eq!(sent(&mut stage), [MusicCommand::TakeOver]);
@@ -358,7 +358,10 @@ fn the_devices_are_asked_for_and_the_music_goes_to_one() {
         let mut stage = page(width, "more");
         tap(&mut stage, "Playing on");
         assert_eq!(sent(&mut stage), [MusicCommand::Devices]);
-        assert!(stage.says("This car") && stage.says("Playing here"));
+        assert!(stage.says("This car") && !stage.says("Playing here"));
+        stage.app.send(ShellCommand::Music(MusicCommand::Resume));
+        assert!(stage.says("Playing here"));
+        sent(&mut stage);
         assert!(!stage.has("(\"device\", 0)"), "it plays here already");
         tap(&mut stage, "(\"device\", 2)");
         let device = "demo2".to_owned();
@@ -385,6 +388,7 @@ fn the_devices_are_asked_for_and_the_music_goes_to_one() {
     assert!(stage.says("No device was found."));
     // One that could not take the music.
     let mut stage = page(1334, "devices");
+    stage.app.send(ShellCommand::Music(MusicCommand::Resume));
     let now = stage.app.now_ms();
     stage.app.state.music_devices.choose("demo2", now);
     assert!(stage.says("Playing there"));

@@ -1380,7 +1380,7 @@ fn the_player_tells_where_the_sound_comes_from() {
         let now = stage.app.state.now_playing.as_mut().expect("a song");
         now.device = Some("Kitchen".into());
         stage.draw(vec![]);
-        assert!(stage.says("Playing on Kitchen"));
+        assert!(stage.says("On Kitchen"));
         let now = stage.app.state.now_playing.as_mut().expect("a song");
         now.source = carlink_core::MediaSource::Phone;
         stage.draw(vec![]);

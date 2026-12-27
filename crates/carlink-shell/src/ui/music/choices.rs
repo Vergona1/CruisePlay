@@ -311,6 +311,7 @@ impl ShellApp {
         let reach = self.move_songs(pen, l, card, most);
         let y = card.top() - self.music.scroll().map_or(0.0, |s| s.y);
         let ink = &pen.clipped(reach.clip);
+        let playing = self.song().is_some_and(|t| t.playing);
         let whole = settings::ROW * devices.len() as f32;
         let ground = rows::card(ink, card.left(), y, card.width(), whole);
         for (i, device) in devices.iter().enumerate() {
@@ -325,7 +326,7 @@ impl ShellApp {
                     false => device_icon(device.kind),
                 }),
                 label: if device.here { THIS_CAR } else { &device.name },
-                below: match (device.active, device.here) {
+                below: match (device.active && playing, device.here) {
                     (true, true) => Some("Playing here"),
                     (true, false) => Some("Playing there"),
                     _ => None,
