@@ -106,13 +106,15 @@ impl ShellApp {
         now.paint(pen, s.cover);
         motion::shift(pen.ui, mark, Vec2::ZERO, share);
 
-        // The list it plays from stands for what comes next where that is not told; else
+        // The list it plays from stands for what comes next where that is not told, as for
+        // another device; else
         // its album does.
         let list = track
             .context_uri
             .clone()
             .or_else(|| track.album_uri.clone());
-        let next = match self.state.music.can.up_next {
+        let here = track.device.is_none();
+        let next = match self.state.music.can.up_next && here {
             true => Some(MusicPage::QUEUE.to_owned()),
             false => list,
         };
@@ -128,13 +130,19 @@ impl ShellApp {
         {
             self.music.push(Spot::Menu(Subject::Playing));
         }
-        if !phone && let Some(left) = self.state.sleep.left(now_ms) {
+        // The timer is for the player here.
+        if !phone
+            && here
+            && let Some(left) = self.state.sleep.left(now_ms)
+        {
             self.draw_sleep_pill(pen, &sleep_word(left, track.is_episode()));
         }
 
         self.draw_words(pen, &track);
-        draw_transport(pen, &track, a);
-        self.draw_progress(pen, &track, phone, a);
+        if !track.out_of_reach {
+            draw_transport(pen, &track, a);
+            self.draw_progress(pen, &track, phone, a);
+        }
         if phone {
             return;
         }
@@ -175,11 +183,16 @@ impl ShellApp {
         let s = pen.g.sizes;
         // In the small picture it ends above the lower edge.
         let high = (2.0 * (pen.g.height - 12.0 - s.lower_cy)).min(MAIN_TOUCH);
-        let r = around(middle_of(&s.bar_x), s.lower_cy, HERE_WIDE, high);
+        // Without the buttons for that device it takes their place.
+        let (cx, cy) = match track.out_of_reach {
+            true => (s.transport_cx[1], s.transport_cy),
+            false => (middle_of(&s.bar_x), s.lower_cy),
+        };
+        let r = around(cx, cy, HERE_WIDE, high);
         let (response, radius) = (pen.hit(r, "play-here"), high / 2.0);
         pen.fill(r, radius, pen.p.text);
         pen.press_on(r, radius, &response, pen.p.text);
-        let (ink, cy) = (pen.p.background, s.lower_cy);
+        let ink = pen.p.background;
         pen.icon(IconKind::Car, r.center().x - 112.0, cy, 46.0, ink);
         let (x, left) = (r.center().x - 62.0, Align2::LEFT_CENTER);
         pen.bold(x, cy, left, "Play here", playing::ARTIST, ink, 220.0);
@@ -256,7 +269,7 @@ impl ShellApp {
             s.text_cy[1]
         };
         // What plays until then can still be stopped.
-        if let Some(track) = before {
+        if let Some(track) = before.filter(|track| !track.out_of_reach) {
             draw_transport(pen, track, a);
         }
         let [left, right] = s.bar_x;

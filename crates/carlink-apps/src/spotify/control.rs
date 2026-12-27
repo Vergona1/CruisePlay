@@ -30,7 +30,7 @@ const NAME_TRIES: [u64; 5] = [0, 5, 15, 60, 300];
 const ORDER: Duration = Duration::from_secs(10);
 const ORDER_MOST: usize = 10_000;
 
-const ELSEWHERE: &str = "The music plays on another device: do that there";
+pub(super) const ELSEWHERE: &str = "The music plays on another device: do that there";
 const NOT_NEXT: &str = "That song is not up next any more";
 const NOT_QUEUED: &str = "That song is not in the queue any more";
 const NO_MOVES: &str = "Spotify does not let this player move the music";
@@ -471,6 +471,7 @@ impl SpotifyPlayer {
             context_uri: there.context_uri.filter(|list| pages::is_list(list)),
             playing: true,
             device: Some(device.name),
+            out_of_reach: true,
             ..NowPlaying::default()
         })
     }
@@ -491,7 +492,7 @@ impl SpotifyPlayer {
             Some(SleepTimer::EndOfItem) => Some(Sleep::EndOfItem),
         };
         if sleep.is_some() {
-            loaded(player)?;
+            self.loaded(player)?;
         }
         let ends = sleep == Some(Sleep::EndOfItem);
         if ends || player.state().borrow().stops_after_song {

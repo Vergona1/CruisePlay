@@ -346,7 +346,12 @@ impl SpotifyPlayer {
             self.need_web_api().await?;
         }
         let uri = match local {
-            Some(player) => loaded(player)?.now().and_then(|now| now.uri),
+            // A song of another device goes into the same library.
+            Some(player) => {
+                let now = player.now().or_else(|| self.there().clone());
+                now.ok_or_else(|| ServiceError::unavailable("Nothing is playing"))?
+                    .uri
+            }
             None => {
                 if self.there().is_none() {
                     let seen = self.now_playing_json().await?;

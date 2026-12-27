@@ -335,6 +335,16 @@ fn music_on_another_device_is_brought_here_with_one_tap() {
         let mut stage = page(width, "player-elsewhere");
         assert!(stage.says("Playing on Kitchen"));
         assert!(!stage.has("\"lower\""), "they are for the car");
+        // Nothing here reaches the speaker.
+        for name in ["previous", "\"play\"", "\"next\"", "seek-bar"] {
+            assert!(!stage.has(name), "{name}");
+        }
+        // Nor is it known what comes next there: its list opens.
+        tap(&mut stage, "queue-page");
+        assert!(stage.says("Liked Songs") && !stage.says("Up next"));
+        stage.app.music.back();
+        settle(&mut stage);
+        sent(&mut stage);
         tap(&mut stage, "play-here");
         assert_eq!(sent(&mut stage), [MusicCommand::TakeOver]);
         settle(&mut stage);
@@ -348,6 +358,32 @@ fn music_on_another_device_is_brought_here_with_one_tap() {
         fails(&mut stage, "music.take_over");
         settle(&mut stage);
         assert!(stage.has("play-here") && toast(&stage).is_some());
+    }
+}
+
+#[test]
+fn buttons_for_another_device_are_there_when_they_work() {
+    for width in WIDTHS {
+        let mut stage = page(width, "player-elsewhere");
+        // The second sign-in reaches the speaker.
+        let mut near = stage.app.state.now_playing.clone().expect("a song");
+        near.out_of_reach = false;
+        let now = Some(near);
+        stage.app.show_event(ShellEvent::NowPlaying { now });
+        settle(&mut stage);
+        assert!(stage.has("seek-bar") && stage.has("play-here"));
+        tap(&mut stage, "\"next\"");
+        assert_eq!(sent(&mut stage), [MusicCommand::Next]);
+
+        // The same for the small player in the bar of a page.
+        for (reached, name) in [(false, "player-elsewhere"), (true, "player")] {
+            let mut stage = page(width, name);
+            stage.app.open_music_page(MusicPage::HOME);
+            settle(&mut stage);
+            assert_eq!(stage.has("\"mini-play\""), reached);
+            tap(&mut stage, "mini-player");
+            assert_eq!(stage.has("play-here"), !reached);
+        }
     }
 }
 
@@ -430,6 +466,36 @@ fn the_sound_is_a_setting_that_shows_at_once() {
 }
 
 #[test]
+fn similar_songs_are_what_the_account_says_until_somebody_chooses() {
+    let mut stage = page(1334, "sound");
+    let tell = |stage: &mut Stage, says: Option<bool>| {
+        let settings = stage.app.state.settings.as_mut().expect("the settings");
+        if let Some(sound) = &mut settings.spotify_sound {
+            sound.similar_songs = None;
+        }
+        let mut status = stage.app.state.music.clone();
+        status.sound.as_mut().expect("a sound").similar_songs = says;
+        stage.app.show_event(ShellEvent::MusicStatus(status));
+        settle(stage);
+    };
+    tell(&mut stage, None);
+    assert!(!stage.says("Similar songs when a list ends"));
+    assert!(stage.says("Same loudness for all songs"));
+    // The first tap changes what is so.
+    for says in [false, true] {
+        tell(&mut stage, Some(says));
+        stage.app.sent.clear();
+        tap(&mut stage, "Similar songs");
+        let wanted = ShellCommand::SetSetting {
+            key: "apps.spotify.similar_songs".into(),
+            value: (!says).into(),
+        };
+        assert!(stage.app.sent.contains(&wanted), "{says}");
+        stage.app.state.sound.failed();
+    }
+}
+
+#[test]
 fn the_songs_of_the_queue_are_removed_moved_and_cleared() {
     for width in WIDTHS {
         let mut stage = page(width, "queue");
@@ -474,36 +540,6 @@ fn the_songs_of_the_queue_are_removed_moved_and_cleared() {
         settle(&mut stage);
         assert!(!stage.says("Your queue") && !stage.has("heading-clear"));
         assert!(stage.says("Next from Liked Songs"));
-    }
-}
-
-#[test]
-fn similar_songs_are_what_the_account_says_until_somebody_chooses() {
-    let mut stage = page(1334, "sound");
-    let tell = |stage: &mut Stage, says: Option<bool>| {
-        let settings = stage.app.state.settings.as_mut().expect("the settings");
-        if let Some(sound) = &mut settings.spotify_sound {
-            sound.similar_songs = None;
-        }
-        let mut status = stage.app.state.music.clone();
-        status.sound.as_mut().expect("a sound").similar_songs = says;
-        stage.app.show_event(ShellEvent::MusicStatus(status));
-        settle(stage);
-    };
-    tell(&mut stage, None);
-    assert!(!stage.says("Similar songs when a list ends"));
-    assert!(stage.says("Same loudness for all songs"));
-    // The first tap changes what is so.
-    for says in [false, true] {
-        tell(&mut stage, Some(says));
-        stage.app.sent.clear();
-        tap(&mut stage, "Similar songs");
-        let wanted = ShellCommand::SetSetting {
-            key: "apps.spotify.similar_songs".into(),
-            value: (!says).into(),
-        };
-        assert!(stage.app.sent.contains(&wanted), "{says}");
-        stage.app.state.sound.failed();
     }
 }
 

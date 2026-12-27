@@ -1191,11 +1191,12 @@ A new sign-in starts with everything again.
 | Playlists | `Browse` of `spotify:add-to`, `AddToPlaylist`, `RemoveFromPlaylist` | a toast with the name, a higher `library_rev` |
 | More of a list, another order, words in it | `Browse` with `from`, `sort`, `find` | `MusicPage` with the same `from` and `sort`, and `total` |
 | Words of a song | `Lyrics` | `Lyrics`; kept in memory only, never logged |
-| Devices | `Devices`, `PlayOn`, `TakeOver` | `MusicDevices`, `NowPlaying::device` |
+| Devices | `Devices`, `PlayOn`, `TakeOver` | `MusicDevices`, `NowPlaying::device`. With `NowPlaying::out_of_reach` nothing here can pause or skip on that device (there is no second sign-in): then only `TakeOver` is offered, and the other commands are refused |
 | Sleep timer | `SetSleep` | `MusicStatus::sleep`, once a minute |
 | Speed of episodes | `SetSpeed` | `NowPlaying::speed_pct` |
-| Sound | the settings `apps.spotify.bitrate_kbps`, `same_loudness`, `similar_songs` | `SettingsSnapshot::spotify_sound` is what was chosen, `MusicStatus::sound` what plays. Loudness and similar songs change at once, the quality with the next song that is loaded |
-| Last searches | `Search`, `ForgetSearch` | `MusicSearches`, at most 10 |
+| Sound | the settings `apps.spotify.bitrate_kbps`, `same_loudness`, `similar_songs` | `SettingsSnapshot::spotify_sound` is what was chosen, `MusicStatus::sound` what plays. When nobody chose similar songs, its `similar_songs` is what the account says, and there is no switch before that is known. Loudness and similar songs change at once, the quality with the next song that is loaded |
+| Search | `Search` | `MusicResults` with the same number: the rows, or why there are none |
+| Last searches | `ForgetSearch` | `MusicSearches`, at most 10 |
 
 A page from the memory of the player has `stale`; the screen shows it and asks once more with `fresh`. A page
 with `incomplete` never takes the place of a fuller one. None of these requests may hold up the music: they

@@ -187,6 +187,7 @@ impl Music {
             position_ms: Some(self.position_ms),
             playing: self.playing,
             device: (self.device > 0).then(|| self.devices()[self.device].name.clone()),
+            out_of_reach: self.device > 0,
             volume_pct: Some(self.volume),
             liked: song(self.is_saved(&item.uri).unwrap_or(item.saved == Some(true))),
             origin: Some(MusicOrigin::List),

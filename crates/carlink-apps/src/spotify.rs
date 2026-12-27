@@ -1500,6 +1500,15 @@ impl SpotifyPlayer {
     fn now_ms() -> u64 {
         carlink_core::time::unix_ms()
     }
+
+    /// The player, when it has something loaded: it ignores buttons otherwise.
+    fn loaded<'a>(&self, player: &'a dyn LocalPlayer) -> ServiceResult<&'a dyn LocalPlayer> {
+        match player.now() {
+            Some(_) => Ok(player),
+            None if self.there().is_some() => Err(ServiceError::not_supported(control::ELSEWHERE)),
+            None => Err(ServiceError::unavailable("Nothing is playing")),
+        }
+    }
 }
 
 /// What plays, without what changes by itself.
@@ -1586,14 +1595,6 @@ fn web_play_body(context: Option<&str>, uri: &str, songs: &[String]) -> Value {
     }
 }
 
-/// The player, when it has something loaded: it ignores buttons otherwise.
-fn loaded(player: &dyn LocalPlayer) -> ServiceResult<&dyn LocalPlayer> {
-    match player.now() {
-        Some(_) => Ok(player),
-        None => Err(ServiceError::unavailable("Nothing is playing")),
-    }
-}
-
 #[async_trait]
 impl MusicPlayer for SpotifyPlayer {
     async fn search(
@@ -1672,7 +1673,12 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn pause(&self) -> ServiceResult<()> {
         if let Some(player) = self.local().await {
-            return player.send(LocalCommand::Pause);
+            // Always, for what is still on its way here.
+            player.send(LocalCommand::Pause)?;
+            if player.now().is_none() && self.there().is_some() {
+                return Err(ServiceError::not_supported(control::ELSEWHERE));
+            }
+            return Ok(());
         }
         if let Some(player) = self.local.get().filter(|player| player.online()) {
             // A list that is still on its way here must not start after this. A player
@@ -1762,7 +1768,7 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn next(&self) -> ServiceResult<()> {
         if let Some(player) = self.local().await {
-            return loaded(player)?.send(LocalCommand::Next);
+            return self.loaded(player)?.send(LocalCommand::Next);
         }
         self.api(reqwest::Method::POST, "/me/player/next", &[], None)
             .await?;
@@ -1772,7 +1778,7 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn previous(&self) -> ServiceResult<()> {
         if let Some(player) = self.local().await {
-            return loaded(player)?.send(LocalCommand::Previous);
+            return self.loaded(player)?.send(LocalCommand::Previous);
         }
         self.api(reqwest::Method::POST, "/me/player/previous", &[], None)
             .await?;
@@ -1782,7 +1788,7 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn seek(&self, to: SeekTo) -> ServiceResult<()> {
         if let Some(player) = self.local().await {
-            let now = loaded(player)?.now();
+            let now = self.loaded(player)?.now();
             let ms = match to {
                 SeekTo::Absolute { seconds } if !seconds.is_finite() || seconds < 0.0 => {
                     return Err(ServiceError::invalid("seek position must be zero or more"));
@@ -1857,7 +1863,7 @@ impl MusicPlayer for SpotifyPlayer {
             return Err(ServiceError::invalid("volume is 0 to 100"));
         }
         if let Some(player) = self.local().await {
-            return loaded(player)?.send(LocalCommand::Volume(percent));
+            return self.loaded(player)?.send(LocalCommand::Volume(percent));
         }
         self.api(
             reqwest::Method::PUT,
@@ -1895,7 +1901,7 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn set_shuffle(&self, on: bool) -> ServiceResult<()> {
         if let Some(player) = self.local().await {
-            return loaded(player)?.send(LocalCommand::Shuffle(on));
+            return self.loaded(player)?.send(LocalCommand::Shuffle(on));
         }
         self.api(
             reqwest::Method::PUT,
@@ -1910,7 +1916,7 @@ impl MusicPlayer for SpotifyPlayer {
 
     async fn set_repeat(&self, mode: RepeatMode) -> ServiceResult<()> {
         if let Some(player) = self.local().await {
-            return loaded(player)?.send(LocalCommand::Repeat(mode));
+            return self.loaded(player)?.send(LocalCommand::Repeat(mode));
         }
         let state = match mode {
             RepeatMode::Off => "off",
