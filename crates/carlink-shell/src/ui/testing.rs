@@ -340,6 +340,8 @@ mod screens {
             ("search with text", |app| {
                 app.open(Screen::Search);
                 app.search.set_text("coffee".into(), 0);
+                // Asked for by now, on a slow computer and on a fast one.
+                app.set_clock(1_000);
             }),
             ("fuel", |app| app.open(Screen::Fuel)),
             ("video", |app| {
