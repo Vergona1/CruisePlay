@@ -284,6 +284,11 @@ pub struct PedalLockStatus {
     pub trouble: Option<String>,
 }
 
+impl PedalLockStatus {
+    /// [`Self::trouble`] after a PIN that was not the right one.
+    pub const WRONG_PIN: &str = "Wrong PIN";
+}
+
 /// Said to everybody who wants something while it is shut.
 const SHUT: &str = "CruisePlay is locked";
 

@@ -71,8 +71,7 @@ const NO_PIN: &str = "No PIN is set here. The button on the pedal unit is the wa
 const NO_WORD: &str = "The unit has not confirmed it. The pedal may be off";
 const NO_ANSWER: &str =
     "The unit has not confirmed yet. Trying again. The button on it is the other way";
-const NOT_YET: &str = "The unit did not confirm. The pedal may still be off: type the PIN again, \
-     or use the button on the unit";
+const NOT_YET: &str = "The unit did not confirm. Type the PIN again, or use the button on the unit";
 const NOT_SAVED: &str = "The Pi could not save that";
 
 /// Why it is not certain that the truck stands in P at this moment.
@@ -501,7 +500,7 @@ impl PedalLock {
         let wait = wait_after(live.kept.wrong);
         let least = (!on_card).then_some(NO_CARD);
         live.wait = wait.max(least).map(Wait::new);
-        Err(ServiceError::denied("Wrong PIN"))
+        Err(ServiceError::denied(PedalLockStatus::WRONG_PIN))
     }
 
     // ----- locking -----
