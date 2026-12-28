@@ -63,7 +63,7 @@ labwc and NetworkManager snippets) lives in `deploy/`.
                               carlink-core
         ┌──────────┬──────────┬────┴─────┬──────────┬──────────┬───────────┬──────────┐
    carlink-iap2 carlink-usb carlink-airplay carlink-media carlink-apps carlink-phone carlink-vehicle
-                                                                              carlink-assistant
+                                                                carlink-pedal carlink-assistant
         └──────────┴──────────┴──────────┴─────┬────┴──────────┴───────────┴──────────┘
                                             carlinkd                      carlink-shell (core only)
 ```
@@ -81,6 +81,7 @@ them all. This is what lets the crates be built in parallel and checked one at a
 | `carlink-media` | lib | Wayland capture, RGB to I420, encoder trait, uinput touch, `pw-cat` audio, resampling, `LocalAudio` | 05 §3-4, 06 §7 |
 | `carlink-apps` | lib | Waydroid, YouTube over CDP, Spotify, destination router, geocoders, HTTP API + web page | 06 §1-3, 09 |
 | `carlink-phone` | lib | BlueZ agent, HFP call control, PBAP, call-audio bridge | 06 §4 |
+| `carlink-pedal` | lib | throttle controller at the gas pedal over Bluetooth Low Energy; its commands are not known yet | [README](../crates/carlink-pedal/README.md) |
 | `carlink-vehicle` | lib | NMEA parsing, iAP2 status conversion, ELM327, gpsd, range estimates | 02 §6.2-6.3, 06 §1.2 |
 | `carlink-assistant` | lib | OpenAI transcription / Responses / TTS, voice session, MCP server + bridge, tools | 07 §7, 08 |
 | `carlink-shell` | bin | the on-screen UI | 06 §6, 09 §4 |
@@ -1434,6 +1435,21 @@ in the kernel lets only the head of each sound packet through. It needs `cap_net
 Linux only behind `cfg`; elsewhere `start` returns a `Phone` whose telephony answers
 `ServiceError::Unavailable`, so the shell and assistant run on the bench.
 
+### 5.6a `carlink-pedal`
+
+```rust
+pub fn start(deps: PedalDeps, stop: Shutdown) -> Pedal;   // never fails, never waits
+#[derive(Clone)] pub struct Pedal;                        // perform(PedalCommand), watch() -> PedalStatus
+#[async_trait] impl PedalControl for Pedal { /* status(), change(mode, level): Ok only when the unit confirmed */ }
+pub trait Wire { /* the bytes of the unit; wire::real() is None: not known yet */ }
+pub trait Radio { /* linux::Bluez, or made_up::MadeUpUnit */ }
+```
+
+The page sends `ShellCommand::Pedal(PedalCommand)` and gets `ShellEvent::Pedal(PedalStatus)`, also after
+`Hello`. `carlinkd/src/pedal.rs` starts it, tells it what the phone does, and switches `pedal.enabled` with the first and
+the last unit. With `--simulate` it has a made-up unit (`made_up = true` in the status). The rules, the open places and the
+way to find the commands: [README](../crates/carlink-pedal/README.md).
+
 ### 5.7 `carlink-vehicle`
 
 ```rust
@@ -1501,7 +1517,7 @@ Tool names (the MCP tool list; `assistant.tools.disabled` and `timeouts_ms` refe
 | Spotify | `spotify_search`, `spotify_play`, `spotify_pause`, `spotify_resume`, `spotify_next`, `spotify_previous`, `spotify_queue`, `spotify_shuffle`, `spotify_repeat`, `spotify_radio`, `spotify_playlists`, `spotify_now_playing`, `spotify_like`; `spotify_set_volume` only without `apps.spotify.connect_device`, because the player on the Pi has no volume of its own |
 | Navigation | `navigate`, `search_places`, `find_fuel`, `cancel_navigation`, `navigation_status`, `usual_destinations`, `add_stop`, `remove_stops`, `route_options`, `choose_route`, `route_preferences`, `turn_map_with_car`, `trip_progress`, `report_road` |
 | Phone | `phone_call`, `phone_answer`, `phone_hang_up`, `phone_find_contact`, `phone_status` |
-| Vehicle | `get_vehicle_state` |
+| Vehicle | `get_vehicle_state`; `pedal_mode` only when a pedal unit was added, and only in a voice session |
 | Apps | `open_app`, `restart_app`, `go_home` |
 | Web | hosted `web_search` (runs at OpenAI, no local handler) |
 
@@ -1542,7 +1558,8 @@ has the size of `largest`; `wm size` gives its apps the part beside the side bar
 ### 5.10 `carlinkd`
 
 Binary. `carlinkd [--config PATH] [--check-config] [--print-default-config] [--simulate]
-[--simulate-for SECONDS] [--simulate-size WxH] [--simulate-drive FILE] [--pair-phone]`. Section 6.
+[--simulate-for SECONDS] [--simulate-size WxH] [--simulate-drive FILE] [--pair-phone]
+[--pedal-look] [--pedal-look-all]`. Section 6.
 
 **`--simulate`** (bench mode) runs the whole daemon without a car, on Windows too. Everything of
 section 6 starts as usual except `usb::UsbLink`; in its place a simulated host session feeds the same
@@ -1743,6 +1760,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 | `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules, `suggest_places = true`, `look_up_streets = false`; `.control`: operating the apps by voice (`enabled`), `turns = true` (reading the next turn), corrected Waze labels (`waze_labels`), `diagnostic` |
 | `[http]` | apps | interface / bind address, port 8787, hostname, pairing code TTL and lockout, token store, rate limits, body limits |
 | `[phone]` | phone | backend (`auto`, `pipewire_telephony`, `ofono`), adapter, `alias = "CruisePlay"`, pairing timeout, `bluetooth`, `bluetooth_with_car = false`, `auto_connect`, `play_audio` and `to_spotify` (switches in Settings), `music_buffer_ms`, PBAP and its refresh, ringtone, `bridge_audio`, `hfp_input_node_pattern` / `hfp_output_node_pattern` |
+| `[pedal]` | pedal | `enabled = false` (comes on with the first unit and goes off with the last), `units_path` (serial numbers, names and favourites, mode 0600) |
 | `[vehicle]`, `.obd`, `.gpsd` | vehicle | staleness, tank size, default consumption, range estimate, low-range threshold, iAP2 unit knobs (`iap2_range_unit`, `iap2_temperature_divisor`, `iap2_temperature_unit`), NMEA FIFO, ELM327 device / baud / protocol / intervals (`engine_off_interval_ms`) / extra PIDs, gpsd address |
 | `[assistant]`, `.pricing`, `.transcription`, `.vad`, `.responses`, `.tts`, `.live`, `.realtime`, `.tools` | assistant | `backend = "live"` (or `pipeline`), `daily_budget_usd`, `usage_path` and the prices behind the estimate, `.live`: URL, model, voice, `speech_eagerness`, `start_timeout_ms`, `fallback_to_pipeline`, `hold_reply_until_quiet`; `api_key_file`, `allowed_hosts`, sample rate, half duplex, timers; transcription model `gpt-live-transcribe` and its WebSocket URL, delay, languages, keywords; local VAD (`end_silence_ms = 2000`); Responses model `gpt-6-luna`, URL, reasoning effort, web search, tool rounds, instructions; TTS mode, voice, models and URLs; Realtime back end (not implemented); tool timeouts, call confirmation, disabled tools |
 | `[mcp]` | assistant | optional loopback HTTP transport for the tool server |
@@ -1848,6 +1866,8 @@ Still to do for our own functions:
 * **Motion gates are off by default** at the owner's request. They are one config line away
   (`[safety]`), and the driver remains responsible for not using the keyboard or video while
   driving.
+* **The commands of the pedal unit are not known.** Nothing is sent to one before they were recorded from the owner's
+  own unit ([the way](../crates/carlink-pedal/README.md#finding-the-commands)).
 * **Voice control of Waze has never met the real Waze.** Its labels come from help pages and other
   projects. Until the first test (section 10) expect some of them to be wrong; a wrong one makes
   a task fail, not press something else.

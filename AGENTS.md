@@ -51,6 +51,7 @@ Every library crate depends on `carlink-core` only, and `carlinkd` joins them. T
 | `carlink-media` | Capture, colours, encoder, sound graph, touch input | `video.rs`: `run_video`, `input.rs`: `run_input` |
 | `carlink-vehicle` | Position, speed, gear, range, clock | `lib.rs`: `VehicleHub`, `nmea.rs` |
 | `carlink-phone` | iPhone over Bluetooth, calls | `lib.rs`: `start`, `service.rs` |
+| `carlink-pedal` | Throttle controller at the gas pedal | `keeper.rs`, `wire.rs` |
 | `carlink-apps` | Android, Waze, YouTube, Spotify, destinations | `lib.rs`, `waydroid.rs`, `navigation.rs` |
 | `carlink-assistant` | Voice assistant | `session.rs`, `tools.rs` |
 | `carlink-shell` | The picture that the driver sees | `app.rs`, `ui/` |
