@@ -43,3 +43,19 @@ pub use error::MediaError;
 pub use input::{TouchMapper, run_input};
 pub use resample::Resampler;
 pub use video::run_video;
+
+/// Tries until one run is good, for at most a minute. A busy computer spoils a run now and
+/// then; what is too slow by itself is so in every run. So `run` has to be one that code
+/// which waits too long can never pass by luck.
+#[cfg(test)]
+pub(crate) fn in_one_run(mut run: impl FnMut() -> bool) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if run() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+    }
+}

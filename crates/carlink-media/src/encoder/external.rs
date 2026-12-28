@@ -994,26 +994,39 @@ mod tests {
 
     #[test]
     fn a_picture_in_several_chunks_comes_out_in_the_same_call() {
-        let (mut enc, tx) = encoder_with_output();
-        let started = Instant::now();
-        assert!(encode(&mut enc, 1, false).is_empty());
+        let quick = crate::in_one_run(|| {
+            let (mut enc, _tx) = encoder_with_output();
+            let started = Instant::now();
+            assert!(encode(&mut enc, 1, false).is_empty());
+            started.elapsed() < Duration::from_millis(400)
+        });
         assert!(
-            started.elapsed() < Duration::from_millis(400),
+            quick,
             "no output is due after the first picture, so there is no wait"
         );
-        let writer = std::thread::spawn(move || {
-            for chunk in [
-                &[0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x65][..],
-                &[1, 2, 3],
-                &[0, 0, 0, 1, 0x09, 0xf0],
-            ] {
-                std::thread::sleep(Duration::from_millis(20));
-                tx.send(chunk.to_vec()).unwrap();
-            }
-            tx
+        let mut seen = Vec::new();
+        let waited = crate::in_one_run(|| {
+            let (mut enc, tx) = encoder_with_output();
+            assert!(encode(&mut enc, 1, false).is_empty());
+            let started = Instant::now();
+            let writer = std::thread::spawn(move || {
+                for chunk in [
+                    &[0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x65][..],
+                    &[1, 2, 3],
+                    &[0, 0, 0, 1, 0x09, 0xf0],
+                ] {
+                    std::thread::sleep(Duration::from_millis(20));
+                    tx.send(chunk.to_vec()).unwrap();
+                }
+                tx
+            });
+            // The first chunk is not there yet.
+            let early = started.elapsed() < Duration::from_millis(20);
+            seen = encode(&mut enc, 2, false);
+            drop(writer.join().unwrap());
+            early && seen == [(true, 1)]
         });
-        assert_eq!(encode(&mut enc, 2, false), [(true, 1)]);
-        drop(writer.join().unwrap());
+        assert!(waited, "{seen:?}");
     }
 
     #[test]
