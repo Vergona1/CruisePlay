@@ -54,6 +54,20 @@ The serial number and the address of a unit stand only in the two 0600 files and
 keeps (`/var/lib/carlink-keep/own/pedal.json.db`, of the newest state only). They are never logged or sent to the
 screen, and removing the unit deletes them there too, together with its name, favourites and names of modes.
 
+## What is known of a real unit
+
+One unit, looked at with the vehicle on. Nothing was written to it except the wish to be told of changes.
+
+| | |
+|---|---|
+| Name it sends out | `PDLCommander` (SEEN) |
+| Pairing | not needed to connect, read and listen (SEEN) |
+| Way in and out | one service `FFE0` with one characteristic `FFE1`: read, write without response, notify (SEEN). A common serial module looks like this (ASSUMED) |
+| Reading `FFE1` | gives its own Bluetooth address, no state (SEEN) |
+| By itself | it says nothing in 22 s when nobody asks and nobody touches it (SEEN) |
+| Orders | the radio does not confirm them, since there is only "without response" (SEEN). So only a word of the unit can (ASSUMED that it gives one) |
+| Commands, serial number, lock | not known |
+
 ## Finding the commands
 
 Use only your own unit, parked. Recordings and lists can hold the serial number and what the phone said to

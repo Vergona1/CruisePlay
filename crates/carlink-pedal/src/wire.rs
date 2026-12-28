@@ -219,10 +219,11 @@ pub fn real() -> Option<Arc<dyn Wire>> {
     None
 }
 
-/// ASSUMED: the name a real unit sends out was not seen yet. A device whose name does not
-/// speak of a pedal is not shown when a unit is added.
+/// SEEN: one real unit calls itself "PDLCommander". ASSUMED: others may write the word out.
+/// A device with another name is not shown when a unit is added.
 pub fn looks_like_a_unit(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("pedal")
+    let name = name.to_ascii_lowercase();
+    name.starts_with("pdl") || name.contains("pedal")
 }
 
 #[cfg(test)]
@@ -262,7 +263,9 @@ mod tests {
 
     #[test]
     fn only_likely_devices_are_shown() {
-        assert!(looks_like_a_unit("PEDAL COMMANDER"));
+        for unit in ["PDLCommander", "PEDAL COMMANDER"] {
+            assert!(looks_like_a_unit(unit), "{unit}");
+        }
         for other in ["", "Alex's iPhone", "TV", "PC-7"] {
             assert!(!looks_like_a_unit(other), "{other}");
         }
