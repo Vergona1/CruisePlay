@@ -802,6 +802,9 @@ enum Question {
         number: String,
         name: Option<String>,
         contact: Option<String>,
+        /// `CallState::phone` of the phone it was asked for. The call is made there or not
+        /// at all.
+        phone: u64,
     },
     Report(ReportKind),
     /// The name of the app, or [`ALL_APPS`].
@@ -1712,14 +1715,17 @@ impl CarTools {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        if confirmed && let Some((number, name)) = self.take_agreed_call(contact, number_arg) {
-            self.deps.telephony.dial(&number).await?;
+        if confirmed && let Some((number, name, phone)) = self.take_agreed_call(contact, number_arg)
+        {
+            self.dial_from(phone, &number).await?;
             return Ok(ok_with(json!({
                 "dialed": true,
                 "name": name,
             })));
         }
 
+        // Before the search: when another phone comes meanwhile, nobody is called.
+        let phone = self.deps.telephony.call_state().await?.phone;
         let (number, name, alternatives) = match number_arg {
             Some(n) => (n.to_string(), None, Vec::new()),
             None => {
@@ -1746,7 +1752,7 @@ impl CarTools {
         check_number(&number)?;
 
         if !self.cfg.assistant.tools.confirm_calls {
-            self.deps.telephony.dial(&number).await?;
+            self.dial_from(phone, &number).await?;
             return Ok(ok_with(json!({"dialed": true, "name": name})));
         }
 
@@ -1754,6 +1760,7 @@ impl CarTools {
             number: number.clone(),
             name: name.clone(),
             contact: contact.map(str::to_string),
+            phone,
         }));
         Ok(ok_with(json!({
             "needs_confirmation": true,
@@ -1766,13 +1773,26 @@ impl CarTools {
         })))
     }
 
-    /// The number and name of the call the driver has agreed to, when `contact` or `number`
-    /// matches it ([`take_agreed`]).
+    /// Dials on this phone. When it is not in use any more, nobody is called: another phone
+    /// may know somebody else by that name.
+    async fn dial_from(&self, phone: u64, number: &str) -> ServiceResult<()> {
+        let telephony = &self.deps.telephony;
+        let now = telephony.call_state().await?;
+        if now.phone != phone {
+            return Err(ServiceError::denied(
+                "that phone is not in use any more, so nobody was called; ask again who to call",
+            ));
+        }
+        telephony.dial_from(phone, number).await
+    }
+
+    /// The number, the name and the phone of the call the driver has agreed to, when
+    /// `contact` or `number` matches it ([`take_agreed`]).
     fn take_agreed_call(
         &self,
         wanted_contact: Option<&str>,
         wanted_number: Option<&str>,
-    ) -> Option<(String, Option<String>)> {
+    ) -> Option<(String, Option<String>, u64)> {
         let agreed = take_agreed(&mut lock(&self.pending), |asked| match asked {
             Question::Call {
                 number, contact, ..
@@ -1787,7 +1807,12 @@ impl CarTools {
             Question::Report(_) | Question::Restart(_) => false,
         });
         match agreed {
-            Some(Question::Call { number, name, .. }) => Some((number, name)),
+            Some(Question::Call {
+                number,
+                name,
+                phone,
+                ..
+            }) => Some((number, name, phone)),
             _ => None,
         }
     }

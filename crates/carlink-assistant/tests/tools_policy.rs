@@ -744,6 +744,38 @@ async fn a_yes_in_a_later_turn_dials_once_and_a_different_contact_does_not() {
     assert_eq!(r.phone.dialed().len(), 1);
 }
 
+#[tokio::test]
+async fn a_question_belongs_to_the_phone_it_was_asked_for() {
+    for phones in [[7, 8], [8, 7]] {
+        let r = rig(Config::default(), false);
+        let is_in_use = |phone| {
+            let mut state = r.phone.state.lock().unwrap();
+            (state.phone, state.phone_connected) = (phone, true);
+        };
+        let ask = async |confirmed| {
+            let args = json!({"contact": "Alice", "confirmed": confirmed});
+            r.tools.invoke("phone_call", &args).await
+        };
+        is_in_use(phones[0]);
+        r.tools.begin_user_turn("call Alice");
+        ask(false).await;
+        r.tools.reply_heard();
+        is_in_use(phones[1]);
+        r.tools.begin_user_turn("yes");
+        let said = ask(true).await.to_string();
+        assert!(said.contains("so nobody was called"), "{said}");
+        // The first phone is back, but the question is gone.
+        is_in_use(phones[0]);
+        assert!(ask(true).await.to_string().contains("needs_confirmation"));
+        assert!(r.phone.dialed().is_empty());
+        // Asked anew it works.
+        r.tools.reply_heard();
+        r.tools.begin_user_turn("yes");
+        ask(true).await;
+        assert_eq!(r.phone.dialed().len(), 1);
+    }
+}
+
 /// Asks for Alice, plays the read-back if `heard`, and lets the driver say `turns`. The model
 /// then claims that the driver has agreed.
 async fn dialed_after(heard: bool, turns: &[&str]) -> bool {
