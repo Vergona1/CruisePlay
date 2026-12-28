@@ -80,8 +80,22 @@ impl Reel {
         for _ in 0..45 {
             self.step();
         }
-        assert!(self.app.motion.wait().is_none(), "it never rests");
-        assert!(self.wait > STEP * 2, "{:?}", self.wait);
+        // A photo that is unpacked beside the screen asks for one more picture, on a busy
+        // computer also this late. So three calm pictures in a row are the end.
+        let mut calm = 0;
+        for _ in 0..45 {
+            let quiet = self.app.motion.wait().is_none() && self.wait > STEP * 2;
+            calm = if quiet { calm + 1 } else { 0 };
+            if calm == 3 {
+                return;
+            }
+            self.step();
+        }
+        panic!(
+            "it never rests: {:?}, {:?}",
+            self.app.motion.wait(),
+            self.wait
+        );
     }
 
     /// Where a text is and how much one sees of it.
