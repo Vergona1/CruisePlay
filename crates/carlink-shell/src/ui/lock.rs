@@ -182,6 +182,8 @@ enum Keys {
     Rest,
     /// No PIN is needed: one button.
     Button,
+    /// The PIN was right and the unit is not here: a button that opens without it.
+    Alone,
     /// Nothing here can open it.
     None,
 }
@@ -221,11 +223,16 @@ fn says(status: &PedalLockStatus, wrong: bool, connected: bool) -> Says {
                 false,
                 rests(status),
             ),
-            Some(_) => of("Unlocking", SILENT, true, rests(status)),
+            // The daemon knows why: another unit is a different matter than a silent one.
+            Some(why) if status.can_open_alone => of("Unlocking", why, true, Keys::Alone),
+            Some(why) => of("Unlocking", why, true, rests(status)),
         };
     }
     if status.reset_by_card {
-        let words = trouble.unwrap_or("The PIN was reset with the card");
+        let lost = status.curve_lost.then_some(CURVE_LOST);
+        let words = trouble
+            .or(lost)
+            .unwrap_or("The PIN was reset with the card");
         return of(title, words, trouble.is_some(), Keys::Button);
     }
     if !status.has_pin {
@@ -242,7 +249,9 @@ fn says(status: &PedalLockStatus, wrong: bool, connected: bool) -> Says {
     if let Some(trouble) = trouble.filter(|_| !wrong) {
         return of(title, trouble, true, Keys::Live);
     }
-    let words = if off {
+    let words = if status.curve_lost {
+        CURVE_LOST
+    } else if off {
         "Enter your PIN to enable it"
     } else {
         "The pedal may be disabled. Enter your PIN"
@@ -250,8 +259,8 @@ fn says(status: &PedalLockStatus, wrong: bool, connected: bool) -> Says {
     of(title, words, false, Keys::Live)
 }
 
-const SILENT: &str = "The pedal unit does not answer. The button on it also enables the pedal";
-const NO_PIN: &str = "No PIN is set here. Press the button on the pedal unit";
+const NO_PIN: &str = "The PIN was lost. Reset it with the card, or try the button on the unit";
+const CURVE_LOST: &str = "The saved curve was lost. Unlocking gives the pedal a plain one";
 
 /// Whether the daemon hears this command while it is shut. The others are not even sent.
 fn is_heard(command: &ShellCommand) -> bool {
@@ -259,7 +268,9 @@ fn is_heard(command: &ShellCommand) -> bool {
         ShellCommand::Hello { .. } | ShellCommand::Ping => true,
         ShellCommand::PedalLock(command) => matches!(
             command,
-            PedalLockCommand::Disarm { .. } | PedalLockCommand::StopTrying
+            PedalLockCommand::Disarm { .. }
+                | PedalLockCommand::StopTrying
+                | PedalLockCommand::OpenAlone
         ),
         ShellCommand::ScreenChanged { app } => *app == carlink_core::AppId::Home,
         _ => false,
@@ -322,7 +333,7 @@ impl ShellApp {
             } else {
                 self.lock.opened = Some(now_ms);
                 self.lock.since = None;
-                self.open_after_lock();
+                self.open_after_lock(now_ms);
             }
         }
         if !shut && self.state.ready() {
@@ -344,7 +355,7 @@ impl ShellApp {
         }
         let works = matches!(
             self.state.pedal_lock.step,
-            LockStep::Unlocking | LockStep::Locking | LockStep::Proving
+            LockStep::Unlocking | LockStep::Locking | LockStep::Proving | LockStep::Restoring
         );
         self.lock.works = works.then(|| self.lock.works.unwrap_or(now_ms));
         let reduced = self.motion.reduced();
@@ -411,9 +422,11 @@ impl ShellApp {
     }
 
     /// The daemon tells its whole state again; we tell ours.
-    fn open_after_lock(&mut self) {
+    fn open_after_lock(&mut self, now_ms: u64) {
         self.forget_daemon();
         self.state.toasts.clear();
+        // This one is no leftover: it says how it was opened.
+        self.state.tell_lock_note(now_ms);
     }
 
     /// A finger does not reach what is below the page while that goes, and one that was
@@ -528,12 +541,15 @@ impl ShellApp {
         let words = [left, WORDS_TOP - up];
         centred(pen, words, &says.words, (BODY, false), ink, (room, 3));
         if status.made_up {
-            let foot = [left, 812.0];
+            // Below the button, if there is one.
+            let foot = [left, if status.has_pin { 812.0 } else { 846.0 }];
             let ink = pen.p.text_dim;
             let words = "Simulated pedal unit";
             centred(pen, foot, words, (MIN_TEXT, false), ink, (WORDS_ROOM, 1));
         }
 
+        // Two lines of words have room above it.
+        let below = WORDS_TOP - up + 100.0;
         match says.keys {
             Keys::Live | Keys::Rest => {
                 // Taken for a moment only, while the PIN is looked at: they stay bright.
@@ -552,10 +568,26 @@ impl ShellApp {
                 }
             }
             Keys::Button => {
-                let r = area(right - 200.0, WORDS_TOP - up + 82.0, 400.0, 108.0);
-                if enable_button(pen, r) && !deaf {
+                let r = area(right - 200.0, below, 400.0, 108.0);
+                if one_button(pen, r, "pad-enable", "Enable pedal") && !deaf {
                     let command = PedalLockCommand::Disarm { pin: None };
                     self.send(ShellCommand::PedalLock(command));
+                }
+            }
+            Keys::Alone => {
+                // Without a PIN the sign stands in the middle.
+                let y = if status.has_pin {
+                    let ink = pen.p.text;
+                    let top = [right, SIGN_CY - 78.0];
+                    let words = "The PIN is right. The pedal may stay disabled";
+                    centred(pen, top, words, (BODY, false), ink, (520.0, 2));
+                    SIGN_CY + 58.0
+                } else {
+                    below
+                };
+                let r = area(right - 270.0, y, 540.0, 108.0);
+                if one_button(pen, r, "pad-alone", "Open without the pedal") && !deaf {
+                    self.send(ShellCommand::PedalLock(PedalLockCommand::OpenAlone));
                 }
             }
             Keys::None => {}
@@ -594,23 +626,15 @@ impl ShellApp {
     }
 }
 
-/// The one button when no PIN is needed.
-fn enable_button(pen: &Pen<'_>, r: Rect) -> bool {
-    let response = pen.hit(r, "pad-enable");
+/// The one button when there is nothing to type.
+fn one_button(pen: &Pen<'_>, r: Rect, salt: &str, words: &str) -> bool {
+    let response = pen.hit(r, salt);
     let radius = r.height() / 2.0;
     let (fill, ink) = (pen.p.text, pen.p.background);
     pen.fill(r, radius, fill);
     pen.press_on(r, radius, &response, fill);
     let c = r.center();
     let middle = egui::Align2::CENTER_CENTER;
-    pen.text(
-        c.x,
-        c.y,
-        middle,
-        "Enable pedal",
-        CONTROL,
-        ink,
-        r.width() - 60.0,
-    );
+    pen.text(c.x, c.y, middle, words, CONTROL, ink, r.width() - 60.0);
     response.clicked()
 }

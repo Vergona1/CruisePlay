@@ -526,7 +526,7 @@ impl ShellState {
                 self.last_disconnect = None;
             }
             ShellEvent::Link(status) => self.link = status,
-            ShellEvent::PedalLock(status) => self.on_pedal_lock(status),
+            ShellEvent::PedalLock(status) => self.on_pedal_lock(status, now_ms),
             ShellEvent::Intro(step) => self.intro.push(step),
             ShellEvent::Display { display } => self.display = Some(display),
             ShellEvent::NightMode { night } => self.night = night,
@@ -722,7 +722,7 @@ impl ShellState {
     }
 
     /// The status tells the end of a wish by itself: the step goes back to nothing.
-    fn on_pedal_lock(&mut self, status: carlink_core::PedalLockStatus) {
+    fn on_pedal_lock(&mut self, status: carlink_core::PedalLockStatus, now_ms: u64) {
         use carlink_core::LockStep;
         let was = std::mem::replace(&mut self.pedal_lock, status);
         self.pedal_lock_known = true;
@@ -732,6 +732,16 @@ impl ShellState {
                 Some(why) => crate::ui::lock::LockAnswer::Refused(why.clone()),
                 None => crate::ui::lock::LockAnswer::Done,
             });
+        }
+        if self.pedal_lock.note != was.note {
+            self.tell_lock_note(now_ms);
+        }
+    }
+
+    /// A notice about the pedal that the owner should not have to look for.
+    pub(crate) fn tell_lock_note(&mut self, now_ms: u64) {
+        if let Some(note) = self.pedal_lock.note.filter(|_| !self.pedal_lock.shut) {
+            self.push_toast(ToastLevel::Warning, note.words().into(), now_ms);
         }
     }
 

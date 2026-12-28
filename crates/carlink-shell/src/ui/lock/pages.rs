@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use carlink_core::{
-    LockAbility, LockStep, PedalLockCommand, PedalLockStatus, ShellCommand, UnitLock,
+    LockAbility, LockNote, LockStep, PedalLockCommand, PedalLockStatus, ShellCommand, UnitLock,
 };
 use egui::{Align2, Color32};
 
@@ -148,6 +148,7 @@ impl ShellApp {
         match status.ability {
             LockAbility::None => "Not possible",
             LockAbility::Unknown => "Not known yet",
+            _ if status.unit == UnitLock::Locked => "Pedal disabled",
             _ if !status.has_pin => "No PIN",
             _ => "Ready",
         }
@@ -286,6 +287,15 @@ impl ShellApp {
             } else if status.step == LockStep::Proving {
                 let end = End::Value("Trying…");
                 group.row(pen, "Trial", Some(hint), end, false);
+            } else if status.step == LockStep::Restoring {
+                let end = End::Value("Putting back…");
+                group.row(pen, "Trial", Some(hint), end, false);
+            } else if status.note == Some(LockNote::TrialCurve) {
+                let hint = Some("It broke off. In Park the own curve can be put back");
+                if group.button(pen, None, "Trial", hint, Button::Does("Put back")) {
+                    let command = PedalLockCommand::RestoreCurve;
+                    a.push(UiAction::Send(ShellCommand::PedalLock(command)));
+                }
             } else {
                 let hint = Some("Once, in Park. Its curve is changed a little and put back");
                 if group.button(pen, None, "Trial", hint, Button::Does("Try")) {
@@ -330,7 +340,8 @@ impl ShellApp {
         let ground = if can { 1.0 } else { 0.45 };
         pen.fill(r, radius, p.key.gamma_multiply(ground));
         let mut ink = if can { p.text } else { p.text_dim };
-        let mut words = if busy {
+        // Nothing else may look as if the pedal was being locked.
+        let mut words = if status.step == LockStep::Locking {
             "Locking…"
         } else {
             "Hold to lock the pedal"
@@ -378,11 +389,14 @@ impl ShellApp {
             (trouble.clone(), p.warning)
         } else if let Some(wait) = wait {
             (format!("Too many wrong PINs. {wait}"), p.text_dim)
+        } else if let Some(note) = status.note {
+            (note.words().to_owned(), p.warning)
         } else if let Some(why) = why {
             (why.to_owned(), p.text_dim)
         } else {
-            let does = "The gas pedal stops working and CruisePlay locks. Your PIN or the \
-                        button on the pedal unit brings both back";
+            // Nobody has seen yet that the button on the unit does it too.
+            let does =
+                "The gas pedal stops working and CruisePlay locks. Your PIN brings both back";
             (does.to_owned(), p.text_dim)
         };
         let room = (whole.width() - 80.0, 3);

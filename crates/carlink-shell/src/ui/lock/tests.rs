@@ -2,8 +2,8 @@
 //! the demo.
 
 use carlink_core::{
-    CallState, CallStatus, IntroStep, PedalLockCommand, PedalLockStatus, PedalPin, ShellCommand,
-    ShellEvent, ToastLevel,
+    CallState, CallStatus, IntroStep, LockNote, PedalLockCommand, PedalLockStatus, PedalPin,
+    ShellCommand, ShellEvent, ToastLevel,
 };
 use egui::epaint::ClippedShape;
 use egui::{Event, PointerButton, Pos2, Shape, pos2};
@@ -18,7 +18,7 @@ use crate::ui::testing::take_targets;
 const SIZES: [(u32, u32); 2] = [(1334, 882), (1920, 882)];
 
 /// Every page while it is locked.
-const SHUT: [&str; 11] = [
+const SHUT: [&str; 14] = [
     "lock",
     "lock-alone",
     "lock-wrong",
@@ -26,6 +26,9 @@ const SHUT: [&str; 11] = [
     "lock-wait-long",
     "lock-unlocks",
     "lock-silent",
+    "lock-other",
+    "lock-other-open",
+    "lock-curve-lost",
     "lock-gave-up",
     "lock-unsure",
     "lock-no-pin",
@@ -318,7 +321,7 @@ fn all_words_have_room_and_only_the_button_opens_without_a_pin() {
             let count = targets(&mut stage).len();
             let want = match name {
                 "lock-no-pin" => 0,
-                "lock-reset" => 1,
+                "lock-reset" | "lock-other-open" => 1,
                 _ => 12,
             };
             assert_eq!(count, want, "{name}");
@@ -447,4 +450,130 @@ fn the_button_locks_only_when_it_is_held_and_the_pin_is_right() {
     stage.app.tick_demo_lock();
     stage.draw(vec![]);
     assert!(stage.app.is_locked());
+}
+
+#[test]
+fn while_it_unlocks_the_page_says_what_the_daemon_knows() {
+    let other = "Another pedal unit is connected";
+    for name in ["lock-other", "lock-other-open"] {
+        let mut stage = Stage::new(SIZES[1], |app| app.still_demo());
+        stage.app.show_lock_page(name);
+        assert!(has(&stage.draw(vec![]), other), "{name}");
+    }
+    let mut stage = Stage::new(SIZES[0], |app| {
+        app.show_lock_page("lock-other-open");
+    });
+    assert!(has(&stage.draw(vec![]), "may stay disabled"));
+    stage.app.sent.clear();
+    tap(&mut stage, "pad-alone");
+    let open = ShellCommand::PedalLock(PedalLockCommand::OpenAlone);
+    assert_eq!(stage.app.sent.first(), Some(&open));
+}
+
+#[test]
+fn a_button_below_the_words_never_covers_them() {
+    let lost = PedalLockStatus {
+        curve_lost: true,
+        made_up: true,
+        ..special("lock-reset").expect("a state")
+    };
+    let alone = PedalLockStatus {
+        reset_by_card: true,
+        has_pin: false,
+        made_up: true,
+        ..special("lock-other-open").expect("a state")
+    };
+    for size in SIZES {
+        for status in [&lost, &alone] {
+            let mut stage = Stage::new(size, |app| app.still_demo());
+            stage.app.state.pedal_lock = status.clone();
+            stage.draw(vec![]);
+            let all = targets(&mut stage);
+            let [(button, _)] = &all[..] else {
+                panic!("{all:?}");
+            };
+            let inside = ["Enable pedal", "Open without the pedal"];
+            for shape in stage.draw(vec![]) {
+                if let Shape::Text(text) = &shape.shape
+                    && !inside.contains(&&*text.galley.job.text)
+                {
+                    let r = text.visual_bounding_rect();
+                    assert!(!r.intersects(*button), "{}", text.galley.job.text);
+                    assert!(r.max.y <= size.1 as f32, "{}", text.galley.job.text);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_trial_does_not_look_like_locking() {
+    for size in [SIZES[0], SIZES[1], (800, 480), (1920, 720)] {
+        for (name, says) in [
+            ("pedal-lock-trial", "Trying"),
+            ("pedal-lock-cut", "Put its own one back"),
+            ("pedal-lock-elsewhere", "says that the pedal is disabled"),
+        ] {
+            let mut stage = Stage::new(size, |app| app.still_demo());
+            stage.app.show_lock_page(name);
+            let shapes = stage.draw(vec![]);
+            assert!(!has(&shapes, "Locking"), "{name}");
+            assert!(has(&shapes, "Hold to lock"), "{name}");
+            assert!(has(&shapes, says), "{name}");
+            let cut = words(&shapes).into_iter().find(|(_, cut)| *cut);
+            assert_eq!(cut, None, "{size:?} {name}");
+        }
+    }
+    let mut stage = settings();
+    stage.app.show_lock_page("pedal-lock");
+    stage.app.state.pedal_lock.step = carlink_core::LockStep::Locking;
+    assert!(has(&stage.draw(vec![]), "Locking"));
+}
+
+#[test]
+fn a_trial_that_broke_off_has_a_button_for_just_that() {
+    let mut stage = settings();
+    stage.app.show_lock_page("pedal-lock-cut");
+    stage.app.sent.clear();
+    tap(&mut stage, "Trial");
+    let restore = ShellCommand::PedalLock(PedalLockCommand::RestoreCurve);
+    assert_eq!(stage.app.sent.first(), Some(&restore));
+}
+
+#[test]
+fn a_note_about_the_pedal_is_told_once_also_when_it_opens() {
+    let note = LockNote::OpenedAlone;
+    let open = PedalLockStatus {
+        note: Some(note),
+        ..special("pedal-lock").expect("a state")
+    };
+    let mut stage = locked(SIZES[0]);
+    for _ in 0..2 {
+        stage.app.show_event(ShellEvent::PedalLock(open.clone()));
+        stage.draw(vec![]);
+        assert!(!stage.app.is_locked());
+        assert_eq!(stage.app.state.toasts.len(), 1);
+    }
+    // Each of them has room in the lines of a notice, on the small screen too.
+    for note in [
+        LockNote::OpenedAlone,
+        LockNote::LockedElsewhere,
+        LockNote::TrialCurve,
+        LockNote::PlainCurve,
+    ] {
+        stage.app.state.toasts.clear();
+        stage.app.state.pedal_lock.note = Some(note);
+        stage.app.state.tell_lock_note(0);
+        let lines = words(&stage.draw(vec![]));
+        let shown: Vec<_> = lines.into_iter().map(|(words, _)| words).collect();
+        assert!(shown.join(" ").contains(note.words()), "{shown:?}");
+    }
+}
+
+#[test]
+fn before_it_locks_only_the_pin_is_promised_as_the_way_back() {
+    let mut stage = settings();
+    stage.app.show_lock_page("pedal-lock");
+    let shapes = stage.draw(vec![]);
+    assert!(has(&shapes, "Your PIN brings both back") && !has(&shapes, "button"));
 }
