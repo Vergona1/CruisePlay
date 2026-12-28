@@ -778,7 +778,9 @@ fn build_definitions() -> Vec<ToolDef> {
             Group::Vehicle,
             "Set or read the throttle controller at the gas pedal, such as \"sport mode\" or \
              \"a bit more sensitive\". Without arguments it only reports. Give level or \
-             more_sensitive, not both. It is done only when the result says so.",
+             more_sensitive, not both. It is done only when the result says so. With on false \
+             the unit is off, the vehicle responds as from the factory, and only the driver can \
+             switch it on, at the unit.",
             pedal_schema(None),
         ),
         t(
@@ -1364,6 +1366,8 @@ impl CarTools {
         let name = |mode: PedalMode| unit.map_or(mode.name(), |unit| unit.mode_name(mode));
         Ok(ok_with(json!({
             "changed": changed,
+            // `null`: the unit has not told it.
+            "on": status.on,
             "mode": status.mode.map(name),
             "level": status.level.map(PedalLevel::get),
             // Something asked for on the screen may still be on its way.

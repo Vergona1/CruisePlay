@@ -2,6 +2,7 @@
 //! Tool policy: motion gates, the phone read-back, argument validation, the bridge's
 //! refusals and timeouts. Services are in-memory fakes that record what the car asked for.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +27,7 @@ use carlink_core::shutdown::ShutdownHandle;
 use carlink_core::time::Stamp;
 use carlink_core::vehicle::{DataSource, VehicleBus, VehicleReading, VehicleSample};
 use carlink_core::{
-    AppId, PedalControl, PedalLevelWish, PedalLink, PedalMode, PedalStatus, PedalUnit,
+    AppId, PedalControl, PedalLevel, PedalLevelWish, PedalLink, PedalMode, PedalStatus, PedalUnit,
     ServiceError, ServiceResult,
 };
 use serde_json::{Value, json};
@@ -484,9 +485,10 @@ fn rig_with(cfg: Config, music: FakeMusic) -> Rig {
     rig_and_pedal(cfg, music, FakePedal::default())
 }
 
-/// A pedal unit that takes every wish, or is away.
+/// A pedal unit that takes every wish, or is away or off. Like the real one it has a level
+/// of its own for each mode, and steps count from that one.
 #[derive(Default)]
-struct FakePedal(Mutex<PedalStatus>);
+struct FakePedal(Mutex<PedalStatus>, Mutex<HashMap<PedalMode, PedalLevel>>);
 
 #[async_trait]
 impl PedalControl for FakePedal {
@@ -503,21 +505,30 @@ impl PedalControl for FakePedal {
         if status.link != PedalLink::Ready {
             return Err(ServiceError::unavailable("the unit is away"));
         }
+        if status.on == Some(false) {
+            return Err(ServiceError::unavailable("the unit is off"));
+        }
         status.mode = mode.or(status.mode);
-        let before = status.level.unwrap_or_default();
-        status.level = Some(match level {
+        let mut levels = self.1.lock().unwrap();
+        let own = levels.entry(status.mode.unwrap()).or_default();
+        *own = match level {
             Some(PedalLevelWish::To(to)) => to,
-            Some(PedalLevelWish::By(by)) => before.step(by),
-            None => before,
-        });
+            Some(PedalLevelWish::By(by)) => own.step(by),
+            None => *own,
+        };
+        status.level = Some(*own);
         Ok(status.clone())
     }
 }
 
 fn pedal_unit(link: PedalLink) -> FakePedal {
-    FakePedal(Mutex::new(PedalStatus {
+    let levels = [(PedalMode::SportPlus, -3), (PedalMode::City, 2)];
+    let levels = levels.map(|(mode, level)| (mode, PedalLevel::new(level).unwrap()));
+    let status = PedalStatus {
         link,
         mode: Some(PedalMode::City),
+        level: PedalLevel::new(2),
+        on: Some(true),
         units: vec![PedalUnit {
             id: 1,
             name: "Truck".into(),
@@ -526,7 +537,8 @@ fn pedal_unit(link: PedalLink) -> FakePedal {
             mode_names: [(PedalMode::Eco, "Snow".to_owned())].into(),
         }],
         ..PedalStatus::default()
-    }))
+    };
+    FakePedal(Mutex::new(status), Mutex::new(levels.into()))
 }
 
 #[tokio::test]
@@ -546,7 +558,8 @@ async fn the_pedal_unit_is_set_by_voice_only_when_there_is_one() {
     assert_eq!(done["mode"], json!("Sport+"), "{done}");
     assert_eq!(
         (&done["changed"], &done["level"]),
-        (&json!(true), &json!(1))
+        (&json!(true), &json!(-2)),
+        "one more than its own level, not than that of the mode before"
     );
     let done = call(json!({"mode": "eco", "level": -2})).await;
     assert_eq!(
@@ -564,6 +577,23 @@ async fn the_pedal_unit_is_set_by_voice_only_when_there_is_one() {
     ] {
         assert_eq!(kind_of(&call(bad).await), "invalid_argument");
     }
+
+    let off = pedal_unit(PedalLink::Ready);
+    {
+        let mut status = off.0.lock().unwrap();
+        (status.on, status.mode, status.level) = (Some(false), None, None);
+    }
+    let off = rig_and_pedal(Config::default(), FakeMusic::default(), off);
+    let told = off.tools.invoke("pedal_mode", &json!({})).await;
+    assert_eq!(
+        (&told["on"], &told["mode"], &told["changed"]),
+        (&json!(false), &Value::Null, &json!(false))
+    );
+    let told = off
+        .tools
+        .invoke("pedal_mode", &json!({"mode": "sport"}))
+        .await;
+    assert_eq!(kind_of(&told), "unavailable");
 
     let away = with(PedalLink::Gone);
     for args in [json!({}), json!({"mode": "sport"})] {
