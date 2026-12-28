@@ -54,6 +54,8 @@ struct Record<'a> {
     sent: bool,
     kind: Kind,
     data: &'a [u8],
+    /// The phone kept only the beginning of it.
+    short: bool,
 }
 
 fn be32(bytes: &[u8], at: usize) -> Option<u32> {
@@ -93,12 +95,13 @@ fn btsnoop(mut rest: &[u8], file_kind: u32) -> (Vec<Record<'_>>, bool) {
     let mut out = Vec::new();
     while !rest.is_empty() {
         let head = (|| {
+            let whole = be32(rest, 0)? as usize;
             let len = be32(rest, 4)? as usize;
             let flags = be32(rest, 8)?;
             let time = i64::from_be_bytes(rest.get(16..24)?.try_into().ok()?);
-            Some((len, flags, time))
+            Some((len, len < whole, flags, time))
         })();
-        let Some((len, flags, time)) = head else {
+        let Some((len, short, flags, time)) = head else {
             return (out, true);
         };
         let Some(data) = (len <= LONGEST).then(|| rest.get(24..24 + len)).flatten() else {
@@ -132,6 +135,7 @@ fn btsnoop(mut rest: &[u8], file_kind: u32) -> (Vec<Record<'_>>, bool) {
                 sent,
                 kind,
                 data,
+                short,
             });
         }
     }
@@ -165,6 +169,7 @@ fn packet_logger(mut rest: &[u8], little: bool) -> (Vec<Record<'_>>, bool) {
             sent,
             kind,
             data,
+            short: false,
         });
     }
     (out, false)
@@ -217,6 +222,9 @@ pub enum Word {
     Indicate,
     /// The device refuses; the byte says why.
     Error,
+    /// Something was said here, but the recording has only a part of it, or not even
+    /// which kind it was. Its content is not shown.
+    Cut,
 }
 
 impl Word {
@@ -233,6 +241,7 @@ impl Word {
             Self::Notify => "notify",
             Self::Indicate => "indicate",
             Self::Error => "error",
+            Self::Cut => "CUT",
         }
     }
 }
@@ -293,6 +302,8 @@ pub struct Report {
     pub places: BTreeMap<u16, Place>,
     /// The file ends in the middle of a packet, or is damaged from there on.
     pub cut: bool,
+    /// So many messages are only [`Word::Cut`]: a command may be missing from the list.
+    pub missing: usize,
 }
 
 /// Follows which handle of the radio is which connection.
@@ -385,18 +396,25 @@ impl Links {
     }
 }
 
-/// Goes through a file. `message` gets every whole message of the Attribute Protocol of a
-/// connection that `wants`; of the others only their number is known.
+/// What was begun of a message, and when.
+struct Part {
+    at_ms: i64,
+    bytes: Vec<u8>,
+}
+
+/// Goes through a file. `message` gets every message of the Attribute Protocol of a
+/// connection that `wants`, and whether it is whole; of the others only their number is
+/// known.
 fn walk(
     file: &[u8],
     wants: impl Fn(usize) -> bool,
-    mut message: impl FnMut(usize, i64, bool, &[u8]),
+    mut message: impl FnMut(usize, i64, bool, &[u8], bool),
 ) -> Result<(Vec<Connection>, bool), CaptureError> {
     let (records, cut) = records(file)?;
     let begin = records.first().map_or(0, |r| r.at_us);
     let mut links = Links::default();
     // What was begun, for each connection and direction.
-    let mut parts: HashMap<(usize, bool), Vec<u8>> = HashMap::new();
+    let mut parts: HashMap<(usize, bool), Part> = HashMap::new();
     for record in &records {
         let at_ms = record.at_us.saturating_sub(begin) / 1000;
         if record.kind == Kind::Event {
@@ -411,6 +429,8 @@ fn walk(
         let (handle, begins) = (head & 0x0fff, (head >> 12) & 3 != 1);
         // The channel stands in the first part.
         let is_att = begins && le16(body, 2) == Some(ATT);
+        // Not even the channel is there: it may have been a command.
+        let nameless = begins && body.len() < 4 && (record.short || body.len() < usize::from(len));
         let number = match links.open.get(&handle) {
             Some(Some(number)) => *number,
             Some(None) => continue,
@@ -425,22 +445,31 @@ fn walk(
             continue;
         }
         let key = (number, record.sent);
-        if is_att {
-            parts.insert(key, body.to_vec());
-        } else if begins {
-            // Another channel.
-            parts.remove(&key);
+        if begins {
+            // What was there before never became whole.
+            if let Some(Part { at_ms, bytes }) = parts.remove(&key) {
+                message(number, at_ms, record.sent, &bytes[4..], false);
+            }
+            if nameless {
+                message(number, at_ms, record.sent, &[], false);
+            } else if is_att {
+                let bytes = body.to_vec();
+                parts.insert(key, Part { at_ms, bytes });
+            }
         } else if let Some(part) = parts.get_mut(&key) {
-            part.extend_from_slice(body);
+            part.bytes.extend_from_slice(body);
         }
-        let whole = parts.get(&key).and_then(|part| {
-            let len = usize::from(le16(part, 0)?);
-            part.get(4..4 + len).map(<[u8]>::to_vec)
+        let whole = parts.get(&key).and_then(|Part { bytes, .. }| {
+            let len = usize::from(le16(bytes, 0)?);
+            bytes.get(4..4 + len).map(<[u8]>::to_vec)
         });
         if let Some(whole) = whole {
             parts.remove(&key);
-            message(number, at_ms, record.sent, &whole);
+            message(number, at_ms, record.sent, &whole, true);
         }
+    }
+    for ((number, sent), Part { at_ms, bytes }) in parts {
+        message(number, at_ms, sent, &bytes[4..], false);
     }
     let Links { names, mut all, .. } = links;
     for link in &mut all {
@@ -451,7 +480,7 @@ fn walk(
 
 /// The connections in a file, to choose one. Nothing of what was said is read.
 pub fn connections(file: &[u8]) -> Result<Vec<Connection>, CaptureError> {
-    walk(file, |_| false, |_, _, _, _| {}).map(|(all, _)| all)
+    walk(file, |_| false, |_, _, _, _, _| {}).map(|(all, _)| all)
 }
 
 /// UUIDs as BlueZ writes them, short ones with four digits.
@@ -481,6 +510,28 @@ struct Asked {
 }
 
 impl Report {
+    /// Of a message in parts only its place is told, as far as that is there: half of a
+    /// command must not be taken for one.
+    fn hear_part(&mut self, asked: &mut Asked, at_ms: i64, sent: bool, pdu: &[u8]) {
+        self.missing += 1;
+        let handle = match pdu.first() {
+            Some(0x0a | 0x0c | 0x12 | 0x16 | 0x1b | 0x1d | 0x52 | 0xd2) => le16(pdu, 1),
+            _ => None,
+        };
+        if let Some(0x0a | 0x0c | 0x12) = pdu.first() {
+            // The answer to it belongs there.
+            asked.handle = handle;
+        }
+        self.lines.push(Line {
+            at_ms,
+            sent,
+            word: Word::Cut,
+            handle,
+            uuid: None,
+            bytes: Vec::new(),
+        });
+    }
+
     fn hear(&mut self, asked: &mut Asked, at_ms: i64, sent: bool, pdu: &[u8]) -> Option<()> {
         let (&code, p) = pdu.split_first()?;
         let handle = le16(p, 0);
@@ -572,11 +623,18 @@ pub fn report(file: &[u8], chosen: &Chosen) -> Result<Report, CaptureError> {
     let (_, cut) = walk(
         file,
         |number| wanted.contains(&number),
-        |number, at_ms, sent, pdu| {
-            let _ = out.hear(asked.entry(number).or_default(), at_ms, sent, pdu);
+        |number, at_ms, sent, pdu, whole| {
+            let asked = asked.entry(number).or_default();
+            if whole {
+                let _ = out.hear(asked, at_ms, sent, pdu);
+            } else {
+                out.hear_part(asked, at_ms, sent, pdu);
+            }
         },
     )?;
     out.cut = cut;
+    // That one was not whole is known only later.
+    out.lines.sort_by_key(|line| line.at_ms);
     // The phone may have asked for them after the first message.
     for line in &mut out.lines {
         let place = line.handle.and_then(|handle| out.places.get(&handle));

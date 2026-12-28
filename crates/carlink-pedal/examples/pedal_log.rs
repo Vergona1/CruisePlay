@@ -48,6 +48,13 @@ fn run() -> Result<(), String> {
     if report.cut {
         println!("The file ends in the middle of a packet.");
     }
+    if report.missing > 0 {
+        println!(
+            "WARNING: {} messages are marked CUT: the recording has only a part of them. The \
+             list is not complete. Record again with the complete log, not the filtered one.",
+            report.missing
+        );
+    }
     println!("This list can hold the serial number of the unit: keep it private.");
     Ok(())
 }

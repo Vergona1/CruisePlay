@@ -277,3 +277,45 @@ fn a_connection_older_than_the_recording_can_be_chosen_by_its_number() {
     assert_eq!(old.lines.len(), 1);
     assert_eq!((&old.lines[0].bytes, &old.lines[0].uuid), (&vec![1], &None));
 }
+
+/// Android can keep only the beginning of a packet.
+#[test]
+fn a_message_that_was_kept_only_in_part_is_named() {
+    let long = [&[0x52, 3, 0][..], &[7; 30]].concat();
+    // Up to the channel, up to the handle, and up to the last byte but one. The first
+    // byte of a record says what it is, then come 4 of the radio and 4 of the channel.
+    for (kept, handle) in [(8, None), (12, Some(3)), (9 + 32, Some(3))] {
+        let mut t = Tape::new(Form::H4);
+        t.connect(0x41, UNIT);
+        t.att(0x41, true, &[0x52, 3, 0, 1]);
+        let begin = t.bytes.len();
+        t.att(0x41, true, &long);
+        let whole = t.bytes.len() - begin - 24;
+        t.bytes.truncate(begin + 24 + kept);
+        t.bytes[begin + 4..begin + 8].copy_from_slice(&(kept as u32).to_be_bytes());
+        assert!(kept < whole);
+        let last = report(&t.bytes, &unit()).unwrap();
+        assert_eq!((last.missing, last.cut), (1, false), "at the end, {kept}");
+        t.att(0x41, true, &[0x52, 3, 0, 2]);
+        let report = report(&t.bytes, &unit()).unwrap();
+        assert_eq!(report.missing, 1);
+        let lines: Vec<_> = report
+            .lines
+            .iter()
+            .map(|l| (l.word, &l.bytes[..]))
+            .collect();
+        let command = Word::WriteCommand;
+        let wanted = [(command, &[1][..]), (Word::Cut, &[]), (command, &[2])];
+        assert_eq!(lines, wanted, "{kept}");
+        assert_eq!(report.lines[1].handle, handle);
+        assert!(report.lines[1].to_string().contains("app  > CUT"));
+    }
+    // A part in the middle is not there.
+    let mut t = Tape::new(Form::Pklg { little: true });
+    t.connect(0x41, UNIT);
+    t.packet(2, true, &[0x41, 0, 9, 0, 33, 0, 4, 0, 0x52, 3, 0, 7, 7]);
+    t.att(0x41, true, &[0x52, 3, 0, 2]);
+    let report = report(&t.bytes, &unit()).unwrap();
+    assert_eq!((report.missing, report.lines.len()), (1, 2));
+    assert_eq!(report.lines[0].word, Word::Cut);
+}
