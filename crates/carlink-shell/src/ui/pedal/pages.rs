@@ -48,8 +48,8 @@ const MODES: [(PedalMode, &str, &str); 4] = [
     ),
 ];
 const ABOUT_WORDS: &str = "Each mode has nine steps from \u{2212}4 to +4. The engine gets no \
-                           stronger, it only answers your foot sooner. The curves are pictures \
-                           of that and not measured; the dashed line is the pedal without it.";
+                           stronger or weaker, only how it follows your foot changes. The \
+                           curves are pictures of that and nobody measured them.";
 
 /// Everything that helps, one line each.
 const HELP: [&str; 5] = [

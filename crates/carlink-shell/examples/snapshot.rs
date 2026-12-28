@@ -621,7 +621,7 @@ fn inter(path: &std::path::Path) -> std::io::Result<egui::FontDefinitions> {
 /// The pages that `ShellApp::show_page` knows.
 /// `toast` (two messages), `toast-app` (one over an app) and `unsure` (no clock, no
 /// internet) are made here.
-const PAGES: [&str; 141] = [
+const PAGES: [&str; 142] = [
     "home-pedal",
     "pedal",
     "pedal-eco",
@@ -636,6 +636,7 @@ const PAGES: [&str; 141] = [
     "pedal-searching",
     "pedal-connecting",
     "pedal-gone",
+    "pedal-music",
     "pedal-bluetooth",
     "pedal-refused",
     "pedal-new",

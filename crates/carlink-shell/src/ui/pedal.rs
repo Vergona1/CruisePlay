@@ -47,6 +47,9 @@ const CHIP: f32 = 96.0;
 const MAX_FAVOURITES: usize = 6;
 /// The line that the last words stand on.
 const FOOT: f32 = 842.0;
+/// The same for two lines.
+const FOOT_HIGH: f32 = 822.0;
+const FOOT_LOW: f32 = 864.0;
 /// An answer to "add this unit" that says nothing new is there after this long, ms.
 const ADDED_MS: u64 = 1_500;
 /// The search counts as begun for this long before the daemon has said so, ms.
@@ -114,6 +117,9 @@ pub(crate) struct PedalView {
     looks: Option<u64>,
     /// It has begun, so that its end can be told from its beginning.
     looked: bool,
+    /// The mode that was shown when the finger came down on this page. It is gone once
+    /// another one is shown: what the finger does then was meant for the mode before.
+    held: Option<PedalMode>,
     /// Where a finger that moves over the levels is.
     drag: Option<PedalLevel>,
     curve: Curve,
@@ -144,6 +150,15 @@ impl PedalView {
     /// The keyboard is on the page.
     pub(crate) fn typing(&self) -> bool {
         self.page.has_keyboard()
+    }
+
+    /// Remembers in which mode the finger came down. A drag ends with that mode.
+    fn follow_finger(&mut self, ui: &Ui, mode: Option<PedalMode>) {
+        if ui.input(|input| input.pointer.primary_pressed()) {
+            self.held = mode;
+        } else if self.held != mode {
+            (self.held, self.drag) = (None, None);
+        }
     }
 
     /// Nothing that was typed stays.
@@ -180,17 +195,21 @@ fn is_ready(status: &PedalStatus) -> bool {
 }
 
 /// What stands in place of the curve while nothing can be changed: a name for the state and
-/// a sentence, and whether it helps to add the unit again.
-fn state_words(status: &PedalStatus) -> (&'static str, String, bool) {
+/// a sentence, and the way out if there is one here.
+fn state_words(status: &PedalStatus) -> (&'static str, String, Option<Way>) {
     let trouble = || status.trouble.clone();
     if !status.commands_known {
         let words = "Your unit is saved. CruisePlay does not know its commands yet, so nothing \
                      can be changed from here for now.";
-        return ("Not ready yet", words.to_owned(), false);
+        return ("Not ready yet", words.to_owned(), None);
     }
     if status.serial == PedalProof::Refused {
         let words = "The unit did not take it. The six digits are on its back.";
-        return ("Check the number", words.to_owned(), true);
+        return ("Check the number", words.to_owned(), Some(Way::Number));
+    }
+    if status.waits_for_music {
+        let words = "Music from your phone plays over the same radio, so the search waits.";
+        return ("Not connected", words.to_owned(), Some(Way::Search));
     }
     let (title, words) = match status.link {
         PedalLink::Off => ("Bluetooth is off", "It runs while the car is connected."),
@@ -209,7 +228,17 @@ fn state_words(status: &PedalStatus) -> (&'static str, String, bool) {
     let own = matches!(status.link, PedalLink::Off)
         .then(trouble)
         .flatten();
-    (title, own.unwrap_or_else(|| words.to_owned()), false)
+    let way = matches!(status.link, PedalLink::Gone).then_some(Way::Search);
+    (title, own.unwrap_or_else(|| words.to_owned()), way)
+}
+
+/// What helps when the unit does not answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// Its serial number is typed again.
+    Number,
+    /// It is searched for at once, also beside music.
+    Search,
 }
 
 /// Where everything on the main page is, in design pixels.
@@ -267,7 +296,12 @@ impl Places {
 impl ShellApp {
     /// The app is opened: at its curve, or at adding a unit when there is none.
     pub(crate) fn pedal_begin(&mut self) {
-        let none = self.state.pedal.units.is_empty();
+        let status = &self.state.pedal;
+        let none = status.units.is_empty();
+        if !none && status.commands_known && !matches!(status.link, PedalLink::Ready) {
+            // Who opens the page wants it now, and not at the end of a pause.
+            self.send(ShellCommand::Pedal(PedalCommand::Seek));
+        }
         let view = &mut self.pedal_view;
         view.forget_typed();
         view.first = none;
@@ -375,12 +409,16 @@ impl ShellApp {
         let Some(status) = crate::demo::pedal::special(name) else {
             return false;
         };
-        if !name.is_empty() {
-            // Else the unit of the demo answers.
+        if name.is_empty() {
+            // The unit of the demo answers.
+            self.open(Screen::Pedal);
+        } else {
             self.still_demo();
+            self.show_pedal(status.clone());
+            self.open(Screen::Pedal);
+            // Opening it looks for a unit that is away, which is another picture.
             self.show_pedal(status);
         }
-        self.open(Screen::Pedal);
         let now = self.now_ms();
         let view = &mut self.pedal_view;
         // Nothing is asked of the demo, which would change this picture.
@@ -499,6 +537,7 @@ impl ShellApp {
         }
 
         let mode = status.mode.filter(|_| ready);
+        view.follow_finger(page.pen.ui, mode);
         let level = view.drag.or(status.level).filter(|_| ready);
         let sure = !(status.asked.mode || status.asked.level || view.drag.is_some());
         let shown = Shown::follow(motion, mode, level, sure);
@@ -514,16 +553,16 @@ impl ShellApp {
                 let font = if page.wide { SAYING } else { SAYING_SMALL };
                 page.put(at, Side::Middle, "Asking the unit", font, pen.p.text_dim);
             }
-            None => {
-                if unready(page, places.plot, status) {
-                    open = Some(PedalPage::Find);
-                }
-            }
+            None => match unready(page, places.plot, status) {
+                Some(Way::Number) => open = Some(PedalPage::Find),
+                Some(Way::Search) => a.push(ask(PedalCommand::Seek)),
+                None => {}
+            },
         }
         if let Some(tapped) = modes(page, motion, places.modes, status, mode, rgb) {
             a.push(ask(PedalCommand::SetMode { mode: tapped }));
         }
-        if let Some(command) = levels(page, motion, places.levels, view, status, ready, rgb) {
+        if let Some(command) = levels(page, motion, places.levels, view, status, mode, rgb) {
             a.push(ask(command));
         }
         if let Some(command) = favourites(page, &places, status, ready) {
@@ -602,14 +641,13 @@ fn saying(page: &Page<'_>, plot: Rect, name: &str, level: Option<PedalLevel>, rg
     }
 }
 
-/// What is wrong, in place of the curve. `true` when the button to add the unit again was
-/// tapped.
-fn unready(page: &Page<'_>, plot: Rect, status: &PedalStatus) -> bool {
-    let (title, sentence, again) = state_words(status);
+/// What is wrong, in place of the curve, and the way out when its button was tapped.
+fn unready(page: &Page<'_>, plot: Rect, status: &PedalStatus) -> Option<Way> {
+    let (title, sentence, way) = state_words(status);
     let (p, cx) = (&page.pen.p, plot.center().x);
     let font = if page.wide { SAYING } else { SAYING_SMALL };
     let lines = page.lines(&sentence, WORDS, plot.width().min(1040.0));
-    let high = 60.0 + 46.0 * lines.len() as f32 + if again { 120.0 } else { 0.0 };
+    let high = 60.0 + 46.0 * lines.len() as f32 + if way.is_some() { 120.0 } else { 0.0 };
     let mut y = plot.center().y - high / 2.0 + 44.0;
     page.put([cx, y], Side::Middle, title, font, p.text);
     y += 14.0;
@@ -618,10 +656,12 @@ fn unready(page: &Page<'_>, plot: Rect, status: &PedalStatus) -> bool {
         page.put([cx, y], Side::Middle, line, WORDS, p.text_dim);
     }
     let button = around(cx, y + 74.0, 380.0, 92.0);
-    again
-        && page
-            .pen
-            .button(button, "Type it again", None, Look::Primary, true)
+    let words = match way? {
+        Way::Number => "Type it again",
+        Way::Search => "Look for it now",
+    };
+    let pen = &page.pen;
+    way.filter(|_| pen.button(button, words, None, Look::Primary, true))
 }
 
 /// The ground of a row of choices.
@@ -700,16 +740,19 @@ fn quiet(pen: &Pen<'_>, ready: bool) -> Color32 {
 }
 
 /// The nine levels with minus and plus at the outside. A tap on one is enough; a finger may
-/// also move over them.
+/// also move over them. `mode`: the one on the screen; without one there is nothing to set.
 fn levels(
     page: &Page<'_>,
     motion: &mut Motion,
     r: Rect,
     view: &mut PedalView,
     status: &PedalStatus,
-    ready: bool,
+    mode: Option<PedalMode>,
     rgb: [u8; 3],
 ) -> Option<PedalCommand> {
+    let ready = mode.is_some();
+    // Only where the finger came down in the mode that is still there.
+    let held = view.held;
     let (pen, side) = (&page.pen, r.height());
     let level = status.level.filter(|_| ready);
     let mut command = None;
@@ -732,7 +775,7 @@ fn levels(
         let c = button.center();
         pen.icon(icon, c.x, c.y, 50.0, ink);
         if response.is_some_and(|r| r.clicked()) {
-            command = Some(PedalCommand::StepLevel { by });
+            command = held.map(|mode| PedalCommand::StepLevel { mode, by });
         }
     }
 
@@ -783,7 +826,10 @@ fn levels(
             continue;
         };
         if response.clicked() {
-            command = Some(PedalCommand::SetLevel { level: *level });
+            command = held.map(|mode| PedalCommand::SetLevel {
+                mode,
+                level: *level,
+            });
         } else if (response.dragged() || response.drag_stopped())
             && let Some(at) = response.interact_pointer_pos()
         {
@@ -793,9 +839,11 @@ fn levels(
                 .clamp(0.0, all.len() as f32 - 1.0);
             let under = all.get(under as usize).copied();
             if response.drag_stopped() {
-                command = under.map(|level| PedalCommand::SetLevel { level });
+                command = held
+                    .zip(under)
+                    .map(|(mode, level)| PedalCommand::SetLevel { mode, level });
             } else {
-                moved = under;
+                moved = under.filter(|_| held.is_some());
             }
         }
     }
@@ -915,7 +963,7 @@ fn favourites(
     command
 }
 
-/// The last line: what went wrong, else the word about the gas.
+/// The last words: the one about the gas, and above it what went wrong.
 fn foot(page: &Page<'_>, status: &PedalStatus, ready: bool) {
     if !ready {
         return;
@@ -925,16 +973,24 @@ fn foot(page: &Page<'_>, status: &PedalStatus, ready: bool) {
         page.put([cx, FOOT], Side::Middle, HINT, WORDS, p.text_dim);
         return;
     };
+    // The way to try again is a tap, so the word about the gas counts here most.
+    page.put([cx, FOOT_LOW], Side::Middle, HINT, WORDS, p.text_dim);
     let room = page.end - frame::LEFT - 70.0;
     let wide = page.width(trouble, WORDS).min(room);
     page.pen.icon(
         IconKind::Warning,
         cx - wide / 2.0 - 8.0,
-        FOOT - 12.0,
+        FOOT_HIGH - 12.0,
         40.0,
         p.warning,
     );
-    page.cut([cx + 26.0, FOOT], Side::Middle, trouble, p.warning, room);
+    page.cut(
+        [cx + 26.0, FOOT_HIGH],
+        Side::Middle,
+        trouble,
+        p.warning,
+        room,
+    );
 }
 
 #[cfg(test)]

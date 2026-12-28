@@ -10,7 +10,7 @@ use crate::ui::testing::{demo_sized, take_targets};
 
 const SIZES: [(u32, u32); 2] = [(1334, 882), (1920, 882)];
 /// Every state that has a look of its own.
-const ALL: [&str; 34] = [
+const ALL: [&str; 35] = [
     "pedal",
     "pedal-eco",
     "pedal-city",
@@ -24,6 +24,7 @@ const ALL: [&str; 34] = [
     "pedal-searching",
     "pedal-connecting",
     "pedal-gone",
+    "pedal-music",
     "pedal-bluetooth",
     "pedal-refused",
     "pedal-new",
@@ -177,6 +178,10 @@ fn a_tap_is_enough_for_everything() {
             mode: PedalMode::Sport,
             level: to(-1),
         };
+        let step = |by| PedalCommand::StepLevel {
+            mode: PedalMode::Sport,
+            by,
+        };
         for (target, wanted) in [
             (
                 "(\"pedal-mode\", \"City\")",
@@ -186,10 +191,13 @@ fn a_tap_is_enough_for_everything() {
             ),
             (
                 "(\"pedal-level\", 3)",
-                PedalCommand::SetLevel { level: to(3) },
+                PedalCommand::SetLevel {
+                    mode: PedalMode::Sport,
+                    level: to(3),
+                },
             ),
-            ("(\"pedal-step\", -1)", PedalCommand::StepLevel { by: -1 }),
-            ("(\"pedal-step\", 1)", PedalCommand::StepLevel { by: 1 }),
+            ("(\"pedal-step\", -1)", step(-1)),
+            ("(\"pedal-step\", 1)", step(1)),
             ("pedal-star", PedalCommand::AddFavourite { favourite: now }),
             (
                 "pedal-chip",
@@ -227,8 +235,79 @@ fn a_finger_that_moves_over_the_levels_asks_once_where_it_is_lifted() {
     assert_eq!(stage.asked(), []);
     stage.draw(vec![Stage::button(end, false), Event::PointerGone]);
     stage.draw(vec![]);
-    assert_eq!(stage.asked(), [PedalCommand::SetLevel { level: to(3) }]);
+    let mode = PedalMode::City;
+    let wanted = PedalCommand::SetLevel { mode, level: to(3) };
+    assert_eq!(stage.asked(), [wanted]);
     assert_eq!(stage.app.pedal_view.drag, None);
+}
+
+/// +4 of a soft mode must not land in a sharp one, whatever the finger is doing.
+#[test]
+fn a_finger_on_the_levels_is_for_the_mode_it_came_down_in() {
+    let sharp = |s: &mut PedalStatus| s.mode = Some(PedalMode::SportPlus);
+    for (from, to_level) in [
+        // It moves over the levels, it only taps, it is on the plus.
+        ("(\"pedal-level\", 0)", Some("(\"pedal-level\", 3)")),
+        ("(\"pedal-level\", 3)", None),
+        ("(\"pedal-step\", 1)", None),
+    ] {
+        let mut stage = Stage::new(SIZES[1], "pedal-city");
+        let start = stage.target(from).expect("a place");
+        let end = to_level.map_or(start, |name| stage.target(name).expect("a place"));
+        stage.draw(vec![Event::PointerMoved(start)]);
+        stage.draw(vec![Stage::button(start, true)]);
+        for n in 1..=3 {
+            stage.draw(vec![Event::PointerMoved(start.lerp(end, n as f32 / 3.0))]);
+        }
+        assert_eq!(stage.app.pedal_view.drag.is_some(), to_level.is_some());
+        stage.tell(sharp);
+        assert_eq!(stage.app.pedal_view.drag, None);
+        // Also when the mode of before comes back.
+        stage.tell(|s| s.mode = Some(PedalMode::City));
+        stage.draw(vec![Event::PointerMoved(end)]);
+        assert_eq!(stage.app.pedal_view.drag, None);
+        stage.draw(vec![Stage::button(end, false), Event::PointerGone]);
+        stage.draw(vec![]);
+        assert_eq!(stage.asked(), [], "{from}");
+        // The next touch counts.
+        stage.tap("(\"pedal-level\", 3)");
+        assert_eq!(stage.asked().len(), 1);
+    }
+}
+
+#[test]
+fn a_unit_out_of_reach_can_be_looked_for() {
+    for (name, title) in [
+        ("pedal-gone", "Out of reach"),
+        ("pedal-music", "Not connected"),
+    ] {
+        let mut stage = Stage::new(SIZES[0], name);
+        assert!(stage.says(title));
+        stage.tap("Look for it now");
+        assert_eq!(stage.asked(), [PedalCommand::Seek]);
+        // Opening the page does the same, but not when the unit is there.
+        stage.app.apply(UiAction::Home);
+        stage.app.open(Screen::Pedal);
+        assert_eq!(stage.asked(), [PedalCommand::Seek]);
+    }
+    let mut stage = Stage::new(SIZES[0], "pedal-city");
+    stage.app.apply(UiAction::Home);
+    stage.app.open(Screen::Pedal);
+    assert_eq!(stage.asked(), []);
+}
+
+/// The numbers of the last search are good for nothing.
+#[test]
+fn units_of_the_last_search_are_not_offered() {
+    let mut stage = Stage::new(SIZES[0], "pedal-devices");
+    let heard = crate::demo::pedal::special("-find").expect("a state").found;
+    stage.tell(|s| s.found = heard.clone());
+    stage.app.pedal_open(PedalPage::Find);
+    stage.draw(vec![]);
+    assert!(stage.target("pedal-found").is_none());
+    stage.tell(|s| (s.looking, s.found) = (true, heard));
+    stage.draw(vec![]);
+    assert!(stage.target("pedal-found").is_some());
 }
 
 /// Without the unit nothing is asked of it, and the page says why.
@@ -262,7 +341,7 @@ fn the_page_tells_what_was_asked_from_what_holds() {
     stage.tell(|s| s.asked = Default::default());
     assert!(stage.says("Ready") && !stage.says("Asking"));
     stage.tell(|s| s.trouble = Some("The unit did not confirm it.".into()));
-    assert!(stage.says("did not confirm") && !stage.says("Lift off"));
+    assert!(stage.says("did not confirm") && stage.says("Lift off"));
 }
 
 #[test]

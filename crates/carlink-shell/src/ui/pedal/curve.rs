@@ -1,5 +1,6 @@
 //! The large curve: how the engine answers the foot. It is a picture of the idea and
-//! nobody measured it, so it has no numbers.
+//! nobody measured it, so it has no numbers. For the same reason nothing shows the vehicle
+//! without the unit beside it: whether Eco is softer than that is not known here.
 
 use carlink_core::{PedalLevel, PedalMode};
 use egui::{Rect, pos2};
@@ -24,7 +25,8 @@ const MODES: [[Rgb; 4]; 2] = [
 /// The line of a unit that says nothing.
 const REST: [Rgb; 2] = [[120, 132, 160], [120, 128, 148]];
 /// How sharp each mode answers in the middle of its levels, and by how much a level
-/// changes that. 1 is a straight line.
+/// changes that. 1 is a straight line. All are above it, so that the words in the lower
+/// corner have room; what counts is that each mode is sharper than the one before.
 const SHARP: [f32; 4] = [1.55, 2.2, 3.15, 4.5];
 const LEVEL: f32 = 1.10;
 /// Points along the curve.
@@ -146,15 +148,6 @@ impl Curve {
                     for k in (0..POINTS as u32 * 2).map(|k| first + k) {
                         mesh.add_triangle(k, k + 1, k + 2);
                     }
-                    // The answer without the unit: as far as the foot, so far the engine.
-                    let dash = |n: usize| {
-                        let from = n as f32 / 44.0;
-                        [from, from + 0.5 / 44.0].map(|foot| at(foot, 1.0))
-                    };
-                    let ink = page.ink.faint(0.42 * lift);
-                    for [from, to] in (0..44).map(dash) {
-                        form.line(from, to, 2.0, ink);
-                    }
                 }
                 let glow = if day { 0.5 } else { 1.0 } * solid * (0.25 + 0.75 * lift);
                 form.halo(&line, 44.0, rgb, 0.34 * glow);
@@ -196,13 +189,6 @@ pub(super) fn small(page: &Page<'_>, r: Rect, mode: PedalMode) {
         form.area_px(&points, foot, |y| {
             part(rgb, 0.34 * ((foot - y) / high).clamp(0.0, 1.0))
         });
-        // The pedal without the unit, as on the first page.
-        let plain = |foot: f32| [r.left() + r.width() * foot, r.bottom() - r.height() * foot];
-        for n in 0..14 {
-            let from = n as f32 / 14.0;
-            let ink = page.ink.faint(0.42);
-            form.line(plain(from), plain(from + 0.5 / 14.0), 2.0, ink);
-        }
         for (wide, share) in [(14.0, 0.14), (5.0, 1.0)] {
             let band = |at: &egui::Pos2| ([at.x, at.y], wide, part(rgb, share));
             form.ribbon(&line.iter().map(band).collect::<Vec<_>>());
@@ -236,7 +222,7 @@ mod tests {
         for mode in 0..4 {
             for level in PedalLevel::MIN.get()..PedalLevel::MAX.get() {
                 let [now, next] = [level, level + 1].map(|l| sharpness(mode, l));
-                assert!(now >= 1.0, "never softer than without the unit");
+                assert!(now >= 1.0, "it leaves the lower corner to the words");
                 assert!(apart(now, next) >= 0.03, "mode {mode}, {level}");
             }
             if mode < 3 {

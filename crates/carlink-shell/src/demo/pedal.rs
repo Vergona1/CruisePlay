@@ -121,10 +121,13 @@ impl Unit {
             PedalCommand::SetMode { mode } => {
                 (status.mode, status.asked.mode) = (Some(mode), true);
             }
-            PedalCommand::SetLevel { level } => {
+            // Meant for the mode that was on the screen before.
+            PedalCommand::SetLevel { mode, .. } | PedalCommand::StepLevel { mode, .. }
+                if status.mode != Some(mode) => {}
+            PedalCommand::SetLevel { level, .. } => {
                 (status.level, status.asked.level) = (Some(level), true);
             }
-            PedalCommand::StepLevel { by } => {
+            PedalCommand::StepLevel { by, .. } => {
                 status.level = status.level.map(|level| level.step(by));
                 status.asked.level = true;
             }
@@ -138,12 +141,20 @@ impl Unit {
             PedalCommand::SetControlLock { locked } => {
                 (status.control_lock, status.asked.control_lock) = (Some(locked), true);
             }
+            PedalCommand::Seek => {
+                if matches!(status.link, PedalLink::Gone | PedalLink::Searching) {
+                    (status.link, status.waits_for_music) = (PedalLink::Searching, false);
+                    self.due = Some(2);
+                }
+            }
             PedalCommand::Look { on } => {
                 status.looking = on;
                 if on {
                     status.found.clear();
                 }
             }
+            // As the real service: only one of the last search, which may have ended.
+            PedalCommand::Add { found, .. } if !status.found.iter().any(|f| f.id == found) => {}
             PedalCommand::Add { name, .. } => {
                 let id = status.units.iter().map(|unit| unit.id).max().unwrap_or(0) + 1;
                 status.units.iter_mut().for_each(|unit| unit.in_use = false);
@@ -151,6 +162,7 @@ impl Unit {
                 let name = name.unwrap_or_else(|| "Pedal Commander".to_owned());
                 status.units.push(unit(id, &name, true, Vec::new()));
                 status.looking = false;
+                status.found.clear();
             }
             PedalCommand::Use { id } => {
                 for unit in &mut status.units {
@@ -196,8 +208,15 @@ impl Unit {
 
     /// A second went by. `true` when there is something new.
     pub(super) fn tick(&mut self) -> bool {
-        if self.due.take().is_none() {
+        let Some(due) = self.due.take() else {
             return false;
+        };
+        if due > 1 {
+            self.due = Some(due - 1);
+            return false;
+        }
+        if self.status.link == PedalLink::Searching {
+            self.status.link = PedalLink::Ready;
         }
         self.status.asked = PedalAsked::default();
         if self.status.looking {
@@ -233,6 +252,7 @@ pub(crate) fn special(name: &str) -> Option<PedalStatus> {
         "-searching" => status.link = PedalLink::Searching,
         "-connecting" => status.link = PedalLink::Connecting,
         "-gone" => status.link = PedalLink::Gone,
+        "-music" => (status.link, status.waits_for_music) = (PedalLink::Gone, true),
         "-bluetooth" => status.link = PedalLink::Off,
         "-refused" => {
             (status.link, status.serial) = (PedalLink::Gone, PedalProof::Refused);

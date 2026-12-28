@@ -62,7 +62,10 @@ impl ShellApp {
         if begins {
             self.motion.wake_in(LOOK_MS);
         }
-        let found = self.state.pedal.found.clone();
+        // Before the new search has begun they are those of the last one, and no unit can be
+        // added with their numbers any more.
+        let mut found = self.state.pedal.found.clone();
+        found.retain(|_| !begins);
         let room = area(
             split,
             frame::TOP,
