@@ -391,15 +391,11 @@ impl Bench {
     }
 }
 
-/// Lets time pass. The writes run on other threads, which the paused clock does
-/// not know, so it goes in steps with a moment of real time in each.
+/// Lets time pass. The paused clock goes on only when nobody has anything to do and
+/// nothing is being written, so after the last millisecond all that was due is done.
 async fn pass(seconds: u64) {
-    for _ in 0..seconds * 2 {
-        sleep(Duration::from_millis(500)).await;
-        for _ in 0..3 {
-            tokio::task::spawn_blocking(|| {}).await.unwrap();
-        }
-    }
+    sleep(Duration::from_secs(seconds)).await;
+    sleep(Duration::from_millis(1)).await;
 }
 
 fn camp() -> Destination {
@@ -1198,17 +1194,19 @@ async fn no_sound_during_a_call_or_over_the_radio() {
     b.streams(true);
     pass(20).await;
     assert!(!b.said("song"));
-    let call = |status| {
+    // The hub hears of it before anything else happens.
+    let call = async |status| {
         b.events.publish(CoreEvent::Call(CallState {
             status,
             ..CallState::default()
-        }))
+        }));
+        sleep(Duration::from_millis(1)).await;
     };
-    call(CallStatus::Active);
+    call(CallStatus::Active).await;
     b.car.radio.store(false, Ordering::SeqCst);
     pass(20).await;
     assert!(!b.said("song"));
-    call(CallStatus::Idle);
+    call(CallStatus::Idle).await;
     pass(5).await;
     assert!(b.said("song"));
 }

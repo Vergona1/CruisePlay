@@ -225,6 +225,9 @@ async fn a_single_break_on_the_road_after_the_trial_does_not_stop_turns_for_good
         }
         directions.link_down(connection, &RESET);
         assert_eq!(directions.held(), !proven);
+        // The next round has the same file: this one has to be done with it.
+        let mark = if proven { Mark::Paused } else { Mark::Held };
+        assert_eq!(rig.noted(&directions).await, Some(mark));
     }
 }
 
