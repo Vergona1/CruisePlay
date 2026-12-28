@@ -511,7 +511,7 @@ pub async fn start(
         }));
     }
 
-    android_start::spawn_tell(&waydroid, launcher.drawing(), &deps.events, &shutdown);
+    android_start::spawn_tell(&waydroid, launcher.page_marks(), &deps.events, &shutdown);
     if cfg.apps.waydroid.enabled {
         let (android, events, stop) = (host.clone(), deps.events.clone(), shutdown.clone());
         let wishes = wishes.clone();

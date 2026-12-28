@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use carlink_core::AppId;
 use carlink_core::apps::{SeekTo, VideoItem, VideoStatus, VideoTarget};
 use carlink_core::config::YouTubeConfig;
 use carlink_core::event::{CoreEvent, EventBus};
@@ -22,7 +23,7 @@ use url::Url;
 
 use crate::cdp::{self, CdpError, CdpSocket};
 use crate::field::{self, After, with_field};
-use crate::first_paint::PAINTED_JS;
+use crate::first_paint::{Opens, PAINTED_JS};
 use crate::process::{self, ChildEnv};
 use crate::uri::host_allowed;
 
@@ -339,6 +340,8 @@ pub struct YouTubePlayer {
     autoplay: watch::Sender<bool>,
     /// Something else has the sound of the car.
     held: AtomicBool,
+    /// Tells the car screen that YouTube opens.
+    pub(crate) opens: Opens,
 }
 
 impl YouTubePlayer {
@@ -348,6 +351,7 @@ impl YouTubePlayer {
         Self {
             autoplay: watch::Sender::new(cfg.shorts_autoplay),
             held: AtomicBool::new(false),
+            opens: Opens::default(),
             cfg,
             env,
             events,
@@ -884,6 +888,9 @@ impl VideoPlayer for YouTubePlayer {
     }
 
     async fn play(&self, target: VideoTarget) -> ServiceResult<VideoItem> {
+        // Whoever asks for a video brings YouTube to the front right after, and the start of
+        // the browser is in here.
+        let _told = self.opens.announce(&AppId::YouTube);
         let mut inner = self.inner.lock().await;
         let item = self.play_inner(&mut inner, target).await?;
         self.publish(&mut inner).await;

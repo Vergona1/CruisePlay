@@ -35,10 +35,10 @@ pub struct AndroidStatus {
     /// How far Android is.
     pub phase: AndroidPhase,
     /// The app that is being opened, whoever asked for it. Not one that is only
-    /// brought back.
+    /// brought back. Also a page of the browser: YouTube, the Starlink account or a sign-in.
     pub opening: Option<AppId>,
     /// The app that was started from nothing and has not drawn anything yet. Also a page of
-    /// the browser that is in front: YouTube, the Starlink account or a sign-in.
+    /// the browser that is in front.
     pub drawing: Option<AppId>,
     /// The app that builds its picture anew because Android draws finer or less fine
     /// from now on.

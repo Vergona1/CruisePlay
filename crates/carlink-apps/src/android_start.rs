@@ -17,6 +17,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::android_health::Phase;
+use crate::first_paint::{Mark, PageMarks};
 use crate::waydroid::Waydroid;
 
 /// With `start_at_boot`, how long Android waits for the car to show our picture. The
@@ -172,7 +173,7 @@ const fn shown_phase(phase: Phase, before: AndroidPhase) -> AndroidPhase {
 /// Starts [`tell`]: also without Android, for the pages of the browser.
 pub fn spawn_tell(
     android: &Arc<Waydroid>,
-    pages: watch::Receiver<crate::first_paint::Mark>,
+    pages: PageMarks,
     events: &EventBus,
     shutdown: &Shutdown,
 ) {
@@ -189,11 +190,7 @@ pub fn spawn_tell(
 /// Tells the car screen how far Android is and which app opens, also when the
 /// assistant, the phone page or the last drive asked for it, and which one has not
 /// drawn yet. `pages`: the same of the browser.
-async fn tell(
-    android: Arc<Waydroid>,
-    mut pages: watch::Receiver<crate::first_paint::Mark>,
-    events: EventBus,
-) {
+async fn tell(android: Arc<Waydroid>, mut pages: PageMarks, events: EventBus) {
     let (mut phase, mut opening, mut drawing) =
         (android.phase(), android.opening(), android.drawing());
     let mut fitting = android.refitting();
@@ -201,12 +198,13 @@ async fn tell(
     loop {
         let now = AndroidStatus {
             phase: shown_phase(*phase.borrow_and_update(), told.phase),
-            opening: opening
-                .borrow_and_update()
-                .as_ref()
-                .map(|(_, p)| AppId::from_package(p)),
+            // A page is there in a few seconds, while an app may wait for Android.
+            opening: page(&mut pages.opening).or_else(|| {
+                let opening = opening.borrow_and_update();
+                opening.as_ref().map(|(_, p)| AppId::from_package(p))
+            }),
             // A page is only named while it is in front.
-            drawing: page(&mut pages).or_else(|| {
+            drawing: page(&mut pages.drawing).or_else(|| {
                 let drawing = drawing.borrow_and_update();
                 drawing.as_ref().map(|(_, p)| AppId::from_package(p))
             }),
@@ -224,7 +222,8 @@ async fn tell(
             changed = phase.changed() => changed,
             changed = opening.changed() => changed,
             changed = drawing.changed() => changed,
-            changed = pages.changed() => changed,
+            changed = pages.opening.changed() => changed,
+            changed = pages.drawing.changed() => changed,
             changed = fitting.changed() => changed,
         };
         if changed.is_err() {
@@ -233,8 +232,8 @@ async fn tell(
     }
 }
 
-fn page(pages: &mut watch::Receiver<crate::first_paint::Mark>) -> Option<AppId> {
-    let mark = pages.borrow_and_update();
+fn page(marks: &mut watch::Receiver<Mark>) -> Option<AppId> {
+    let mark = marks.borrow_and_update();
     mark.as_ref().map(|(_, app)| app.clone())
 }
 
@@ -385,21 +384,29 @@ mod tests {
         let f = crate::waydroid::tests::Fakes::new();
         let events = EventBus::new(16);
         let mut seen = events.subscribe();
-        let (_none, pages) = watch::channel(None);
-        tokio::spawn(tell(f.android.clone(), pages, events));
+        let pages = crate::first_paint::Pages::new(crate::first_paint::Opens::default());
+        tokio::spawn(tell(f.android.clone(), pages.marks(), events));
         f.android.launch("com.waze").await.unwrap();
-        let mut all = Vec::new();
-        while let Ok(Ok(event)) =
-            tokio::time::timeout(Duration::from_millis(300), seen.recv()).await
-        {
-            if let CoreEvent::Android(status) = event {
-                all.push(status);
+        let mut told = async || {
+            let mut all = Vec::new();
+            let pause = Duration::from_millis(300);
+            while let Ok(Ok(event)) = tokio::time::timeout(pause, seen.recv()).await {
+                if let CoreEvent::Android(status) = event {
+                    all.push(status);
+                }
             }
-        }
+            all
+        };
+        let all = told().await;
         assert!(all.iter().any(|s| s.opening == Some(AppId::Waze)));
         let last = all.last().unwrap();
         assert_eq!((last.phase, &last.opening), (AndroidPhase::Up, &None));
         // For a screen that has missed it.
         assert_eq!(AndroidHost::shown_status(&*f.android), *last);
+        // The browser starts for a page: the same.
+        let tube = pages.opens.announce(&AppId::YouTube);
+        assert_eq!(told().await[0].opening, Some(AppId::YouTube));
+        drop(tube);
+        assert_eq!(told().await[0].opening, None);
     }
 }

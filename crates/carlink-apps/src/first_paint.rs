@@ -1,6 +1,6 @@
-//! When a page of the browser has something to look at. A window is there long before
-//! its page: until then the car screen keeps the picture of the app that opens, and not
-//! an empty window.
+//! What the car screen is told while a page of the browser opens: which app it is, and when
+//! the page has something to look at. A window is there long before its page: until then
+//! the car screen keeps the picture of the app that opens, and not an empty window.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -40,8 +40,81 @@ const FIRST_LOOK: Duration = Duration::from_millis(500);
 /// After this the window is shown, whatever is in it.
 const LIMIT: Duration = Duration::from_secs(12);
 
-/// The app whose page has not drawn yet, and how many there were.
+/// The app whose page opens or has not drawn yet, with a number that tells it from the next.
 pub(crate) type Mark = Option<(u64, AppId)>;
+
+fn number() -> u64 {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn take_away(marks: &watch::Sender<Mark>, number: u64) {
+    marks.send_if_modified(|mark| {
+        let same = mark.as_ref().is_some_and(|(n, _)| *n == number);
+        if same {
+            *mark = None;
+        }
+        same
+    });
+}
+
+fn take_away_others(marks: &watch::Sender<Mark>, app: &AppId) {
+    marks.send_if_modified(|mark| {
+        let other = mark.as_ref().is_some_and(|(_, page)| page != app);
+        if other {
+            *mark = None;
+        }
+        other
+    });
+}
+
+/// The page that is on its way to the front, whoever asked for it. The browser needs
+/// seconds for its start.
+#[derive(Debug, Clone)]
+pub(crate) struct Opens(Arc<watch::Sender<Mark>>);
+
+impl Default for Opens {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(None)))
+    }
+}
+
+impl Opens {
+    /// This one opens, until the answer is dropped.
+    pub(crate) fn announce(&self, app: &AppId) -> Announced {
+        let number = number();
+        self.0.send_replace(Some((number, app.clone())));
+        Announced {
+            marks: self.0.clone(),
+            number,
+        }
+    }
+
+    /// The driver wants this now: another page is not on its way any more.
+    pub(crate) fn note_wish(&self, app: &AppId) {
+        take_away_others(&self.0, app);
+    }
+}
+
+/// Takes the mark away at the end, also when the opening was given up.
+#[derive(Debug)]
+pub(crate) struct Announced {
+    marks: Arc<watch::Sender<Mark>>,
+    number: u64,
+}
+
+impl Drop for Announced {
+    fn drop(&mut self) {
+        take_away(&self.marks, self.number);
+    }
+}
+
+/// What the car screen is told of the pages.
+#[derive(Debug, Clone)]
+pub(crate) struct PageMarks {
+    pub(crate) opening: watch::Receiver<Mark>,
+    pub(crate) drawing: watch::Receiver<Mark>,
+}
 
 /// An app that is a page of the browser.
 #[derive(Debug, Clone)]
@@ -66,53 +139,60 @@ impl Page {
 /// Which page is awaited.
 #[derive(Debug)]
 pub(crate) struct Pages {
+    pub(crate) opens: Opens,
     mark: Arc<watch::Sender<Mark>>,
 }
 
-impl Default for Pages {
-    fn default() -> Self {
+impl Pages {
+    /// `opens` is shared with the player, which starts the browser too.
+    pub(crate) fn new(opens: Opens) -> Self {
         Self {
+            opens,
             mark: Arc::new(watch::Sender::new(None)),
         }
     }
-}
 
-impl Pages {
-    pub(crate) fn drawing(&self) -> watch::Receiver<Mark> {
-        self.mark.subscribe()
+    pub(crate) fn marks(&self) -> PageMarks {
+        PageMarks {
+            opening: self.opens.0.subscribe(),
+            drawing: self.mark.subscribe(),
+        }
     }
 
     /// Something else is in front.
     pub(crate) fn note_front(&self, app: &AppId) {
-        self.mark.send_if_modified(|mark| {
-            let other = mark.as_ref().is_some_and(|(_, page)| page != app);
-            if other {
-                *mark = None;
-            }
-            other
-        });
+        take_away_others(&self.mark, app);
     }
 
     /// Looks at a page that comes to the front now, and follows it until it has drawn.
-    pub(crate) async fn comes(&self, app: &AppId, page: Page) {
+    /// The answer is the number of its mark, if it is still empty.
+    pub(crate) async fn comes(&self, app: &AppId, page: Page) -> Option<u64> {
         self.follow(app, move || {
             let page = page.clone();
             async move { page.has_painted().await }
         })
-        .await;
+        .await
     }
 
-    async fn follow<F>(&self, app: &AppId, painted: impl Fn() -> F + Send + Sync + 'static)
+    /// The page did not come to the front after all.
+    pub(crate) fn forget(&self, number: u64) {
+        take_away(&self.mark, number);
+    }
+
+    async fn follow<F>(
+        &self,
+        app: &AppId,
+        painted: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Option<u64>
     where
         F: Future<Output = bool> + Send,
     {
         let first = tokio::time::timeout(FIRST_LOOK, painted()).await;
         if first == Ok(true) {
-            return;
+            return None;
         }
-        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let own: Mark = Some((count, app.clone()));
+        let number = number();
+        let own: Mark = Some((number, app.clone()));
         self.mark.send_replace(own.clone());
         let mark = self.mark.clone();
         tokio::spawn(async move {
@@ -130,14 +210,9 @@ impl Pages {
                     tracing::info!(took_ms, in_time = done.is_ok(), "a page has drawn");
                 }
             }
-            mark.send_if_modified(|now| {
-                let ours = *now == own;
-                if ours {
-                    *now = None;
-                }
-                ours
-            });
+            take_away(&mark, number);
         });
+        Some(number)
     }
 }
 
@@ -151,13 +226,41 @@ mod tests {
         move || std::future::ready(seen.fetch_add(1, Ordering::SeqCst) >= looks)
     }
 
+    fn empty() -> Pages {
+        Pages::new(Opens::default())
+    }
+
     fn app(pages: &Pages) -> Option<AppId> {
-        pages.drawing().borrow().clone().map(|(_, app)| app)
+        let drawing = pages.marks().drawing;
+        let mark = drawing.borrow().clone();
+        mark.map(|(_, app)| app)
+    }
+
+    #[test]
+    fn a_page_is_on_its_way_until_nobody_opens_it_or_something_else_is_wanted() {
+        let opens = Opens::default();
+        let now = || opens.0.borrow().clone().map(|(_, app)| app);
+        let tube = opens.announce(&AppId::YouTube);
+        assert_eq!(now(), Some(AppId::YouTube));
+        // A second one opens it too: the end of the first changes nothing.
+        let again = opens.announce(&AppId::YouTube);
+        drop(tube);
+        opens.note_wish(&AppId::YouTube);
+        assert_eq!(now(), Some(AppId::YouTube));
+        drop(again);
+        assert_eq!(now(), None);
+        let tube = opens.announce(&AppId::YouTube);
+        opens.note_wish(&AppId::Home);
+        assert_eq!(now(), None);
+        let account = opens.announce(&AppId::StarlinkAccount);
+        drop(tube);
+        assert_eq!(now(), Some(AppId::StarlinkAccount));
+        drop(account);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_page_is_awaited_until_it_has_drawn() {
-        let pages = Pages::default();
+        let pages = empty();
         pages.follow(&AppId::YouTube, after(4)).await;
         assert_eq!(app(&pages), Some(AppId::YouTube));
         tokio::time::sleep(LOOK * 2).await;
@@ -168,8 +271,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_page_that_is_there_is_not_awaited() {
-        let pages = Pages::default();
-        let mut changes = pages.drawing();
+        let pages = empty();
+        let mut changes = pages.marks().drawing;
         pages.follow(&AppId::YouTube, after(0)).await;
         tokio::time::sleep(LOOK).await;
         assert!(!changes.has_changed().unwrap());
@@ -178,7 +281,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_page_that_never_draws_or_never_answers_is_shown_in_the_end() {
-        let pages = Pages::default();
+        let pages = empty();
         pages
             .follow(&AppId::Browser, || std::future::ready(false))
             .await;
@@ -197,7 +300,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn another_app_in_front_ends_the_wait_and_the_next_page_has_its_own() {
-        let pages = Pages::default();
+        let pages = empty();
         let never = || std::future::ready(false);
         pages.follow(&AppId::YouTube, never).await;
         pages.note_front(&AppId::YouTube);

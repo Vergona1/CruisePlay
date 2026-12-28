@@ -25,7 +25,7 @@ use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
-use crate::first_paint::{Page, Pages};
+use crate::first_paint::{Page, PageMarks, Pages};
 use crate::navigation::NavigationService;
 use crate::signin::SignInWindow;
 use crate::starlink::AccountWindow;
@@ -54,7 +54,7 @@ pub struct Launcher {
     wish: watch::Sender<(u64, AppId)>,
     /// Android apps that somebody waits for.
     opening: AtomicUsize,
-    /// The page of the browser that has nothing to look at yet.
+    /// The page of the browser that opens, or has nothing to look at yet.
     pages: Pages,
 }
 
@@ -84,6 +84,7 @@ impl Launcher {
         nav: Arc<NavigationService>,
         events: EventBus,
     ) -> Self {
+        let pages = Pages::new(youtube.opens.clone());
         Self {
             cfg,
             waydroid,
@@ -98,7 +99,7 @@ impl Launcher {
             }),
             wish: watch::Sender::new((0, AppId::Home)),
             opening: AtomicUsize::new(0),
-            pages: Pages::default(),
+            pages,
         }
     }
 
@@ -107,16 +108,20 @@ impl Launcher {
         &self.nav
     }
 
-    /// Somebody wants this in front. The same again is no new wish.
-    fn wish(&self, app: &AppId) {
+    /// Somebody wants this in front. The same again is no new wish. Returns its number.
+    fn wish(&self, app: &AppId) -> u64 {
+        let mut number = 0;
         self.wish.send_if_modified(|(count, last)| {
             let new = last != app;
             if new {
                 *count += 1;
                 last.clone_from(app);
             }
+            number = *count;
             new
         });
+        self.pages.opens.note_wish(app);
+        number
     }
 
     /// How many wishes there were: it tells whether a newer one came.
@@ -147,23 +152,33 @@ impl Launcher {
         self.events.publish(CoreEvent::Foreground(app));
     }
 
-    /// The page of the browser that is in front and has drawn nothing yet.
-    pub(crate) fn drawing(&self) -> watch::Receiver<crate::first_paint::Mark> {
-        self.pages.drawing()
+    /// The page of the browser that opens, and the one that is in front and has drawn
+    /// nothing yet.
+    pub(crate) fn page_marks(&self) -> PageMarks {
+        self.pages.marks()
     }
 
-    /// Brings a page of the browser to the front, and tells whether it is still empty.
-    async fn show_page(&self, app: AppId) {
+    /// Brings an app to the front that has opened, unless there was a newer wish than
+    /// `wish` meanwhile. Of a page of the browser it is told whether it is still empty.
+    async fn show_page(&self, app: AppId, wish: u64) -> ServiceResult<()> {
         let page = match &app {
             AppId::YouTube => Some(Page::YouTube(self.youtube.clone())),
             AppId::Browser => Some(Page::SignIn(self.sign_in.clone())),
             AppId::StarlinkAccount => Some(Page::Account(self.account.clone())),
             _ => None,
         };
-        if let Some(page) = page {
-            self.pages.comes(&app, page).await;
+        if let Some(page) = page.filter(|_| self.wishes() == wish) {
+            // That may take a moment, and Home may be tapped in it.
+            let empty = self.pages.comes(&app, page).await;
+            if let Some(number) = empty.filter(|_| self.wishes() != wish) {
+                self.pages.forget(number);
+            }
+        }
+        if self.wishes() != wish {
+            return Err(overtaken());
         }
         self.set_foreground(app);
+        Ok(())
     }
 
     /// Takes over what is in front, whoever put it there.
@@ -241,20 +256,17 @@ impl Launcher {
 #[async_trait]
 impl AppLauncher for Launcher {
     async fn launch(&self, app: AppId) -> ServiceResult<()> {
-        self.wish(&app);
+        let wish = self.wish(&app);
+        // The browser takes seconds to start.
+        let _told = matches!(app, AppId::YouTube | AppId::StarlinkAccount)
+            .then(|| self.pages.opens.announce(&app));
         match &app {
             AppId::YouTube => self.youtube.open().await?,
             // Only `open_sign_in_page` opens it; this brings it back.
             AppId::Browser if !self.sign_in.is_open() => {
                 return Err(ServiceError::invalid("no sign-in page is open"));
             }
-            AppId::StarlinkAccount => {
-                let wish = self.wishes();
-                self.account.show().await?;
-                if self.wishes() != wish {
-                    return Err(overtaken());
-                }
-            }
+            AppId::StarlinkAccount => self.account.show().await?,
             AppId::Android(pkg) => {
                 self.checked(pkg)?;
                 let front = self.launch_android(&app, pkg).await?;
@@ -273,8 +285,7 @@ impl AppLauncher for Launcher {
             }
             _ => {}
         }
-        self.show_page(app).await;
-        Ok(())
+        self.show_page(app, wish).await
     }
 
     async fn close(&self, app: AppId) -> ServiceResult<()> {
@@ -308,10 +319,10 @@ impl AppLauncher for Launcher {
         let Some(package) = Self::package_of(&app) else {
             return match app {
                 AppId::YouTube => {
-                    self.wish(&app);
+                    let wish = self.wish(&app);
+                    let _told = self.pages.opens.announce(&app);
                     self.youtube.restart().await?;
-                    self.show_page(app).await;
-                    Ok(())
+                    self.show_page(app, wish).await
                 }
                 // The page of ours stays; what it opens starts anew.
                 AppId::Starlink | AppId::StarlinkAccount => {
@@ -355,9 +366,10 @@ impl AppLauncher for Launcher {
     }
 
     async fn open_sign_in_page(&self, url: &str) -> ServiceResult<()> {
+        let wish = self.wish(&AppId::Browser);
+        let _told = self.pages.opens.announce(&AppId::Browser);
         self.sign_in.show(url).await?;
-        self.show_page(AppId::Browser).await;
-        Ok(())
+        self.show_page(AppId::Browser, wish).await
     }
 
     async fn account_back(&self) -> ServiceResult<bool> {
@@ -682,7 +694,7 @@ pub(crate) mod tests {
         cfg.apps.youtube.devtools_port = browser.port();
         let host = Arc::new(crate::testkit::RecordingHost::ready());
         let l = launcher_with(cfg, &events, host);
-        let mut drawing = l.drawing();
+        let mut drawing = l.page_marks().drawing;
         l.launch(AppId::YouTube).await.unwrap();
         assert_eq!(l.foreground().await.unwrap(), AppId::YouTube);
         let named = |mark: &crate::first_paint::Mark| mark.as_ref().map(|(_, app)| app.clone());
@@ -697,6 +709,82 @@ pub(crate) mod tests {
         l.go_home().await.unwrap();
         l.launch(AppId::YouTube).await.unwrap();
         assert!(!drawing.has_changed().unwrap());
+    }
+
+    /// A player on a made-up browser, which does this at each question of the player.
+    async fn with_browser(
+        dir: &std::path::Path,
+        at_each: impl Fn(&str) + Send + Sync + 'static,
+    ) -> (Arc<Launcher>, crate::testkit::FakeBrowser) {
+        let page = move |method: &str, params: &serde_json::Value| {
+            at_each(params["expression"].as_str().unwrap_or_default());
+            match method {
+                "Runtime.evaluate" => serde_json::json!({"result": {"value": false}}),
+                _ => serde_json::json!({}),
+            }
+        };
+        let browser = crate::testkit::FakeBrowser::start(Box::new(page)).await;
+        let mut cfg = crate::testkit::config_in(dir);
+        cfg.apps.youtube.devtools_port = browser.port();
+        let host = Arc::new(crate::testkit::RecordingHost::ready());
+        (launcher_with(cfg, &EventBus::new(64), host), browser)
+    }
+
+    /// The start of the browser takes the longest: the car screen shows that it opens, also
+    /// when nobody tapped it there.
+    #[tokio::test]
+    async fn a_page_is_announced_while_the_browser_opens_it() {
+        use carlink_core::apps::VideoTarget;
+        let dir = tempfile::tempdir().unwrap();
+        let marks = Arc::new(std::sync::OnceLock::<PageMarks>::new());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (look, note) = (marks.clone(), seen.clone());
+        let at_each = move |_: &str| {
+            let mark = look.get().and_then(|m| m.opening.borrow().clone());
+            note.lock().unwrap().push(mark.map(|(_, app)| app));
+        };
+        let (l, _browser) = with_browser(dir.path(), at_each).await;
+        marks.set(l.page_marks()).unwrap();
+        let took = || std::mem::take(&mut *seen.lock().unwrap());
+        // The assistant starts a video, and brings it to the front after that.
+        let id = "dQw4w9WgXcQ".into();
+        let play = l.youtube.play(VideoTarget::Id { id });
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), play).await;
+        let asked = took();
+        assert!(!asked.is_empty() && asked.iter().all(|a| *a == Some(AppId::YouTube)));
+        assert!(l.page_marks().opening.borrow().is_none(), "given up");
+        l.launch(AppId::YouTube).await.unwrap();
+        assert_eq!(took().first(), Some(&Some(AppId::YouTube)));
+        assert!(l.page_marks().opening.borrow().is_none());
+
+        // One that cannot start does not stay.
+        let events = EventBus::new(16);
+        let l = launcher(dir.path(), &events);
+        let mut opening = l.page_marks().opening;
+        assert!(l.launch(AppId::YouTube).await.is_err());
+        assert!(opening.has_changed().unwrap());
+        assert!(opening.borrow_and_update().is_none());
+    }
+
+    /// The last look at a page takes up to half a second. Home counts in it too.
+    #[tokio::test]
+    async fn home_during_the_last_look_at_a_page_keeps_it_away() {
+        use crate::first_paint::PAINTED_JS;
+        let dir = tempfile::tempdir().unwrap();
+        let cell = Arc::new(std::sync::OnceLock::<Arc<Launcher>>::new());
+        let launcher = cell.clone();
+        let at_each = move |script: &str| {
+            if let Some(l) = launcher.get().filter(|_| script == PAINTED_JS) {
+                l.wish(&AppId::Home);
+                l.set_foreground(AppId::Home);
+            }
+        };
+        let (l, _browser) = with_browser(dir.path(), at_each).await;
+        cell.set(l.clone()).unwrap();
+        assert_eq!(l.launch(AppId::YouTube).await, Err(overtaken()));
+        assert_eq!(l.foreground().await.unwrap(), AppId::Home);
+        let marks = l.page_marks();
+        assert!(marks.drawing.borrow().is_none() && marks.opening.borrow().is_none());
     }
 
     /// While Android starts, the newest wish is the one that is carried out.
