@@ -236,9 +236,7 @@ where
     let size = size
         .checked_sub(4)
         .filter(|size| *size <= MAX_HANDSHAKE_PACKET)
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, HandshakeError::InvalidLength)
-        })?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, HandshakeError::InvalidLength))?;
     let data = read_into_accumulator(connection, size, acc).await?;
     let message = M::parse_from_bytes(data)?;
     Ok(message)
