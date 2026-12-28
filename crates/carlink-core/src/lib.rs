@@ -51,6 +51,7 @@ pub mod music;
 pub mod nav;
 pub mod patience;
 pub mod pedal;
+pub mod pedal_lock;
 pub mod pictures;
 pub mod routine;
 pub mod secret;
@@ -95,6 +96,10 @@ pub use nav::{
 pub use pedal::{
     PedalAbilities, PedalAsked, PedalCommand, PedalControl, PedalFavourite, PedalFound, PedalLevel,
     PedalLevelWish, PedalLink, PedalMode, PedalProof, PedalSerial, PedalStatus, PedalUnit,
+};
+pub use pedal_lock::{
+    LockAbility, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve, PedalLockCommand,
+    PedalLockStatus, PedalPin, Shut, UnitLock,
 };
 pub use secret::Secret;
 pub use services::{

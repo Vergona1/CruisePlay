@@ -15,9 +15,12 @@
 //!   ([`decode_line`] returns `Ok(None)` for them), so either process can be
 //!   updated first.
 //! * Secrets never travel to the shell. It learns only whether a key is
-//!   configured ([`SettingsSnapshot`]). Two go the other way, typed on the car screen:
-//!   the password of a Wi-Fi network ([`WifiCommand::Join`]) and the serial number of a
-//!   pedal unit ([`PedalCommand::Add`]).
+//!   configured ([`SettingsSnapshot`]). Three go the other way, typed on the car screen:
+//!   the password of a Wi-Fi network ([`WifiCommand::Join`]), the serial number of a
+//!   pedal unit ([`PedalCommand::Add`]) and the PIN of the pedal lock
+//!   ([`PedalLockCommand`]).
+//! * While the pedal is locked ([`PedalLockStatus::shut`]) the daemon takes no command but
+//!   those that unlock it, and sends nothing personal.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -39,6 +42,7 @@ use crate::nav::{
     Destination, Guidance, NavAction, NavApp, NavOutcome, NavStatus, Place, PlaceSuggestion,
 };
 use crate::pedal::{PedalCommand, PedalStatus};
+use crate::pedal_lock::{PedalLockCommand, PedalLockStatus};
 use crate::routine::{PlaceCard, RoutineCommand, UsualPlace};
 use crate::starlink::{StarlinkHistory, StarlinkMap, StarlinkStatus};
 use crate::vehicle::{MotionState, VehicleState};
@@ -509,6 +513,8 @@ pub enum ShellCommand {
     Wifi(WifiCommand),
     /// The throttle controller at the gas pedal.
     Pedal(PedalCommand),
+    /// The lock of the gas pedal.
+    PedalLock(PedalLockCommand),
     /// Usual places.
     Routine(RoutineCommand),
     /// The on-screen microphone button, or the overlay's close button.
@@ -666,6 +672,9 @@ pub enum ShellEvent {
     },
     /// The start intro waits for the car, runs, or is off. First of the replay.
     Intro(crate::intro::IntroStep),
+    /// The lock of the gas pedal. Part of the replay after `Hello`, and the very first of it
+    /// while everything is shut.
+    PedalLock(PedalLockStatus),
     /// Light or dark theme from the car.
     NightMode {
         /// `true` for dark.

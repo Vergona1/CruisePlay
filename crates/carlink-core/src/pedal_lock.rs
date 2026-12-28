@@ -1,0 +1,397 @@
+//! The pedal lock: the throttle controller at the gas pedal gives nothing until the owner
+//! types his PIN.
+//!
+//! The lock lives **in the unit**, so it also holds when the Pi is gone. Whether the
+//! pedal is off is only known from the unit: nothing here may say so without its word.
+//! [`LockUnit`] is what the unit has to offer; whoever speaks its language fills it in.
+//! The rules (PIN, waits, Park) are in `carlinkd/src/lock/`.
+//!
+//! The PIN goes one way, from the keypad to the daemon. No state, error or log can say it.
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use crate::error::{ServiceError, ServiceResult};
+
+/// How this unit can be locked, if at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockAbility {
+    /// It has a theft protection of its own.
+    AntiTheft,
+    /// It takes curves: one that stays at zero gives no throttle.
+    Curve,
+    /// It has neither.
+    None,
+    /// Nobody has found out yet. Counts as "no".
+    #[default]
+    Unknown,
+}
+
+/// What the unit itself says about its lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitLock {
+    /// The pedal gives nothing.
+    Locked,
+    /// The pedal works.
+    Enabled,
+    /// It has not said it on this connection, or there is none.
+    #[default]
+    Unknown,
+}
+
+/// The unit in use, as far as it has told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LockUnitState {
+    /// Our number of the unit, not one of its own. `None` without a unit.
+    pub unit: Option<u32>,
+    /// How it can be locked.
+    pub ability: LockAbility,
+    /// Its own word. An implementation goes back to [`UnitLock::Unknown`] when the
+    /// connection ends, and never guesses it from what was sent.
+    pub lock: UnitLock,
+    /// It is the made-up one of the tests and the simulator.
+    pub made_up: bool,
+}
+
+/// How the unit answers to the pedal, in its own bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PedalCurve {
+    /// As the unit gave them.
+    pub bytes: Vec<u8>,
+    /// It stays at zero: this is the lock itself, never something to go back to.
+    #[serde(default)]
+    pub gives_nothing: bool,
+}
+
+/// The permission for one write that changes what the pedal does. It has to be asked
+/// **directly before** the bytes go out, after every wait for a connection, and it runs
+/// out: so a wish is never sent late, or after the gear has left Park.
+#[derive(Clone)]
+pub struct MayWrite {
+    check: Arc<dyn Fn() -> ServiceResult<()> + Send + Sync>,
+    given: Arc<AtomicBool>,
+}
+
+impl MayWrite {
+    /// One that `check` decides about each time.
+    pub fn new(check: impl Fn() -> ServiceResult<()> + Send + Sync + 'static) -> Self {
+        Self {
+            check: Arc::new(check),
+            given: Arc::default(),
+        }
+    }
+
+    /// Whether the write may go out at this very moment.
+    pub fn now(&self) -> ServiceResult<()> {
+        (self.check)()?;
+        self.given.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether it was given at some time. While it was not, nothing has gone out.
+    pub fn was_given(&self) -> bool {
+        self.given.load(Ordering::SeqCst)
+    }
+}
+
+impl fmt::Debug for MayWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MayWrite")
+            .field("was_given", &self.was_given())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A unit that can perhaps be locked. `Ok` means that the unit has got the message, not
+/// that it obeys: that is told by [`LockUnit::watch`] alone. A dropped future must not
+/// send anything any more. Nothing here may get around a licence of the maker: what the
+/// unit does not allow is an ability it does not have.
+#[async_trait]
+pub trait LockUnit: Send + Sync {
+    /// What is known of the unit in use, with every change.
+    fn watch(&self) -> watch::Receiver<LockUnitState>;
+
+    /// Tells the unit to give no throttle. Asks `may` directly before each write.
+    async fn lock(&self, may: &MayWrite) -> ServiceResult<()>;
+
+    /// Tells it to work again. `curve` is the one to go back to with
+    /// [`LockAbility::Curve`].
+    async fn unlock(&self, curve: Option<&PedalCurve>) -> ServiceResult<()>;
+
+    /// The present curve, read from the unit and not from memory.
+    async fn read_curve(&self) -> ServiceResult<PedalCurve> {
+        Err(ServiceError::not_supported("this unit has no curves"))
+    }
+
+    /// Writes a curve that gives throttle. Asks `may` directly before each write.
+    async fn write_curve(&self, _curve: &PedalCurve, _may: &MayWrite) -> ServiceResult<()> {
+        Err(ServiceError::not_supported("this unit has no curves"))
+    }
+
+    /// A harmless other curve, a little softer than `curve`, to try out that `curve` can be
+    /// put back.
+    fn softer(&self, _curve: &PedalCurve) -> Option<PedalCurve> {
+        None
+    }
+}
+
+/// The digits typed on the keypad. They have no way into a log: `Debug` hides them, and
+/// their memory is wiped.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PedalPin(String);
+
+impl PedalPin {
+    /// Fewest digits.
+    pub const MIN: usize = 4;
+    /// Most digits.
+    pub const MAX: usize = 8;
+
+    /// Takes over what was typed.
+    pub fn new(typed: impl Into<String>) -> Self {
+        Self(typed.into())
+    }
+
+    /// Whether it is 4 to 8 digits.
+    pub fn is_possible(&self) -> bool {
+        (Self::MIN..=Self::MAX).contains(&self.0.len())
+            && self.0.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    /// The digits. Only for the check in the daemon.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PedalPin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PedalPin([REDACTED])")
+    }
+}
+
+impl Drop for PedalPin {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+        // Keep the optimiser from dropping the fill of a buffer about to be freed.
+        std::hint::black_box(&bytes);
+    }
+}
+
+/// What the screen may ask for. While CruisePlay is shut only [`Self::Disarm`] and
+/// [`Self::StopTrying`] are heard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PedalLockCommand {
+    /// Set the first PIN, or another one.
+    SetPin {
+        /// The new one ...
+        pin: PedalPin,
+        /// ... and once more.
+        again: PedalPin,
+        /// The one that counts until now, if there is one.
+        #[serde(default)]
+        old: Option<PedalPin>,
+    },
+    /// Go without a PIN. The pedal can then not be locked.
+    RemovePin {
+        /// The one that counts until now.
+        old: PedalPin,
+    },
+    /// The button was held down to its end. Only after this the PIN locks anything.
+    BeginArm,
+    /// Leave that page again.
+    CancelArm,
+    /// Lock the pedal.
+    Arm {
+        /// The PIN.
+        pin: PedalPin,
+    },
+    /// Let the pedal work again.
+    Disarm {
+        /// `None` only after the PIN was reset with the card
+        /// ([`PedalLockStatus::reset_by_card`]).
+        #[serde(default)]
+        pin: Option<PedalPin>,
+    },
+    /// The page is left: the unit is not tried any more.
+    StopTrying,
+    /// Only with [`LockAbility::Curve`]: try out, in Park, that the present curve can be
+    /// put back. The lock wants this once for each unit.
+    ProveCurve,
+}
+
+/// What is going on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockStep {
+    /// Nothing.
+    #[default]
+    Idle,
+    /// The PIN is checked.
+    Checking,
+    /// The unit was told to lock.
+    Locking,
+    /// The unit is told to work again, until it says so.
+    Unlocking,
+    /// A curve is tried out.
+    Proving,
+}
+
+/// All that the screen gets to know. It holds nothing personal: it is shown to whoever
+/// stands in front of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PedalLockStatus {
+    /// The lock page covers everything, and the daemon takes no other command.
+    pub shut: bool,
+    /// How the unit can be locked.
+    pub ability: LockAbility,
+    /// What the unit says at this moment. Only this may be shown as the state of the pedal.
+    pub unit: UnitLock,
+    /// While it says nothing: whether it had confirmed the lock. `false` with
+    /// [`Self::shut`] is "the pedal may be off".
+    pub confirmed: bool,
+    /// The unit is the made-up one of the simulator.
+    pub made_up: bool,
+    /// A PIN is set.
+    pub has_pin: bool,
+    /// The PIN was reset with the card: [`PedalLockCommand::Disarm`] needs none.
+    pub reset_by_card: bool,
+    /// What is going on.
+    pub step: LockStep,
+    /// Wrong tries that are left before the first wait.
+    pub tries_left: u32,
+    /// Seconds until the PIN can be typed again ...
+    pub wait_s: Option<u32>,
+    /// ... and how long this wait is in all, for the ring.
+    pub wait_of_s: Option<u32>,
+    /// The button was held, and the PIN is waited for.
+    pub arming: bool,
+    /// Why it cannot be locked now, as a sentence. `None`: it can.
+    pub cannot_arm: Option<String>,
+    /// With [`LockAbility::Curve`]: it was tried out that the curve can be put back.
+    pub curve_proven: bool,
+    /// Why the last wish failed, as a sentence for the screen.
+    pub trouble: Option<String>,
+}
+
+/// Said to everybody who wants something while it is shut.
+const SHUT: &str = "CruisePlay is locked";
+
+/// Whether CruisePlay is shut for people. Everything that takes a wish asks it.
+#[derive(Debug, Clone)]
+pub struct Shut(watch::Receiver<bool>);
+
+impl Default for Shut {
+    /// Never shut.
+    fn default() -> Self {
+        Self::new(false).1
+    }
+}
+
+impl Shut {
+    /// A new one and the switch for it.
+    pub fn new(shut: bool) -> (watch::Sender<bool>, Self) {
+        let (tx, rx) = watch::channel(shut);
+        (tx, Self(rx))
+    }
+
+    /// Whether it is shut now.
+    pub fn is_shut(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// An error while it is shut.
+    pub fn check(&self) -> ServiceResult<()> {
+        if self.is_shut() {
+            return Err(ServiceError::denied(SHUT));
+        }
+        Ok(())
+    }
+
+    /// Resolves when it is `shut`, at once when it is already. Safe to cancel.
+    pub async fn until(&self, shut: bool) {
+        let mut rx = self.0.clone();
+        let seen = rx.wait_for(|now| *now == shut).await.is_ok();
+        if !seen {
+            // The switch is gone: it stays as it is.
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Does `work` while it is open. When it is shut in the middle, `work` is dropped, so
+    /// that its answer cannot come late.
+    pub async fn open_for<T>(
+        &self,
+        work: impl Future<Output = ServiceResult<T>>,
+    ) -> ServiceResult<T> {
+        tokio::select! {
+            biased;
+            () = self.until(true) => Err(ServiceError::denied(SHUT)),
+            done = work => done,
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_is_four_to_eight_digits_and_never_printed() {
+        for good in ["0000", "12345678"] {
+            assert!(PedalPin::new(good).is_possible());
+        }
+        for bad in ["", "123", "123456789", "12a4", "12 4", "١٢٣٤"] {
+            assert!(!PedalPin::new(bad).is_possible(), "{bad}");
+        }
+        let command = PedalLockCommand::SetPin {
+            pin: PedalPin::new("4711"),
+            again: PedalPin::new("4711"),
+            old: Some(PedalPin::new("0815")),
+        };
+        let shown = format!("{command:?}");
+        assert!(!shown.contains("4711") && !shown.contains("0815"));
+    }
+
+    #[test]
+    fn the_permission_remembers_that_it_was_given() {
+        let open = Arc::new(AtomicBool::new(false));
+        let look = open.clone();
+        let may = MayWrite::new(move || {
+            let open = look.load(Ordering::SeqCst);
+            open.then_some(()).ok_or(ServiceError::denied("no"))
+        });
+        assert!(may.now().is_err() && !may.was_given());
+        open.store(true, Ordering::SeqCst);
+        assert!(may.now().is_ok() && may.was_given());
+    }
+
+    #[tokio::test]
+    async fn work_ends_when_it_is_shut_and_does_not_begin_after_that() {
+        let (switch, shut) = Shut::new(false);
+        assert_eq!(shut.open_for(async { Ok(1) }).await, Ok(1));
+        let slow = shut.open_for(std::future::pending::<ServiceResult<()>>());
+        let close = async {
+            tokio::task::yield_now().await;
+            switch.send_replace(true);
+        };
+        let (slow, ()) = tokio::join!(slow, close);
+        assert!(slow.is_err());
+        assert!(shut.open_for(async { Ok(1) }).await.is_err());
+        switch.send_replace(false);
+        shut.until(false).await;
+        assert!(shut.check().is_ok());
+        assert!(!Shut::default().is_shut());
+    }
+}
