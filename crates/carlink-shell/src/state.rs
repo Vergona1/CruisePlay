@@ -747,6 +747,9 @@ impl ShellState {
             }
             self.phone = call.phone;
         }
+        let forgotten = |phone: u64| call.forgotten.contains(&phone);
+        self.calls_of_others
+            .retain(|(phone, ..)| !forgotten(*phone));
         let missed = self.call.status == CallStatus::Incoming
             && call.status == CallStatus::Idle
             && call.phone_connected
@@ -1131,6 +1134,34 @@ mod tests {
         // One that rings at once is its own.
         s.apply(call(CallStatus::Incoming, 9), 0);
         assert_eq!(s.calls().len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_left_of_the_calls_of_a_removed_phone() {
+        let mut s = ShellState::new();
+        let mut call = |status, phone, forgotten: &[u64]| {
+            s.apply(
+                event(ShellEvent::Call(CallState {
+                    status,
+                    phone,
+                    forgotten: forgotten.to_vec(),
+                    phone_connected: true,
+                    ..CallState::default()
+                })),
+                0,
+            );
+            let kept: Vec<u64> = s.calls_of_others.iter().map(|(phone, ..)| *phone).collect();
+            (s.calls().len(), kept)
+        };
+        for phone in [7, 8, 9] {
+            call(CallStatus::Incoming, phone, &[]);
+            call(CallStatus::Idle, phone, &[]);
+        }
+        // One that was here before.
+        assert_eq!(call(CallStatus::Idle, 9, &[7]), (1, vec![8]));
+        // The one in use: the daemon gives a new number then.
+        assert_eq!(call(CallStatus::Idle, 10, &[7, 9]), (0, vec![8]));
+        assert_eq!(call(CallStatus::Idle, 8, &[7, 9]), (1, vec![10]));
     }
 
     #[test]

@@ -333,6 +333,7 @@ impl CallTracker {
             link_lost: lost,
             phone_connected: self.phone.is_some(),
             phone: 0,
+            forgotten: Vec::new(),
             phone_name: self.phone.as_ref().and_then(|p| p.name.clone()),
             status: primary.map_or(CallStatus::Idle, |c| status_of(c.state)),
             number: primary.and_then(|c| c.number.clone()),

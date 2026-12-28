@@ -230,12 +230,17 @@ The log says for each phone once how long after the first picture it came: "a ph
   favourites and calls come back too.
 - `index.json` is written before a folder is made, and an entry goes after its folder. A folder
   without an entry is removed at the next start. When the index is damaged, everything comes from the phones again.
+- When the card refuses a write and the program goes on, the rest is done before the next work on the card. Until the
+  index is written no contacts are stored and no old ones are removed.
 - `contacts.json` and `contact-photos/` of an earlier version go to the phone that the photos are from. The
   contacts go along only when that phone was also the last one and at least half of the photos are of people in them.
   Else nobody sees them, and they are removed when a phone has sent new ones or one is forgotten.
 - "Forget" in Settings notes the phone as `deleting`, removes the pairing, deletes the folder and then the
   entry. After a power cut the next start goes on there. If the pairing cannot be removed, the phone
-  keeps everything.
+  keeps everything. If the card refuses the last step, it is tried again when a phone is paired, connects or sends
+  something, and a phone that is paired again is a new one. The screen drops the calls that it has seen of the removed phone
+  (`CallState::forgotten`).
+- Only a phone that connects gets an entry. A read that comes late does not bring a removed one back.
 - 16 phones at most, 32 MiB of photos for each and 128 MiB together. Before more photos are read, the phone that was
   away for longest loses its photos.
 - There is no good copy of any of it, and nothing waits for it at the start: the files are read when the

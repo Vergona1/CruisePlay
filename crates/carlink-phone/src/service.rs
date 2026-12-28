@@ -81,6 +81,8 @@ const TICK: Duration = Duration::from_millis(250);
 const PHOTOS_EVERY: Duration = Duration::from_secs(30);
 /// Ringtone frame length.
 const RING_FRAME: Duration = Duration::from_millis(20);
+/// Numbers of removed phones that the screen is told, at most.
+const MAX_FORGOTTEN: usize = 16;
 /// Ringtone sample rate on the alert sink (the sink is 48 kHz).
 const RING_RATE: u32 = 48_000;
 
@@ -400,6 +402,8 @@ struct Actor {
     theirs: Option<Theirs>,
     /// Those of the phones that were here before, as they left them.
     others: Vec<Theirs>,
+    /// `CallState::forgotten`.
+    forgotten: Vec<u64>,
     /// A phone is connected.
     here: bool,
     /// The contacts of the last drive may still be shown.
@@ -504,6 +508,7 @@ pub fn spawn(
         tracker: CallTracker::new(),
         theirs: None,
         others: Vec::new(),
+        forgotten: Vec::new(),
         here: false,
         wants_last: true,
         jobs,
@@ -1291,8 +1296,12 @@ impl Actor {
             return;
         }
         if last {
+            // It keeps this number when it connects: who is looked up in these contacts
+            // before that is still called from it.
+            let number = self.new_number();
             self.theirs = Some(Theirs {
                 address: Some(phone.clone()),
+                number,
                 ..Theirs::default()
             });
         }
@@ -1323,6 +1332,11 @@ impl Actor {
     fn forget(&mut self, phone: &str) {
         self.wants_last = false;
         let is = |t: &Theirs| t.address.as_deref() == Some(phone);
+        let known = self.theirs.iter().chain(&self.others);
+        let numbers = known.filter(|t| is(t)).map(|t| t.number);
+        self.forgotten.extend(numbers.filter(|number| *number != 0));
+        let old = self.forgotten.len().saturating_sub(MAX_FORGOTTEN);
+        self.forgotten.drain(..old);
         self.others.retain(|t| !is(t));
         if self.theirs.as_ref().is_some_and(is) {
             // Nobody's, with a number of its own: the screen has calls of that phone too.
@@ -1678,6 +1692,7 @@ impl Actor {
             (snapshot.contacts, snapshot.contacts_at_unix_ms) = theirs.contacts;
         }
         snapshot.phone = self.number();
+        snapshot.forgotten.clone_from(&self.forgotten);
         let (number, name) = (snapshot.number.as_deref(), snapshot.name.as_deref());
         snapshot.photo = self.photo_of_caller(&self.lists.borrow().favourites, number, name);
         snapshot.can_hold = self.tracker.call_count() == 1
@@ -4323,6 +4338,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_yes_after_the_phone_connects_calls_whom_it_was_asked_for() {
+        for (comes, calls) in [(A, true), (B, false)] {
+            let book = ContactBook::from_contacts(vec![contact("Mom", "555-0199")]);
+            let h = harness(|_| {}, book);
+            h.loaded().await;
+            // The question, before any phone is here.
+            assert_eq!(h.names().await, ["Mom"]);
+            let state = h.telephony.call_state().await.unwrap();
+            assert!(state.phone > 0 && !state.phone_connected);
+            assert!(h.telephony.dial_from(state.phone, "5550199").await.is_err());
+            // The yes.
+            let mut news = h.telephony.watch_calls();
+            h.send([connected(comes)]).await;
+            wait_state(&mut news, |s| s.phone_connected).await;
+            let dialled = h.telephony.dial_from(state.phone, "5550199").await;
+            assert_eq!(dialled.is_ok(), calls);
+            let log = h.log.lock().unwrap();
+            assert_eq!(log.iter().any(|l| l == "dial:5550199"), calls);
+        }
+    }
+
+    #[tokio::test]
     async fn a_removed_phone_is_gone_from_the_screen_too() {
         let book = ContactBook::from_contacts(vec![contact("Ana", "555-0199")]);
         let h = harness(|_| {}, book);
@@ -4336,6 +4373,8 @@ mod tests {
         until(|| h.telephony.phone_lists().calls.is_empty()).await;
         let (names, number) = shown(&h).await;
         assert!(names.is_empty() && number > before);
+        let state = h.telephony.call_state().await.unwrap();
+        assert_eq!(state.forgotten, [before], "the screen drops its calls");
         // One of its answers was still on its way.
         h.send(sends(A, "Ana", "555-0199")).await;
         h.send([HfpEvent::PhoneDisconnected, connected(B)]).await;

@@ -762,9 +762,13 @@ pub enum ContactsRead {
 pub struct CallState {
     /// A phone is connected over HFP.
     pub phone_connected: bool,
-    /// Changes when another phone connects, and tells nothing else about it. 0 before
-    /// the first one.
+    /// Changes when another phone connects, and tells nothing else about it. 0 while no
+    /// phone is known. Before one connects it is that of the last drive, whose contacts are
+    /// shown then.
     pub phone: u64,
+    /// `phone` of those that the owner has removed: nothing of them is kept anywhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forgotten: Vec<u64>,
     /// Its Bluetooth name.
     pub phone_name: Option<String>,
     /// Call phase.

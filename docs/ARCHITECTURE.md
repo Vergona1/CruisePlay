@@ -1381,7 +1381,8 @@ contacts have changed: the shell asks for the contacts again then. A photo is gi
 and the number of the contact. The time of a call has no zone: the shell reads it as its own local time, and
 finds its own record of the same call in the history. The phone may be in another zone: half hours between the
 two clocks count only when at least two calls agree on them. `CallState::phone` is a number for each phone that stays the same
-while the program runs; the shell keeps the calls it has seen itself apart by it.
+while the program runs; the shell keeps the calls it has seen itself apart by it, and drops those of the phones in `CallState::forgotten`.
+The phone of the last drive has its number before it connects, so a question about its contacts still holds then.
 
 Contacts, photos, favourites and calls belong to one phone, and a second phone is only lent for its call. Which phone is in use, what is stored
 where, and what "Forget" removes: [README](../crates/carlink-phone/README.md#two-phones-at-once). The decisions are in `choice.rs`, `phones.rs`
