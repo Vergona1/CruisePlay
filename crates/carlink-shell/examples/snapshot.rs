@@ -22,6 +22,8 @@
 //! bar at 60 per cent. `opening-film` with `SNAPSHOT_FILM` is a whole opening of YouTube: it is
 //! in front after 2.6 s and has drawn after 4.2 s.
 //!
+//! `pedal-film` with `SNAPSHOT_FILM=240` goes through the modes of the pedal and its levels.
+//!
 //! With `SNAPSHOT_UNDER=map.ppm` that picture of the same size is behind it, as an app is.
 //!
 //! With `SNAPSHOT_PRESS=340,300` a finger is down there.
@@ -184,6 +186,7 @@ fn main() -> anyhow::Result<()> {
         .filter(|_| intro)
         .map_or(rest, |ms| start + 1 + (ms * 3).div_ceil(100));
     let mut now = 10_000;
+    let pedal = screen == "pedal-film";
     for i in 0..film.map_or(rest, |pictures| pictures + start) {
         now += if film.is_some() && i >= start { 33 } else { 60 };
         if intro && i >= start {
@@ -328,6 +331,10 @@ fn main() -> anyhow::Result<()> {
                 _ => true,
             };
         }
+        let of_film = i.checked_sub(3).filter(|_| pedal);
+        if let Some(status) = of_film.and_then(carlink_shell::demo::pedal_film) {
+            app.show_event(ShellEvent::Pedal(status));
+        }
         if i == 2 && screen == "opening-failed" {
             app.show_page("opening-youtube");
         }
@@ -335,7 +342,7 @@ fn main() -> anyhow::Result<()> {
             app.show_opening_failed();
         }
         if i == 2 && screen != "opening-failed" && screen != "opening-film" {
-            app.show_page(screen);
+            app.show_page(if pedal { "pedal-eco" } else { screen });
             if let Some(file) = std::env::var_os("SNAPSHOT_EVENTS") {
                 let lines = std::fs::read_to_string(file).context("SNAPSHOT_EVENTS")?;
                 for line in lines.lines().filter(|line| !line.trim().is_empty()) {
@@ -614,7 +621,46 @@ fn inter(path: &std::path::Path) -> std::io::Result<egui::FontDefinitions> {
 /// The pages that `ShellApp::show_page` knows.
 /// `toast` (two messages), `toast-app` (one over an app) and `unsure` (no clock, no
 /// internet) are made here.
-const PAGES: [&str; 102] = [
+const PAGES: [&str; 141] = [
+    "home-pedal",
+    "pedal",
+    "pedal-eco",
+    "pedal-city",
+    "pedal-sport",
+    "pedal-plus",
+    "pedal-asked",
+    "pedal-level-unknown",
+    "pedal-silent",
+    "pedal-unconfirmed",
+    "pedal-off",
+    "pedal-searching",
+    "pedal-connecting",
+    "pedal-gone",
+    "pedal-bluetooth",
+    "pedal-refused",
+    "pedal-new",
+    "pedal-bare",
+    "pedal-full",
+    "pedal-names",
+    "pedal-options",
+    "pedal-options-new",
+    "pedal-devices",
+    "pedal-remove",
+    "pedal-rename",
+    "pedal-modes",
+    "pedal-mode-name",
+    "pedal-about",
+    "pedal-help",
+    "pedal-find",
+    "pedal-find-none",
+    "pedal-find-ended",
+    "pedal-find-first",
+    "pedal-digits",
+    "pedal-digits-short",
+    "pedal-digits-all",
+    "pedal-name",
+    "pedal-adding",
+    "pedal-film",
     "starlink-off",
     "starlink-new",
     "starlink-asking",
