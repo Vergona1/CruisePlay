@@ -434,7 +434,11 @@ pub fn hears(command: &ShellCommand) -> bool {
     match command {
         C::Hello { .. }
         | C::Ping
-        | C::PedalLock(PedalLockCommand::Disarm { .. } | PedalLockCommand::StopTrying) => true,
+        | C::PedalLock(
+            PedalLockCommand::Disarm { .. }
+            | PedalLockCommand::StopTrying
+            | PedalLockCommand::OpenAlone,
+        ) => true,
         // What the shell draws itself; the page is over it.
         C::ScreenChanged { app } => *app == AppId::Home,
         _ => false,
@@ -657,8 +661,10 @@ mod tests {
         assert!(hears(&ShellCommand::Ping));
         assert!(hears(&lock(PedalLockCommand::Disarm { pin: None })));
         assert!(hears(&lock(PedalLockCommand::StopTrying)));
+        assert!(hears(&lock(PedalLockCommand::OpenAlone)));
         for no in [
             lock(PedalLockCommand::BeginArm),
+            lock(PedalLockCommand::RestoreCurve),
             lock(PedalLockCommand::Arm { pin }),
             ShellCommand::GoHome,
             ShellCommand::GetSettings,

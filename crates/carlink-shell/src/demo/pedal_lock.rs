@@ -1,7 +1,9 @@
 //! The pedal lock of the demo. There is no unit and no pedal behind it: the status says
 //! that it is made up, and the page shows that.
 
-use carlink_core::{LockAbility, LockStep, PedalLockCommand, PedalLockStatus, PedalPin, UnitLock};
+use carlink_core::{
+    LockAbility, LockNote, LockStep, PedalLockCommand, PedalLockStatus, PedalPin, UnitLock,
+};
 
 /// Wrong tries before the first wait, and that wait, s.
 const FREE: u32 = 5;
@@ -61,13 +63,26 @@ pub(crate) fn special(name: &str) -> Option<PedalLockStatus> {
         "lock-unlocks" => unlocks,
         "lock-silent" => PedalLockStatus {
             unit: UnitLock::Unknown,
-            trouble: Some("The unit has not confirmed yet".into()),
+            trouble: Some(
+                "The pedal unit has not confirmed yet. Trying again. You can try the button on it too"
+                    .into(),
+            ),
             ..unlocks
+        },
+        "lock-other" | "lock-other-open" => PedalLockStatus {
+            unit: UnitLock::Unknown,
+            trouble: Some("Another pedal unit is connected. The locked one is not here".into()),
+            can_open_alone: name == "lock-other-open",
+            ..unlocks
+        },
+        "lock-curve-lost" => PedalLockStatus {
+            curve_lost: true,
+            ..shut
         },
         "lock-gave-up" => PedalLockStatus {
             unit: UnitLock::Unknown,
             trouble: Some(
-                "The unit did not confirm. Type the PIN again, or use the button on the unit"
+                "The unit did not confirm. Type the PIN again, or try the button on the unit"
                     .into(),
             ),
             ..shut
@@ -101,10 +116,26 @@ pub(crate) fn special(name: &str) -> Option<PedalLockStatus> {
             "The pedal can only be locked in Park. Move the lever to P",
             LockAbility::AntiTheft,
         ),
-        "pedal-lock-curve" => cannot(
-            "First try out that the pedal gets its own curve back",
-            LockAbility::Curve,
-        ),
+        "pedal-lock-curve" | "pedal-lock-trial" => PedalLockStatus {
+            step: match name {
+                "pedal-lock-trial" => LockStep::Proving,
+                _ => LockStep::Idle,
+            },
+            ..cannot(
+                "First try out that the pedal gets its own curve back",
+                LockAbility::Curve,
+            )
+        },
+        "pedal-lock-cut" => PedalLockStatus {
+            note: Some(LockNote::TrialCurve),
+            ..cannot(LockNote::TrialCurve.words(), LockAbility::Curve)
+        },
+        "pedal-lock-elsewhere" => PedalLockStatus {
+            unit: UnitLock::Locked,
+            has_pin: false,
+            note: Some(LockNote::LockedElsewhere),
+            ..cannot("Set a PIN first", LockAbility::AntiTheft)
+        },
         "pedal-lock-never" => cannot("This pedal unit cannot be locked", LockAbility::None),
         "pedal-lock-unknown" => PedalLockStatus {
             unit: UnitLock::Unknown,
@@ -203,7 +234,10 @@ impl Lock {
                     self.status.step = LockStep::Unlocking;
                 }
             }
-            PedalLockCommand::StopTrying | PedalLockCommand::ProveCurve => {}
+            PedalLockCommand::StopTrying
+            | PedalLockCommand::OpenAlone
+            | PedalLockCommand::ProveCurve
+            | PedalLockCommand::RestoreCurve => {}
         }
         self.settle();
         vec![checks, self.status.clone()]

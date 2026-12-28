@@ -1725,7 +1725,7 @@ pub(crate) mod tests {
         let calls = &phone.telephony;
         let (pairing, music) = (&phone.bluetooth, &phone.music);
         let pedal = crate::pedal::start(&settings, calls, pairing, music, true, &shutdown);
-        let lock = PedalLock::load(hub.clone(), bus_of_lock, dir);
+        let lock = PedalLock::load(hub.clone(), bus_of_lock, dir, false);
         let services = Services {
             hub,
             events,

@@ -76,6 +76,8 @@ pub struct Config {
     pub general: GeneralConfig,
     /// Motion gates.
     pub safety: SafetyConfig,
+    /// The lock of the gas pedal.
+    pub pedal_lock: PedalLockConfig,
     /// USB gadget, role switch, host phase.
     pub usb: UsbConfig,
     /// iAP2.
@@ -244,6 +246,16 @@ impl SafetyConfig {
     pub fn keyboard_allowed(&self, motion: MotionState) -> bool {
         Self::gate(self.allow_keyboard_in_motion, motion)
     }
+}
+
+/// `[pedal_lock]`: the lock of the gas pedal with a PIN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PedalLockConfig {
+    /// After the right PIN CruisePlay can be opened although the locked pedal unit is not
+    /// there (broken, taken out, replaced). The pedal may still be disabled then. Without
+    /// this it stays shut until the unit answers or the PIN is reset with the card.
+    pub open_without_unit: bool,
 }
 
 /// What is wrong and in which line. The own text of the error quotes that line, which may

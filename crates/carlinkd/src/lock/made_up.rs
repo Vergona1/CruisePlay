@@ -43,6 +43,8 @@ impl MadeUpUnit {
                 unit: Some(1),
                 ability,
                 lock: UnitLock::Enabled,
+                word: 1,
+                plain: ability == LockAbility::Curve,
                 made_up: true,
             }),
             curve: std::sync::Mutex::new(usual()),
@@ -66,9 +68,13 @@ impl MadeUpUnit {
             .push(what);
     }
 
-    /// Changes what it says, as its own button would.
+    /// Changes what it says, as its own button would. It is a new word in any case.
     pub fn say(&self, change: impl FnOnce(&mut LockUnitState)) {
-        self.state.send_modify(change);
+        self.state.send_modify(|state| {
+            let word = state.word + 1;
+            change(state);
+            state.word = word;
+        });
     }
 
     async fn reach(&self) -> ServiceResult<()> {
@@ -80,9 +86,15 @@ impl MadeUpUnit {
     }
 
     fn becomes(&self, lock: UnitLock) {
-        if !self.silent.load(Ordering::SeqCst) && !self.stubborn.load(Ordering::SeqCst) {
-            self.say(|s| s.lock = lock);
+        if self.silent.load(Ordering::SeqCst) {
+            return;
         }
+        let stays = self.stubborn.load(Ordering::SeqCst);
+        self.say(|s| {
+            if !stays {
+                s.lock = lock;
+            }
+        });
     }
 
     fn takes(&self, curve: PedalCurve) {
@@ -118,10 +130,10 @@ impl LockUnit for MadeUpUnit {
     async fn unlock(&self, curve: Option<&PedalCurve>) -> ServiceResult<()> {
         self.reach().await?;
         self.note("unlock");
-        let ability = self.state.borrow().ability;
+        let state = *self.state.borrow();
         match curve {
             Some(curve) => self.takes(curve.clone()),
-            None if ability == LockAbility::Curve => {
+            None if state.ability == LockAbility::Curve && !state.plain => {
                 return Err(ServiceError::invalid("no curve to go back to"));
             }
             None => self.takes(usual()),

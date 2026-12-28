@@ -56,6 +56,14 @@ pub struct LockUnitState {
     /// Its own word. An implementation goes back to [`UnitLock::Unknown`] when the
     /// connection ends, and never guesses it from what was sent.
     pub lock: UnitLock,
+    /// Grows by one each time the unit tells its lock, also when it tells the same again,
+    /// and never goes back, not with a new connection either. Only so can a word that came
+    /// after a write be told from the one before it: an implementation asks the unit for
+    /// its state after each write.
+    pub word: u64,
+    /// With [`LockAbility::Curve`]: [`LockUnit::unlock`] works without a saved curve too.
+    /// Without this such a unit is never locked.
+    pub plain: bool,
     /// It is the made-up one of the tests and the simulator.
     pub made_up: bool,
 }
@@ -122,7 +130,8 @@ pub trait LockUnit: Send + Sync {
     async fn lock(&self, may: &MayWrite) -> ServiceResult<()>;
 
     /// Tells it to work again. `curve` is the one to go back to with
-    /// [`LockAbility::Curve`].
+    /// [`LockAbility::Curve`]. When that one is lost, `None` gives a plain curve or the
+    /// unit's own normal mode, if it has one ([`LockUnitState::plain`]).
     async fn unlock(&self, curve: Option<&PedalCurve>) -> ServiceResult<()>;
 
     /// The present curve, read from the unit and not from memory.
@@ -186,8 +195,8 @@ impl Drop for PedalPin {
     }
 }
 
-/// What the screen may ask for. While CruisePlay is shut only [`Self::Disarm`] and
-/// [`Self::StopTrying`] are heard.
+/// What the screen may ask for. While CruisePlay is shut only [`Self::Disarm`],
+/// [`Self::StopTrying`] and [`Self::OpenAlone`] are heard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PedalLockCommand {
@@ -224,9 +233,14 @@ pub enum PedalLockCommand {
     },
     /// The page is left: the unit is not tried any more.
     StopTrying,
+    /// The PIN was right, but the locked unit is not here: open CruisePlay without it.
+    /// Only with [`PedalLockStatus::can_open_alone`].
+    OpenAlone,
     /// Only with [`LockAbility::Curve`]: try out, in Park, that the present curve can be
     /// put back. The lock wants this once for each unit.
     ProveCurve,
+    /// After a trial that broke off: put the own curve back, in Park.
+    RestoreCurve,
 }
 
 /// What is going on.
@@ -244,6 +258,40 @@ pub enum LockStep {
     Unlocking,
     /// A curve is tried out.
     Proving,
+    /// The own curve is put back after a trial that broke off.
+    Restoring,
+}
+
+/// Something that the owner has to know while CruisePlay is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockNote {
+    /// The unit says that it is locked, and it was not CruisePlay: it has no PIN.
+    LockedElsewhere,
+    /// CruisePlay was opened without the unit that it had locked.
+    OpenedAlone,
+    /// A trial broke off, and its softer curve may still be in the unit.
+    TrialCurve,
+    /// The saved curve was lost, so the unit got a plain one.
+    PlainCurve,
+}
+
+impl LockNote {
+    /// As a sentence for the screen.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::LockedElsewhere => {
+                "The pedal unit says that the pedal is disabled. CruisePlay did not do that"
+            }
+            Self::OpenedAlone => "The locked pedal unit was not reached. The pedal may be disabled",
+            Self::TrialCurve => {
+                "The pedal may still have the curve of the trial. Put its own one back"
+            }
+            Self::PlainCurve => {
+                "The saved curve was lost. The pedal has a plain one: choose yours again"
+            }
+        }
+    }
 }
 
 /// All that the screen gets to know. It holds nothing personal: it is shown to whoever
@@ -280,8 +328,15 @@ pub struct PedalLockStatus {
     pub cannot_arm: Option<String>,
     /// With [`LockAbility::Curve`]: it was tried out that the curve can be put back.
     pub curve_proven: bool,
+    /// While it is shut: the curve to go back to is lost. The pedal gets a plain one.
+    pub curve_lost: bool,
+    /// The PIN was right and the locked unit is not here: [`PedalLockCommand::OpenAlone`]
+    /// is heard.
+    pub can_open_alone: bool,
     /// Why the last wish failed, as a sentence for the screen.
     pub trouble: Option<String>,
+    /// What the owner has to know while it is open.
+    pub note: Option<LockNote>,
 }
 
 impl PedalLockStatus {

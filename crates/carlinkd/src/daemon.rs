@@ -215,8 +215,13 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let vehicle_bus = VehicleBus::new(cfg.vehicle.max_age_ms);
     let (stop, shutdown) = ShutdownHandle::new();
     let hub = Hub::new(cfg.shell.arrival_banner_s);
-    // Two small files, read before anything can be shown or asked for.
-    let lock = PedalLock::load(hub.clone(), vehicle_bus.clone(), &cfg.general.data_dir);
+    // Small files, read before anything can be shown or asked for.
+    let lock = PedalLock::load(
+        hub.clone(),
+        vehicle_bus.clone(),
+        &cfg.general.data_dir,
+        cfg.pedal_lock.open_without_unit,
+    );
     let shut = lock.shut();
     if options.simulate {
         lock.attach(Arc::new(MadeUpUnit::new(

@@ -32,10 +32,15 @@ fn unit(ability: LockAbility) -> Arc<MadeUpUnit> {
 }
 
 fn start(dir: &Path, unit: &Arc<MadeUpUnit>) -> Start {
+    start_as(dir, unit, false)
+}
+
+/// `alone`: CruisePlay may be opened without the unit.
+fn start_as(dir: &Path, unit: &Arc<MadeUpUnit>, alone: bool) -> Start {
     let (hub, truck) = (Hub::new(20), VehicleBus::new(10_000));
     gear(&truck, Gear::Park);
     let file = dir.join("reset.txt");
-    let lock = PedalLock::load_as(hub.clone(), truck.clone(), dir, file, || 10);
+    let lock = PedalLock::load_as(hub.clone(), truck.clone(), dir, file, || 10, alone);
     lock.attach(unit.clone());
     let (stop, shutdown) = ShutdownHandle::new();
     let unit = unit.clone();
@@ -231,7 +236,7 @@ async fn a_try_is_on_the_card_before_its_answer_and_a_cut_begins_the_wait_again(
     for wrong in 1..=6 {
         // Pulled out as soon as the answer is there: nothing is won with it.
         assert!(s.disarm("0000").await.is_err());
-        assert_eq!(Files::new(dir.path()).read().wrong, wrong);
+        assert_eq!(Files::<Kept>::new(dir.path()).read().0.wrong, wrong);
         tokio::time::sleep(Duration::from_secs(u64::from(
             s.status().wait_s.unwrap_or(0),
         )))
@@ -378,7 +383,7 @@ async fn a_unit_that_cannot_be_locked_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let truck = VehicleBus::new(10_000);
     gear(&truck, Gear::Park);
-    let lock = PedalLock::load_as(Hub::new(20), truck, dir.path(), "none".into(), || 10);
+    let lock = PedalLock::load_as(Hub::new(20), truck, dir.path(), "none".into(), || 10, false);
     lock.perform(set(PIN, PIN, None)).await.unwrap();
     assert!(lock.perform(PedalLockCommand::BeginArm).await.is_err());
     assert!(lock.perform(arm(PIN)).await.is_err());
@@ -433,12 +438,26 @@ async fn a_trial_that_the_power_ends_gives_the_own_curve_back() {
     unit.gone.store(false, SeqCst);
     assert_eq!(unit.read_curve().await.unwrap(), softer);
     let s = start(dir.path(), &unit).run();
-    a_moment().await;
+    // Not on the road, and it says so meanwhile.
+    gear(&s.truck, Gear::Drive);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(unit.read_curve().await.unwrap(), softer);
+    assert_eq!(s.status().note, Some(LockNote::TrialCurve));
+    assert!(s.arm().await.unwrap_err().message().contains("trial"));
+    let restore = PedalLockCommand::RestoreCurve;
+    assert!(s.lock.perform(restore).await.is_err(), "nor by hand");
+    gear(&s.truck, Gear::Park);
+    s.told();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(unit.read_curve().await.unwrap(), own, "by itself");
+    assert_eq!((s.told().len(), s.status().note), (1, None));
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(s.told().is_empty(), "once");
     assert!(!s.status().curve_proven && s.arm().await.is_err());
     s.lock.perform(PedalLockCommand::ProveCurve).await.unwrap();
     assert_eq!(unit.read_curve().await.unwrap(), own);
-    let kept = Files::new(dir.path()).read();
-    assert_eq!(kept.curves[&1].curve, own, "the softer one was never kept");
+    let curves = Files::<Curves>::new(dir.path()).read().0;
+    assert_eq!(curves.of[&1].curve, own, "the softer one was never kept");
 }
 
 #[tokio::test(start_paused = true)]
@@ -530,7 +549,7 @@ async fn a_unit_that_vanishes_while_it_is_locked_leaves_the_page() {
     let armed = tokio::spawn(async move { lock.perform(arm(PIN)).await });
     s.is_told().await;
     assert!(
-        Files::new(dir.path()).read().held.is_some(),
+        Files::<Kept>::new(dir.path()).read().0.held.is_some(),
         "before the write"
     );
     s.unit.say(|u| u.lock = UnitLock::Unknown);
@@ -638,4 +657,293 @@ async fn the_owner_gets_in_with_a_card_that_takes_nothing() {
     s.disarm(PIN).await.unwrap();
     a_moment().await;
     assert!(!s.is_shut());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unit_that_locks_and_says_nothing_is_not_called_working() {
+    for ability in [LockAbility::AntiTheft, LockAbility::Curve] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = ready(dir.path(), ability).await;
+        s.unit.silent.store(true, SeqCst);
+        let error = s.arm().await.unwrap_err();
+        assert!(error.message().contains("may be off"), "{error}");
+        assert!(s.unit.read_curve().await.unwrap().gives_nothing);
+        let now = s.status();
+        assert!(s.is_shut() && !now.confirmed && now.unit == UnitLock::Unknown);
+        // Its old word is still "the pedal works". It does not open anything later either.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(s.is_shut() && s.lock.live().kept.held.is_some());
+        assert_eq!(s.told(), ["lock"]);
+        // The right PIN sends something, and the first new word counts.
+        s.disarm(PIN).await.unwrap();
+        a_moment().await;
+        assert!(s.is_shut() && s.told() == ["unlock"]);
+        s.unit.silent.store(false, SeqCst);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(!s.is_shut());
+        assert!(!s.unit.read_curve().await.unwrap().gives_nothing);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unit_that_says_it_works_after_the_lock_is_told_to_work_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ready(dir.path(), LockAbility::AntiTheft).await;
+    s.unit.stubborn.store(true, SeqCst);
+    s.arm().await.unwrap_err();
+    assert_eq!(s.told(), ["lock", "unlock"]);
+    assert!(!s.is_shut());
+    // Its word comes late, and it does not answer the message to work: that is not certain.
+    s.unit.silent.store(true, SeqCst);
+    s.lock.perform(PedalLockCommand::BeginArm).await.unwrap();
+    let lock = s.lock.clone();
+    let armed = tokio::spawn(async move { lock.perform(arm(PIN)).await });
+    s.is_told().await;
+    s.unit.say(|_| {});
+    assert!(armed.await.unwrap().is_err());
+    assert_eq!(s.told(), ["lock", "unlock"]);
+    a_moment().await;
+    assert!(s.is_shut() && s.lock.live().kept.held.is_some());
+}
+
+/// The power goes while it is locked, and these files are damaged by that.
+async fn cut_with_damage(s: Start, dir: &Path, names: &[&str]) -> Arc<MadeUpUnit> {
+    let unit = s.unit.clone();
+    s.cut().await;
+    for name in names {
+        for name in [format!("{name}.json"), format!("{name}.copy.json")] {
+            std::fs::write(dir.join(name), vec![0; 50]).unwrap();
+        }
+    }
+    unit
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_own_curve_outlives_the_loss_of_the_lock_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ready(dir.path(), LockAbility::Curve).await;
+    let own = s.unit.read_curve().await.unwrap();
+    let curves = std::fs::read(dir.path().join("pedal_curves.json")).unwrap();
+    s.arm().await.unwrap();
+    s.disarm("0000").await.unwrap_err();
+    let same = std::fs::read(dir.path().join("pedal_curves.json")).unwrap();
+    assert_eq!(curves, same, "written only when a curve changes");
+    let unit = cut_with_damage(s, dir.path(), &["pedal_lock"]).await;
+    let s = start(dir.path(), &unit).run();
+    a_moment().await;
+    // There was a PIN once, so it stays shut for whoever sits there.
+    assert!(s.is_shut() && !s.status().has_pin && !s.status().curve_lost);
+    assert!(s.disarm(PIN).await.unwrap_err().message().contains("card"));
+    std::fs::write(dir.path().join("reset.txt"), "RESET PEDAL PIN").unwrap();
+    tokio::time::sleep(LOOK_AT_CARD * 2).await;
+    let disarm = PedalLockCommand::Disarm { pin: None };
+    s.lock.perform(disarm).await.unwrap();
+    a_moment().await;
+    assert!(!s.is_shut() && s.status().note.is_none());
+    assert_eq!(unit.read_curve().await.unwrap(), own);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_any_file_the_pedal_gets_a_plain_curve() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ready(dir.path(), LockAbility::Curve).await;
+    s.arm().await.unwrap();
+    // Only the curves: the PIN is right as always.
+    let unit = cut_with_damage(s, dir.path(), &["pedal_curves"]).await;
+    let s = start(dir.path(), &unit).run();
+    a_moment().await;
+    assert!(s.is_shut() && s.status().curve_lost, "the page says it");
+    s.disarm(PIN).await.unwrap();
+    a_moment().await;
+    assert!(!s.is_shut() && !unit.read_curve().await.unwrap().gives_nothing);
+    assert_eq!(s.status().note, Some(LockNote::PlainCurve));
+    assert!(s.arm().await.is_err(), "the trial counts no more");
+    s.lock.perform(PedalLockCommand::ProveCurve).await.unwrap();
+    assert_eq!(s.status().note, None);
+    s.arm().await.unwrap();
+    // Both, and the file on the card.
+    let unit = cut_with_damage(s, dir.path(), &["pedal_curves", "pedal_lock"]).await;
+    std::fs::write(dir.path().join("reset.txt"), "RESET PEDAL PIN").unwrap();
+    let s = start(dir.path(), &unit).run();
+    a_moment().await;
+    let disarm = PedalLockCommand::Disarm { pin: None };
+    s.lock.perform(disarm).await.unwrap();
+    a_moment().await;
+    assert!(!s.is_shut() && !unit.read_curve().await.unwrap().gives_nothing);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unit_that_only_the_saved_curve_brings_back_is_not_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ready(dir.path(), LockAbility::Curve).await;
+    s.unit.say(|u| u.plain = false);
+    a_moment().await;
+    assert!(s.arm().await.unwrap_err().message().contains("way back"));
+    assert!(s.told().is_empty() && !s.is_shut());
+}
+
+/// No unit, and another one that works.
+fn takes_the_place(unit: &MadeUpUnit, other: Option<u32>) {
+    unit.gone.store(other.is_none(), SeqCst);
+    unit.say(|u| {
+        (u.unit, u.lock) = match other {
+            Some(_) => (other, UnitLock::Enabled),
+            None => (None, UnitLock::Unknown),
+        };
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_the_locked_unit_it_stays_shut_and_says_why() {
+    for other in [None, Some(2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = ready(dir.path(), LockAbility::AntiTheft).await;
+        s.arm().await.unwrap();
+        takes_the_place(&s.unit, other);
+        s.disarm(PIN).await.unwrap();
+        a_moment().await;
+        let words = |s: &Start| s.status().trouble.unwrap();
+        assert_eq!(words(&s).contains("Another"), other.is_some());
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(words(&s).contains("Another"), other.is_some(), "still");
+        let open = PedalLockCommand::OpenAlone;
+        assert!(s.is_shut() && !s.status().can_open_alone);
+        assert!(s.lock.perform(open).await.is_err(), "it is not allowed");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_opens_without_the_unit_only_if_allowed_and_right_after_the_pin() {
+    let open = || PedalLockCommand::OpenAlone;
+    for other in [None, Some(2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = ready(dir.path(), LockAbility::AntiTheft).await;
+        s.arm().await.unwrap();
+        let unit = s.unit.clone();
+        s.cut().await;
+        let s = start_as(dir.path(), &unit, true).run();
+        // The unit is there and says that it is locked: the pedal is off.
+        unit.stubborn.store(true, SeqCst);
+        s.disarm(PIN).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(s.lock.perform(open()).await.is_err() && s.is_shut());
+        s.lock.stop_trying();
+        unit.stubborn.store(false, SeqCst);
+
+        takes_the_place(&unit, other);
+        a_moment().await;
+        assert!(s.lock.perform(open()).await.is_err(), "no PIN");
+        s.disarm("0000").await.unwrap_err();
+        assert!(s.lock.perform(open()).await.is_err(), "a wrong PIN");
+        s.disarm(PIN).await.unwrap();
+        a_moment().await;
+        assert!(s.status().can_open_alone);
+        s.lock.perform(open()).await.unwrap();
+        assert!(!s.is_shut());
+        assert_eq!(s.status().note, Some(LockNote::OpenedAlone));
+        s.told();
+        s.cut().await;
+        let s = start_as(dir.path(), &unit, true).run();
+        a_moment().await;
+        assert!(!s.is_shut() && s.status().note == Some(LockNote::OpenedAlone));
+        // It is back and still locked: so is the page, and nothing is sent by itself.
+        unit.gone.store(false, SeqCst);
+        unit.say(|u| (u.unit, u.lock) = (Some(1), UnitLock::Locked));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(s.is_shut() && s.told().is_empty());
+        s.disarm(PIN).await.unwrap();
+        a_moment().await;
+        assert!(!s.is_shut() && s.status().note.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lock_of_somebody_else_does_not_shut_out_who_has_no_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path(), &unit(LockAbility::AntiTheft)).run();
+    a_moment().await;
+    s.unit.say(|u| u.lock = UnitLock::Locked);
+    a_moment().await;
+    assert!(!s.is_shut() && s.lock.live().kept.held.is_none());
+    let now = s.status();
+    assert_eq!(now.unit, UnitLock::Locked, "it still says how it is");
+    assert_eq!(now.note, Some(LockNote::LockedElsewhere));
+    let unit = s.unit.clone();
+    s.cut().await;
+    let s = start(dir.path(), &unit).run();
+    a_moment().await;
+    assert!(!s.is_shut());
+    // With a PIN it is a lock like any other, and that PIN opens it.
+    s.set_pin().await;
+    a_moment().await;
+    assert!(s.is_shut() && s.told().is_empty());
+    s.disarm(PIN).await.unwrap();
+    a_moment().await;
+    assert!(!s.is_shut() && s.status().note.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_curve_that_is_not_that_of_the_trial_is_replaced_only_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ready(dir.path(), LockAbility::Curve).await;
+    let own = s.unit.read_curve().await.unwrap();
+    let begun = |curves: &mut Curves| {
+        let kept = curves.of.get_mut(&1).unwrap();
+        (kept.open, kept.proven) = (true, false);
+    };
+    // The own one is there: nothing has to be written.
+    s.lock.save_curves(begun).await.unwrap();
+    a_moment().await;
+    a_moment().await;
+    assert!(s.told().is_empty() && s.status().note.is_none());
+    // Another one, chosen since with the app of the maker.
+    let other = PedalCurve {
+        bytes: vec![0, 90, 90, 90, 90],
+        gives_nothing: false,
+    };
+    let may = MayWrite::new(|| Ok(()));
+    s.unit.write_curve(&other, &may).await.unwrap();
+    s.lock.save_curves(begun).await.unwrap();
+    s.told();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(s.told().is_empty());
+    assert_eq!(s.unit.read_curve().await.unwrap(), other);
+    assert_eq!(s.status().note, Some(LockNote::TrialCurve));
+    let restore = PedalLockCommand::RestoreCurve;
+    s.lock.perform(restore).await.unwrap();
+    assert_eq!(s.unit.read_curve().await.unwrap(), own);
+    assert_eq!(s.status().note, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_was_served_does_not_begin_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ready(dir.path(), LockAbility::AntiTheft).await;
+    s.arm().await.unwrap();
+    s.lock.save(|k| k.wrong = 9).await.unwrap();
+    let unit = s.unit.clone();
+    s.cut().await;
+    let s = start(dir.path(), &unit).run();
+    assert_eq!(s.status().wait_s, Some(3_600));
+    tokio::time::sleep(Duration::from_secs(3_602)).await;
+    s.cut().await;
+    let s = start(dir.path(), &unit).run();
+    assert_eq!(s.status().wait_s, None, "it was served");
+    // Nothing is won with it: the next wrong one waits as long, from its beginning.
+    s.disarm("0000").await.unwrap_err();
+    assert_eq!(s.status().wait_s, Some(3_600));
+    s.cut().await;
+    let s = start(dir.path(), &unit).run();
+    assert_eq!(s.status().wait_s, Some(3_600));
+    tokio::time::sleep(Duration::from_secs(3_602)).await;
+    s.disarm(PIN).await.unwrap();
+    a_moment().await;
+    assert!(!s.is_shut());
+    // Nor does it count for the wrong ones of another day.
+    s.arm().await.unwrap();
+    for _ in 0..5 {
+        s.disarm("0000").await.unwrap_err();
+    }
+    s.cut().await;
+    assert_eq!(start(dir.path(), &unit).status().wait_s, Some(30));
 }

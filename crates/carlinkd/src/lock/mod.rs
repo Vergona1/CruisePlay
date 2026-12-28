@@ -11,7 +11,8 @@
 //!   else locks: no voice, no phone, no start, no reconnect and no late answer;
 //! - **unlocking** is always possible, in any gear. After the right PIN the unit is told
 //!   again and again while the page is open, and only its own word opens the screen;
-//! - the unit's word goes before our file, also when its own button was pressed.
+//! - the unit's word goes before our file, also when its own button was pressed. After a
+//!   write only a word counts that came after it: until then the pedal may be off.
 //!
 //! [`people`] keeps everything else of the daemon shut meanwhile.
 
@@ -23,20 +24,21 @@ mod pin;
 mod tests;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use carlink_core::vehicle::{DataSource, Gear};
 use carlink_core::{
-    LockAbility, LockStep, LockUnit, LockUnitState, MayWrite, PedalLockCommand, PedalLockStatus,
-    PedalPin, ServiceError, ServiceResult, ShellEvent, Shut, Shutdown, Stamp, UnitLock, VehicleBus,
-    VehicleState,
+    LockAbility, LockNote, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve,
+    PedalLockCommand, PedalLockStatus, PedalPin, ServiceError, ServiceResult, ShellEvent, Shut,
+    Shutdown, Stamp, UnitLock, VehicleBus, VehicleState,
 };
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
 
 use crate::hub::Hub;
-use kept::{Files, Held, Kept, KeptCurve, reset_file};
+use kept::{Curves, Files, Held, Kept, KeptCurve, Paired, reset_file};
 use pin::{PinHash, wait_after};
 
 /// On the part of the card that every computer can read. The daemon cannot write there.
@@ -66,12 +68,19 @@ const LOOK: Duration = Duration::from_secs(1);
 const LOOK_AT_CARD: Duration = Duration::from_secs(10);
 /// While the card takes nothing, each wrong try costs at least this.
 const NO_CARD: Duration = Duration::from_secs(30);
+/// After a trial that broke off the own curve is put back by itself: so often while the
+/// unit is there, and not sooner again than this.
+const MENDS: u32 = 3;
+const MEND_AGAIN: Duration = Duration::from_secs(30);
 
-const NO_PIN: &str = "No PIN is set here. The button on the pedal unit is the way back";
+const NO_PIN: &str = "The PIN was lost. Reset it with the card, or try the button on the unit";
 const NO_WORD: &str = "The unit has not confirmed it. The pedal may be off";
 const NO_ANSWER: &str =
-    "The unit has not confirmed yet. Trying again. The button on it is the other way";
-const NOT_YET: &str = "The unit did not confirm. Type the PIN again, or use the button on the unit";
+    "The pedal unit has not confirmed yet. Trying again. You can try the button on it too";
+const NOT_YET: &str = "The unit did not confirm. Type the PIN again, or try the button on the unit";
+const OTHER_UNIT: &str = "Another pedal unit is connected. The locked one is not here";
+const NO_CURVE: &str = "The saved curve was lost, and this unit has no other way back";
+const NOT_WORKS: &str = "The pedal unit has not said that the pedal works now";
 const NOT_SAVED: &str = "The Pi could not save that";
 
 /// Why it is not certain that the truck stands in P at this moment.
@@ -103,13 +112,16 @@ fn in_park(state: &VehicleState, now: Stamp) -> ServiceResult<()> {
 struct Wait {
     until: Instant,
     whole: Duration,
+    /// After so many wrong tries.
+    wrong: u32,
 }
 
 impl Wait {
-    fn new(whole: Duration) -> Self {
+    fn new(whole: Duration, wrong: u32) -> Self {
         Self {
             until: Instant::now() + whole,
             whole,
+            wrong,
         }
     }
 
@@ -126,7 +138,12 @@ impl Wait {
 struct Live {
     /// As on the card.
     kept: Kept,
+    curves: Curves,
+    /// The unit's word, see [`Live::hear`].
     told: LockUnitState,
+    /// Something was written after this word. "The pedal works" is only believed when it
+    /// is a newer one.
+    stale: Option<u64>,
     step: LockStep,
     wait: Option<Wait>,
     /// When the button had been held to its end.
@@ -135,12 +152,32 @@ struct Live {
     remote: Option<Instant>,
     /// The PIN was right: the unit is told to work until then.
     trying: Option<Instant>,
+    /// Meanwhile the locked unit was not reached once.
+    missed: bool,
+    /// The unit got a plain curve, for its own one was lost.
+    plain_given: bool,
     trouble: Option<String>,
     /// The card took nothing: no new try before this.
     card_rests: Option<Instant>,
 }
 
 impl Live {
+    /// Takes over what the unit says. After a write an old "the pedal works" is none.
+    fn hear(&mut self, told: LockUnitState) {
+        let old = self.stale.is_some_and(|word| told.word <= word);
+        self.told = told;
+        if old && told.lock == UnitLock::Enabled {
+            self.told.lock = UnitLock::Unknown;
+        }
+    }
+
+    /// A lock that the unit tells of is ours: there is a PIN, or a trace of one. Without
+    /// that nobody could get in here again, so it does not shut CruisePlay.
+    fn is_ours(&self) -> bool {
+        let kept = &self.kept;
+        kept.pin.is_some() || kept.held.is_some() || kept.reset || kept.lost
+    }
+
     /// The unit that we keep locked is the one that talks.
     fn is_same_unit(&self) -> bool {
         let held = self.kept.held.and_then(|h| h.unit);
@@ -150,7 +187,7 @@ impl Live {
     /// See [`PedalLockStatus::shut`].
     fn shut(&self) -> bool {
         match self.told.lock {
-            UnitLock::Locked => true,
+            UnitLock::Locked => self.is_ours(),
             UnitLock::Enabled if self.is_same_unit() => false,
             // As last known. While it is being locked the unit has the next word.
             _ => self.kept.held.is_some() && self.step != LockStep::Locking,
@@ -169,9 +206,57 @@ impl Live {
         self.wait.and_then(Wait::left)
     }
 
+    /// The kept curve of the unit that talks.
+    fn curve(&self) -> Option<&KeptCurve> {
+        self.told.unit.and_then(|unit| self.curves.of.get(&unit))
+    }
+
     fn curve_proven(&self) -> bool {
-        let curve = self.told.unit.and_then(|u| self.kept.curves.get(&u));
-        curve.is_some_and(|c| c.proven && !c.open)
+        self.curve().is_some_and(|c| c.proven && !c.open)
+    }
+
+    /// The unit whose own curve has to be put back after a trial that broke off.
+    fn open_trial(&self) -> Option<u32> {
+        let there = self.told.ability == LockAbility::Curve
+            && self.told.lock == UnitLock::Enabled
+            && !self.shut()
+            && self.curve().is_some_and(|c| c.open);
+        self.told.unit.filter(|_| there)
+    }
+
+    /// The unit that is locked, as far as we know.
+    fn locked_unit(&self) -> Option<u32> {
+        let held = self.kept.held.and_then(|h| h.unit);
+        held.or(self.told.unit)
+    }
+
+    /// The curve to go back to is not there any more.
+    fn curve_lost(&self) -> bool {
+        let of = self.locked_unit();
+        self.told.ability == LockAbility::Curve
+            && of.is_some_and(|unit| !self.curves.of.contains_key(&unit))
+    }
+
+    /// The PIN was right a moment ago, and the locked unit is not here.
+    fn can_open_alone(&self) -> bool {
+        self.trying() && self.missed && self.shut() && self.told.lock != UnitLock::Locked
+    }
+
+    /// What the owner has to know while it is open.
+    fn note(&self) -> Option<LockNote> {
+        if self.shut() {
+            return None;
+        }
+        let trial = matches!(self.step, LockStep::Proving | LockStep::Restoring);
+        if self.kept.alone.is_some() {
+            Some(LockNote::OpenedAlone)
+        } else if self.told.lock == UnitLock::Locked {
+            Some(LockNote::LockedElsewhere)
+        } else if self.open_trial().is_some() && !trial {
+            Some(LockNote::TrialCurve)
+        } else {
+            self.plain_given.then_some(LockNote::PlainCurve)
+        }
     }
 
     /// Whether the pedal could be locked now, but for the gear.
@@ -187,8 +272,18 @@ impl Live {
         if self.kept.pin.is_none() {
             return no("Set a PIN first");
         }
+        if self.told.unit.is_some() && self.told.lock == UnitLock::Locked {
+            return no("The pedal unit says that it is locked already");
+        }
         if self.told.unit.is_none() || self.told.lock != UnitLock::Enabled {
-            return no("The pedal unit has not said that the pedal works now");
+            return no(NOT_WORKS);
+        }
+        if self.told.ability == LockAbility::Curve && !self.told.plain {
+            // Losing one file would be enough to have no way back.
+            return no("This pedal unit has no way back without its saved curve: it is not locked");
+        }
+        if self.open_trial().is_some() {
+            return no(LockNote::TrialCurve.words());
         }
         if self.told.ability == LockAbility::Curve && !self.curve_proven() {
             return no("First try out that the pedal gets its own curve back");
@@ -204,8 +299,11 @@ impl Live {
 pub struct PedalLock {
     hub: Arc<Hub>,
     vehicle: VehicleBus,
-    files: Files,
+    files: Files<Kept>,
+    curve_files: Files<Curves>,
     reset: PathBuf,
+    /// See [`carlink_core::config::PedalLockConfig::open_without_unit`].
+    alone: bool,
     /// How many rounds the hash of a new PIN gets.
     rounds: fn() -> u32,
     unit: OnceLock<Arc<dyn LockUnit>>,
@@ -221,10 +319,11 @@ pub struct PedalLock {
 }
 
 impl PedalLock {
-    /// Reads the small file and shows what it says, before anything else is shown. Without
+    /// Reads the small files and shows what it says, before anything else is shown. Without
     /// a unit ([`PedalLock::attach`]) nothing can be locked.
-    pub fn load(hub: Arc<Hub>, vehicle: VehicleBus, folder: &Path) -> Arc<Self> {
-        Self::load_as(hub, vehicle, folder, RESET_FILE.into(), pin::measure)
+    pub fn load(hub: Arc<Hub>, vehicle: VehicleBus, folder: &Path, alone: bool) -> Arc<Self> {
+        let reset = RESET_FILE.into();
+        Self::load_as(hub, vehicle, folder, reset, pin::measure, alone)
     }
 
     fn load_as(
@@ -233,17 +332,25 @@ impl PedalLock {
         folder: &Path,
         reset: PathBuf,
         rounds: fn() -> u32,
+        alone: bool,
     ) -> Arc<Self> {
-        let files = Files::new(folder);
-        let kept = files.read();
+        let files = Files::<Kept>::new(folder);
+        let curve_files = Files::<Curves>::new(folder);
+        let (mut kept, lost) = files.read();
+        kept.lost |= lost;
+        let (curves, _) = curve_files.read();
         let shut = kept.held.is_some();
         if shut {
             tracing::info!("the pedal is locked as far as we know: CruisePlay stays shut");
         }
         let live = Live {
-            // Nobody knows how long the power was away: the wait begins again.
-            wait: wait_after(kept.wrong).map(Wait::new),
+            // Nobody knows how long the power was away: a wait that had not ended begins
+            // again.
+            wait: wait_after(kept.wrong)
+                .filter(|_| kept.served != kept.wrong)
+                .map(|whole| Wait::new(whole, kept.wrong)),
             kept,
+            curves,
             ..Live::default()
         };
         let (switch, shut) = Shut::new(shut);
@@ -251,7 +358,9 @@ impl PedalLock {
             hub,
             vehicle,
             files,
+            curve_files,
             reset,
+            alone,
             rounds,
             unit: OnceLock::new(),
             live: Mutex::new(live),
@@ -308,7 +417,10 @@ impl PedalLock {
             arming: !shut && live.asked().is_some(),
             cannot_arm: can.err().filter(|_| !shut).map(|e| e.message().to_owned()),
             curve_proven: live.curve_proven(),
+            curve_lost: shut && live.curve_lost(),
+            can_open_alone: self.alone && live.can_open_alone(),
             trouble: live.trouble.clone(),
+            note: live.note(),
         }
     }
 
@@ -319,7 +431,8 @@ impl PedalLock {
         let shut = live.shut();
         let was = self.shut.is_shut();
         if was && !shut {
-            tracing::info!("the pedal works again: CruisePlay is open");
+            let works = live.told.lock == UnitLock::Enabled;
+            tracing::info!(works, "CruisePlay is open again");
             (live.trying, live.trouble) = (None, None);
         }
         let status = ShellEvent::PedalLock(self.status(live));
@@ -345,19 +458,39 @@ impl PedalLock {
     /// Changes what is kept and has it on the card before this returns. When the card does
     /// not take it nothing is changed.
     async fn save(&self, change: impl FnOnce(&mut Kept)) -> ServiceResult<()> {
+        self.save_to(&self.files, |live| &mut live.kept, change)
+            .await
+    }
+
+    /// The same for the curves.
+    async fn save_curves(&self, change: impl FnOnce(&mut Curves)) -> ServiceResult<()> {
+        self.save_to(&self.curve_files, |live| &mut live.curves, change)
+            .await
+    }
+
+    async fn save_to<T>(
+        &self,
+        files: &Files<T>,
+        of: fn(&mut Live) -> &mut T,
+        change: impl FnOnce(&mut T),
+    ) -> ServiceResult<()>
+    where
+        T: Paired + Clone + PartialEq + Send + 'static,
+    {
         let _turn = self.card.lock().await;
-        let old = self.live().kept.clone();
+        let old = of(&mut self.live()).clone();
         let mut new = old.clone();
         change(&mut new);
         if new == old {
             return Ok(());
         }
-        let files = self.files.clone();
+        let files = files.clone();
         let written = tokio::task::spawn_blocking(move || files.write(&mut new).map(|()| new));
         match written.await {
             Ok(Ok(new)) => {
                 let mut live = self.live();
-                (live.kept, live.card_rests) = (new, None);
+                *of(&mut live) = new;
+                live.card_rests = None;
                 Ok(())
             }
             failed => {
@@ -399,7 +532,7 @@ impl PedalLock {
             {
                 let told = me.unit.get().map(|unit| *unit.watch().borrow());
                 let mut live = me.live();
-                live.told = told.unwrap_or_default();
+                live.hear(told.unwrap_or_default());
                 live.step = LockStep::Idle;
                 live.trouble = done.as_ref().err().map(|e| e.message().to_owned());
             }
@@ -411,15 +544,19 @@ impl PedalLock {
     }
 
     async fn work(&self, command: PedalLockCommand) -> ServiceResult<()> {
-        if let PedalLockCommand::Disarm { pin } = command {
-            return self.disarm(pin).await;
+        match command {
+            PedalLockCommand::Disarm { pin } => return self.disarm(pin).await,
+            PedalLockCommand::OpenAlone => return self.open_alone().await,
+            _ => {}
         }
         self.shut.check()?;
         match command {
             PedalLockCommand::SetPin { pin, again, old } => self.set_pin(pin, again, old).await,
             PedalLockCommand::RemovePin { old } => {
                 self.verify(&old).await?;
-                let gone = |kept: &mut Kept| (kept.pin, kept.wrong) = (None, 0);
+                let gone = |kept: &mut Kept| {
+                    (kept.pin, kept.wrong, kept.alone) = (None, 0, None);
+                };
                 self.save(gone).await
             }
             PedalLockCommand::BeginArm => {
@@ -434,7 +571,14 @@ impl PedalLock {
             }
             PedalLockCommand::Arm { pin } => self.arm(&pin).await,
             PedalLockCommand::ProveCurve => self.prove().await,
-            PedalLockCommand::Disarm { .. } | PedalLockCommand::StopTrying => Ok(()),
+            PedalLockCommand::RestoreCurve => {
+                let id = self.live().open_trial();
+                let id = id.ok_or_else(|| ServiceError::unavailable(NOT_WORKS))?;
+                self.mend(id, true).await
+            }
+            PedalLockCommand::Disarm { .. }
+            | PedalLockCommand::OpenAlone
+            | PedalLockCommand::StopTrying => Ok(()),
         }
     }
 
@@ -461,7 +605,8 @@ impl PedalLock {
         let hash = tokio::task::spawn_blocking(move || PinHash::new(&pin, rounds())).await;
         let hash = hash.map_err(|_| ServiceError::Backend(NOT_SAVED.into()))?;
         let set = |kept: &mut Kept| {
-            (kept.pin, kept.wrong, kept.reset) = (Some(hash), 0, false);
+            (kept.pin, kept.wrong) = (Some(hash), 0);
+            (kept.reset, kept.lost) = (false, false);
         };
         self.save(set).await
     }
@@ -480,7 +625,9 @@ impl PedalLock {
             return Err(ServiceError::invalid("A PIN has 4 to 8 digits"));
         }
         self.step(LockStep::Checking);
-        let count = |kept: &mut Kept| kept.wrong = kept.wrong.saturating_add(1);
+        let count = |kept: &mut Kept| {
+            (kept.wrong, kept.served) = (kept.wrong.saturating_add(1), 0);
+        };
         let on_card = self.save(count).await.is_ok();
         if !on_card {
             // The owner has to get in with a broken card too. The waits are stricter then.
@@ -497,10 +644,35 @@ impl PedalLock {
             return Ok(());
         }
         let mut live = self.live();
-        let wait = wait_after(live.kept.wrong);
+        let wrong = live.kept.wrong;
         let least = (!on_card).then_some(NO_CARD);
-        live.wait = wait.max(least).map(Wait::new);
+        let wait = wait_after(wrong).max(least);
+        live.wait = wait.map(|whole| Wait::new(whole, wrong));
         Err(ServiceError::denied(PedalLockStatus::WRONG_PIN))
+    }
+
+    /// Notes on the card that the present wait has ended, so that the next start does not
+    /// begin it again. A next wrong PIN still gets the next longer one.
+    async fn note_served(&self) {
+        let wrong = {
+            let live = self.live();
+            let rests = live.card_rests.is_some_and(|at| Instant::now() < at);
+            match live.wait {
+                Some(wait) if wait.left().is_none() && !rests => wait.wrong,
+                _ => return,
+            }
+        };
+        // A try that is looked at right now has its own wait before it.
+        let served = |kept: &mut Kept| {
+            if kept.wrong == wrong {
+                kept.served = wrong;
+            }
+        };
+        let saved = self.save(served).await.is_ok();
+        let mut live = self.live();
+        if saved && live.wait.is_some_and(|w| w.left().is_none()) {
+            live.wait = None;
+        }
     }
 
     // ----- locking -----
@@ -513,22 +685,22 @@ impl PedalLock {
     /// For one write: only in P, only for a moment, and not after `over` was called.
     fn may_write(&self) -> (MayWrite, impl FnOnce() + use<>) {
         let (vehicle, until) = (self.vehicle.clone(), Instant::now() + WRITE_WITHIN);
-        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let over = Arc::new(AtomicBool::new(false));
         let is_over = over.clone();
         let may = MayWrite::new(move || {
-            if is_over.load(std::sync::atomic::Ordering::SeqCst) || Instant::now() >= until {
+            if is_over.load(Ordering::SeqCst) || Instant::now() >= until {
                 return Err(ServiceError::timeout("The pedal unit was too slow"));
             }
             vehicle.read(|v| in_park(v, Stamp::now()))
         });
-        let end = move || over.store(true, std::sync::atomic::Ordering::SeqCst);
+        let end = move || over.store(true, Ordering::SeqCst);
         (may, end)
     }
 
     /// Whether it may be locked now. The live state is asked, not the last picture of it.
     fn check_arm(&self) -> ServiceResult<()> {
         let told = *self.unit()?.watch().borrow();
-        self.live().told = told;
+        self.live().hear(told);
         self.live().can_arm()?;
         self.vehicle.read(|v| in_park(v, Stamp::now()))
     }
@@ -565,17 +737,21 @@ impl PedalLock {
         self.save(|kept| kept.held = Some(held)).await?;
         self.publish();
         let (may, over) = self.may_write();
+        let before = unit.watch().borrow().word;
+        self.live().stale = Some(before);
         let sent = timeout(ORDER, unit.lock(&may)).await;
         over();
         let sent = sent.unwrap_or_else(|_| Err(ServiceError::timeout("The unit was too slow")));
         if let Err(error) = &sent
             && !may.was_given()
         {
-            // Nothing has gone out.
+            // Nothing has gone out, so its last word still holds.
+            self.live().stale = None;
             self.let_go().await;
             return Err(error.clone());
         }
-        let lock = said(unit.as_ref(), UnitLock::Locked, ANSWER).await;
+        let wanted = (told.unit, UnitLock::Locked);
+        let lock = said(unit.as_ref(), wanted, before, ANSWER).await;
         match lock {
             UnitLock::Locked => {
                 let confirmed = Held {
@@ -586,14 +762,16 @@ impl PedalLock {
                 let _ = self.save(|kept| kept.held = Some(confirmed)).await;
                 Ok(())
             }
-            UnitLock::Enabled => {
+            // That could be older than the message, or it locks a moment later. So it is
+            // told to work once, and its answer to that counts.
+            UnitLock::Enabled if self.make_work(unit.as_ref(), told.unit).await => {
                 self.let_go().await;
                 Err(ServiceError::unavailable(
                     "The unit did not lock. It says that the pedal works",
                 ))
             }
             // It may be locked: it counts as that, and the page says that it is not known.
-            UnitLock::Unknown => Err(ServiceError::unavailable(NO_WORD)),
+            UnitLock::Enabled | UnitLock::Unknown => Err(ServiceError::unavailable(NO_WORD)),
         }
     }
 
@@ -607,12 +785,12 @@ impl PedalLock {
     async fn keep_curve(&self, unit: &dyn LockUnit, id: Option<u32>) -> ServiceResult<()> {
         let id = id.ok_or_else(|| ServiceError::unavailable(NO_WORD))?;
         let curve = read_curve(unit).await?;
-        let keep = move |kept: &mut Kept| {
-            if let Some(old) = kept.curves.get_mut(&id) {
+        let keep = move |curves: &mut Curves| {
+            if let Some(old) = curves.of.get_mut(&id) {
                 old.curve = curve;
             }
         };
-        self.save(keep).await
+        self.save_curves(keep).await
     }
 
     /// Tries out once for each unit that its curve can be put back: a slightly softer one
@@ -624,23 +802,17 @@ impl PedalLock {
         let id = match (told.ability, told.unit, told.lock) {
             (LockAbility::Curve, Some(id), UnitLock::Enabled) => id,
             (LockAbility::Curve, ..) => {
-                return Err(ServiceError::unavailable(
-                    "The pedal unit has not said that the pedal works now",
-                ));
+                return Err(ServiceError::unavailable(NOT_WORKS));
             }
             _ => return Err(ServiceError::not_supported("This unit needs no such trial")),
         };
         self.vehicle.read(|v| in_park(v, Stamp::now()))?;
         self.step(LockStep::Proving);
         let unit = unit.as_ref();
-        let cut_off = self.live().kept.curves.get(&id).filter(|c| c.open).cloned();
-        let own = match cut_off {
-            Some(kept) => {
-                self.put_back(unit, &kept.curve).await?;
-                kept.curve
-            }
-            None => read_curve(unit).await?,
-        };
+        if self.live().curves.of.get(&id).is_some_and(|c| c.open) {
+            self.mend(id, true).await?;
+        }
+        let own = read_curve(unit).await?;
         let softer = unit.softer(&own).filter(|s| *s != own && !s.gives_nothing);
         let softer = softer.ok_or_else(|| {
             ServiceError::not_supported("The curve of this unit cannot be tried out")
@@ -651,48 +823,99 @@ impl PedalLock {
                 proven,
                 open,
             };
-            move |all: &mut Kept| drop(all.curves.insert(id, kept))
+            move |all: &mut Curves| drop(all.of.insert(id, kept))
         };
-        self.save(mark(false, true)).await?;
+        self.save_curves(mark(false, true)).await?;
         let (may, over) = self.may_write();
         let wrote = timeout(ORDER, unit.write_curve(&softer, &may)).await;
         over();
         if !may.was_given() {
             // Nothing has gone out, so there is nothing to put back.
-            let _ = self.save(mark(false, false)).await;
+            let _ = self.save_curves(mark(false, false)).await;
             return wrote.unwrap_or_else(|_| Err(ServiceError::timeout("The unit was too slow")));
         }
         let took = read_curve(unit).await.is_ok_and(|now| now == softer);
         // In any gear: it is what the pedal always did, and it was changed a moment ago.
-        self.put_back(unit, &own).await?;
-        self.save(mark(took, false)).await?;
-        if !took {
-            return Err(ServiceError::unavailable(
-                "The unit did not take the curve as it was sent. It has its own one again",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Writes the own curve and reads whether it is there.
-    async fn put_back(
-        &self,
-        unit: &dyn LockUnit,
-        own: &carlink_core::PedalCurve,
-    ) -> ServiceResult<()> {
         let until = Instant::now() + ORDER;
         let may = MayWrite::new(move || {
             let late = Instant::now() >= until;
             let too_late = ServiceError::timeout("The unit was too slow");
             if late { Err(too_late) } else { Ok(()) }
         });
-        let _ = timeout(ORDER, unit.write_curve(own, &may)).await;
-        if read_curve(unit).await.is_ok_and(|now| now == *own) {
-            return Ok(());
+        put_back(unit, &own, &may).await?;
+        self.save_curves(mark(took, false)).await?;
+        if !took {
+            return Err(ServiceError::unavailable(
+                "The unit did not take the curve as it was sent. It has its own one again",
+            ));
         }
-        Err(ServiceError::unavailable(
-            "The pedal has not got its own curve back yet. Try this again",
-        ))
+        self.live().plain_given = false;
+        Ok(())
+    }
+
+    /// Puts the own curve back after a trial that broke off, in Park. By itself only when
+    /// the curve of that trial is what is in the unit: somebody may have chosen another
+    /// one since. With `wished` in any case.
+    async fn mend(&self, id: u32, wished: bool) -> ServiceResult<()> {
+        let unit = self.unit()?.clone();
+        let unit = unit.as_ref();
+        self.vehicle.read(|v| in_park(v, Stamp::now()))?;
+        let own = self.live().curves.of.get(&id).map(|c| c.curve.clone());
+        let own = own.ok_or_else(|| ServiceError::unavailable(NO_CURVE))?;
+        if self.live().step != LockStep::Proving {
+            self.step(LockStep::Restoring);
+        }
+        let now = read_curve(unit).await?;
+        if now != own {
+            if !wished && unit.softer(&own).as_ref() != Some(&now) {
+                return Err(ServiceError::unavailable(
+                    "The unit has another curve than that of the trial",
+                ));
+            }
+            let (may, over) = self.may_write();
+            let put = put_back(unit, &own, &may).await;
+            over();
+            put?;
+        }
+        let closed = |all: &mut Curves| {
+            if let Some(kept) = all.of.get_mut(&id) {
+                kept.open = false;
+            }
+        };
+        self.save_curves(closed).await
+    }
+
+    /// Looks after a trial that broke off, as soon as its unit is there and the truck
+    /// stands in P.
+    async fn mend_trials(&self) {
+        let mut tries = 0;
+        loop {
+            tokio::time::sleep(LOOK).await;
+            let id = self.live().open_trial();
+            let Some(id) = id else {
+                tries = 0;
+                continue;
+            };
+            let parked = self.vehicle.read(|v| in_park(v, Stamp::now())).is_ok();
+            let Some(turn) = self.one.try_lock().ok().filter(|_| parked && tries < MENDS) else {
+                continue;
+            };
+            // It may be done since.
+            if self.live().open_trial() != Some(id) {
+                continue;
+            }
+            tries += 1;
+            let done = self.mend(id, false).await;
+            self.step(LockStep::Idle);
+            drop(turn);
+            match done {
+                Ok(()) => tracing::info!("the pedal has its own curve again after a trial"),
+                Err(error) => {
+                    tracing::warn!(kind = error.kind(), "the own curve was not put back");
+                    tokio::time::sleep(MEND_AGAIN).await;
+                }
+            }
+        }
     }
 
     // ----- unlocking -----
@@ -708,7 +931,28 @@ impl PedalLock {
             let pin = pin.ok_or_else(|| ServiceError::invalid("Type the PIN"))?;
             self.verify(&pin).await?;
         }
-        self.live().trying = Some(Instant::now() + TRY_FOR);
+        {
+            let mut live = self.live();
+            (live.trying, live.missed) = (Some(Instant::now() + TRY_FOR), false);
+        }
+        self.tries.notify_one();
+        Ok(())
+    }
+
+    /// The PIN was right a moment ago and the locked unit is not here: CruisePlay opens
+    /// without it. When that unit comes back and is still locked, the page does too. It is
+    /// not unlocked by itself then: somebody else may sit there.
+    async fn open_alone(&self) -> ServiceResult<()> {
+        if !self.alone || !self.live().can_open_alone() {
+            return Err(ServiceError::denied("Type the PIN first"));
+        }
+        let open = |kept: &mut Kept| (kept.alone, kept.reset) = (kept.held.take(), false);
+        if self.save(open).await.is_err() {
+            // The owner has to get in with a broken card too. The next start is shut again.
+            open(&mut self.live().kept);
+        }
+        tracing::warn!("CruisePlay was opened without the locked pedal unit");
+        self.live().trying = None;
         self.tries.notify_one();
         Ok(())
     }
@@ -735,7 +979,11 @@ impl PedalLock {
             }
             let gave_up = self.live().trying.take().is_some();
             if gave_up && self.shut.is_shut() {
-                self.say(NOT_YET);
+                // What the owner can do nothing about by typing again stays there.
+                let why = self.live().trouble.clone();
+                let stays = [OTHER_UNIT, NO_CURVE].into_iter();
+                let stays = stays.into_iter().find(|w| why.as_deref() == Some(*w));
+                self.say(stays.unwrap_or(NOT_YET));
             }
             self.publish();
         }
@@ -744,27 +992,53 @@ impl PedalLock {
     async fn unlock_once(&self) {
         let unit = match self.unit() {
             Ok(unit) => unit,
-            Err(e) => return self.say(e.message()),
+            Err(e) => {
+                self.live().missed = true;
+                return self.say(e.message());
+            }
         };
         let told = *unit.watch().borrow();
-        let held = self.live().kept.held.and_then(|h| h.unit);
-        if held.is_some() && told.unit.is_some() && held != told.unit {
-            return self.say("Another pedal unit is connected. The locked one is not here");
+        let id = self.live().locked_unit().or(told.unit);
+        if told.unit.is_some() && id != told.unit {
+            self.live().missed = true;
+            return self.say(OTHER_UNIT);
         }
-        let id = held.or(told.unit);
-        let curve = id.and_then(|id| self.live().kept.curves.get(&id).map(|c| c.curve.clone()));
+        if told.ability == LockAbility::Curve && !told.plain && self.live().curve_lost() {
+            return self.say(NO_CURVE);
+        }
+        if self.make_work(unit.as_ref(), id).await {
+            self.live().hear(*unit.watch().borrow());
+            self.agree().await;
+            return self.publish();
+        }
+        self.live().missed = true;
+        self.say(NO_ANSWER);
+    }
+
+    /// Tells the unit once to work, and whether it says after that that it does. Without
+    /// a saved curve it gets a plain one.
+    async fn make_work(&self, unit: &dyn LockUnit, id: Option<u32>) -> bool {
+        let (before, ability) = {
+            let told = *unit.watch().borrow();
+            (told.word, told.ability)
+        };
+        let curve = {
+            let mut live = self.live();
+            live.stale = Some(before);
+            let kept = id.and_then(|id| live.curves.of.get(&id));
+            kept.map(|c| c.curve.clone())
+        };
         let sent = timeout(ORDER, unit.unlock(curve.as_ref())).await;
         if let Ok(Err(error)) = &sent {
             tracing::info!(kind = error.kind(), "the pedal unit was not reached");
         }
-        if matches!(sent, Ok(Ok(())))
-            && said(unit.as_ref(), UnitLock::Enabled, ANSWER).await == UnitLock::Enabled
-        {
-            self.live().told = *unit.watch().borrow();
-            self.agree().await;
-            return self.publish();
+        let works = matches!(sent, Ok(Ok(())))
+            && said(unit, (id, UnitLock::Enabled), before, ANSWER).await == UnitLock::Enabled;
+        if works && curve.is_none() && ability == LockAbility::Curve {
+            tracing::warn!("the curve of the pedal was lost: it has a plain one now");
+            self.live().plain_given = true;
         }
-        self.say(NO_ANSWER);
+        works
     }
 
     // ----- following the unit and the card -----
@@ -778,6 +1052,9 @@ impl PedalLock {
                 return;
             }
             if live.told.lock == UnitLock::Enabled && !live.is_same_unit() {
+                return;
+            }
+            if live.told.lock == UnitLock::Locked && !live.is_ours() {
                 return;
             }
             (live.kept.held, live.told)
@@ -803,6 +1080,13 @@ impl PedalLock {
                 kept.reset = false;
             }
             kept.held = new;
+            // The unit that was not reached has told how it stands with it.
+            if kept
+                .alone
+                .is_some_and(|a| a.unit.is_none() || a.unit == told.unit)
+            {
+                kept.alone = None;
+            }
         };
         let _ = self.save(change).await;
     }
@@ -830,9 +1114,10 @@ impl PedalLock {
             }
             if let Some(rx) = &mut rx {
                 let told = *rx.borrow_and_update();
-                self.live().told = told;
+                self.live().hear(told);
             }
             self.agree().await;
+            self.note_served().await;
             self.publish();
         }
     }
@@ -848,6 +1133,7 @@ impl PedalLock {
             {
                 let forget = |kept: &mut Kept| {
                     (kept.pin, kept.wrong, kept.held) = (None, 0, None);
+                    (kept.lost, kept.alone) = (false, None);
                     (kept.reset, kept.reset_file) = (true, Some(mark));
                 };
                 if self.save(forget).await.is_ok() {
@@ -866,21 +1152,49 @@ impl PedalLock {
         tokio::select! {
             () = stop.wait() => {}
             _ = async {
-                tokio::join!(self.follow(), self.unlock_when_asked(), self.follow_card())
+                tokio::join!(
+                    self.follow(),
+                    self.unlock_when_asked(),
+                    self.follow_card(),
+                    self.mend_trials()
+                )
             } => {}
         }
     }
 }
 
-/// What the unit says as soon as it says `wanted`, or after `time`.
-async fn said(unit: &dyn LockUnit, wanted: UnitLock, time: Duration) -> UnitLock {
+/// What this unit says as soon as it says `wanted`, or after `time`. Only a word after
+/// the one with the number `before` counts: without one it is not known.
+async fn said(
+    unit: &dyn LockUnit,
+    (id, wanted): (Option<u32>, UnitLock),
+    before: u64,
+    time: Duration,
+) -> UnitLock {
     let mut rx = unit.watch();
-    let _ = timeout(time, rx.wait_for(|now| now.lock == wanted)).await;
-    rx.borrow().lock
+    let new = |now: &LockUnitState| now.word > before && (id.is_none() || now.unit == id);
+    let _ = timeout(time, rx.wait_for(|now| new(now) && now.lock == wanted)).await;
+    let now = *rx.borrow();
+    if new(&now) {
+        now.lock
+    } else {
+        UnitLock::Unknown
+    }
+}
+
+/// Writes the own curve and reads whether it is there.
+async fn put_back(unit: &dyn LockUnit, own: &PedalCurve, may: &MayWrite) -> ServiceResult<()> {
+    let _ = timeout(ORDER, unit.write_curve(own, may)).await;
+    if read_curve(unit).await.is_ok_and(|now| now == *own) {
+        return Ok(());
+    }
+    Err(ServiceError::unavailable(
+        "The pedal has not got its own curve back yet. Try this again",
+    ))
 }
 
 /// The present curve, unless it is the lock itself.
-async fn read_curve(unit: &dyn LockUnit) -> ServiceResult<carlink_core::PedalCurve> {
+async fn read_curve(unit: &dyn LockUnit) -> ServiceResult<PedalCurve> {
     let read = timeout(ORDER, unit.read_curve()).await;
     let curve = read.unwrap_or_else(|_| Err(ServiceError::timeout("The unit was too slow")))?;
     if curve.gives_nothing || curve.bytes.is_empty() {
