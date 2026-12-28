@@ -142,6 +142,30 @@ impl Opening {
         }
     }
 
+    /// Its app is wanted once more while it opens: that goes on, and so do its bar and its
+    /// time. `false` when it did not open: then it begins anew.
+    pub(crate) fn goes_on(&mut self, screen: Screen, state: &ShellState) -> bool {
+        if self.there.is_some() || self.failed.is_some() || self.refused.is_some() {
+            return false;
+        }
+        (self.screen, self.failures) = (screen, state.launch_failures);
+        // The driver wants it now, whoever asked for it first.
+        (self.remote, self.left) = (false, None);
+        true
+    }
+
+    /// Its picture is over the app in front, or will be, and stays for now.
+    pub(crate) fn covers(&self, now_ms: u64) -> bool {
+        !self.was_fast() && !self.is_leaving(now_ms)
+    }
+
+    /// Its app is in front and shows nothing yet. The picture is there at once: below it is
+    /// an app, and not the screen of ours that would shine through.
+    pub(crate) fn over_an_empty_app(&mut self, now_ms: u64) {
+        self.from = now_ms.saturating_sub(motion::OPENING_MS as u64);
+        (self.there, self.blank) = (Some(now_ms), true);
+    }
+
     /// Its window is there already, and only has to be uncovered.
     pub(crate) fn uncovers_at_once(&mut self) {
         self.progress = Progress::whole();

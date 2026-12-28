@@ -271,10 +271,12 @@ pub struct ShellApp {
     pub(crate) wanted: Option<(AppId, u64, u64)>,
     /// Since when the cover is there, ms.
     covered_ms: Option<u64>,
-    /// An external app showed through as of the last pump.
-    seen_uncovered: bool,
+    /// The external app that showed through as of the last pump.
+    seen_front: Option<AppId>,
     /// Android was changing how fine this app is drawn.
     seen_fitting: Option<AppId>,
+    /// The app that had not drawn yet as of the last pump.
+    seen_drawing: Option<AppId>,
     /// Our notice was there in place of a video as of the last pump.
     seen_gate: bool,
     /// The window is marked as see-through. It is made that way.
@@ -399,8 +401,9 @@ impl ShellApp {
             guard: crate::ui::guard::Guard::default(),
             wanted: None,
             covered_ms: None,
-            seen_uncovered: false,
+            seen_front: None,
             seen_fitting: None,
+            seen_drawing: None,
             seen_gate: false,
             see_through: true,
             card_rects: Vec::new(),
@@ -706,11 +709,21 @@ impl ShellApp {
                 }
             }
             TileAction::Launch(app) => {
-                if self.state.foreground.as_ref() == Some(&app) {
+                let command = ShellCommand::Launch { app: app.clone() };
+                if self.state.foreground.as_ref() != Some(&app) {
+                    self.bring_up(app, command);
                     return;
                 }
-                let command = ShellCommand::Launch { app: app.clone() };
-                self.bring_up(app, command);
+                // It is in front. But the picture of the next one may be over it, and the
+                // driver wants to go back.
+                let now = self.now_ms();
+                let other = |o: &Opening| o.app != app && o.covers(now);
+                if !self.centre_is_ours() && self.opening.as_ref().is_some_and(other) {
+                    self.bring_up(app, command);
+                    if let Some(opening) = &mut self.opening {
+                        opening.there = Some(now);
+                    }
+                }
             }
         }
     }
@@ -735,20 +748,28 @@ impl ShellApp {
     /// Sends the command that brings an app to the front, and shows that it opens.
     fn bring_up(&mut self, app: AppId, command: ShellCommand) {
         let now = self.now_ms();
-        if !self.centre_is_ours() {
+        // The picture of an app that has come to the front and shows nothing yet.
+        let covered = self.opening.as_ref().is_some_and(|o| o.covers(now));
+        if !self.centre_is_ours() && !covered {
             let failures = self.state.launch_failures;
             self.wanted = Some((app.clone(), now, failures));
         } else {
-            // The picture of an app that is there already stays, for another try
-            // or for the next app.
-            let before = self.opening.take();
-            let before = before.filter(|o| o.app == app || o.share(now) > 0.0);
+            self.wanted = None;
             let screen = self.stack.current();
-            let mut opening = Opening::new(app.clone(), now, screen, &self.state);
-            if let Some(before) = before {
-                opening.instead_of(&before, now);
-            }
-            self.opening = Some(opening);
+            let mut before = self.opening.take();
+            let same = before.as_mut().filter(|o| o.app == app);
+            let goes_on = same.is_some_and(|o| o.goes_on(screen, &self.state));
+            self.opening = if goes_on {
+                before
+            } else {
+                let mut opening = Opening::new(app, now, screen, &self.state);
+                // The picture that is there stays, for another try or for the next app.
+                if let Some(before) = before.filter(|o| o.app == opening.app || o.share(now) > 0.0)
+                {
+                    opening.instead_of(&before, now);
+                }
+                Some(opening)
+            };
         }
         self.send(command);
     }
@@ -758,10 +779,15 @@ impl ShellApp {
     fn watch_opening(&mut self, now_ms: u64) {
         // With the video gate closed our notice is there instead of the app.
         let external = !self.centre_is_ours();
-        let was = std::mem::replace(&mut self.seen_uncovered, external);
-        let came = external && !was;
+        let front = self.state.foreground.clone().filter(|_| external);
+        let was = std::mem::replace(&mut self.seen_front, front.clone());
+        let came = front.clone().filter(|app| was.as_ref() != Some(app));
         let gated = std::mem::replace(&mut self.seen_gate, self.state.video_gate_closed());
-        if came && let Some(app) = self.state.foreground.clone() {
+        // From one app to the next the window stays as it is, unless a picture is over them.
+        let opens = |o: &Opening| Some(&o.app) == front.as_ref() || o.covers(now_ms);
+        let changes = came.is_some();
+        let uncovers = was.is_none() || self.opening.as_ref().is_some_and(opens);
+        if let Some(app) = came.filter(|_| uncovers) {
             let (since, from) = match &self.opening {
                 Some(opening) if opening.app == app => (opening.since, opening.from),
                 // In place of our notice, not of the screen below it.
@@ -784,16 +810,22 @@ impl ShellApp {
             opening.there = Some(now_ms);
             self.opening = Some(opening);
         }
-        // The app in front builds its picture anew: ours is over it until that is done.
-        let fitting = self.state.android.fitting.clone();
-        let begins = fitting.is_some() && self.seen_fitting != fitting;
-        self.seen_fitting.clone_from(&fitting);
-        if let Some(app) = fitting.filter(|_| begins && external && self.opening.is_none())
-            && self.state.foreground.as_ref() == Some(&app)
-        {
+        // The app in front builds its picture anew, or came in place of another app and has
+        // drawn nothing yet: ours is over it until that is done.
+        let android = &self.state.android;
+        let fitting = android.fitting.is_some() && self.seen_fitting != android.fitting;
+        let drawing =
+            android.drawing.is_some() && (changes || self.seen_drawing != android.drawing);
+        self.seen_fitting.clone_from(&android.fitting);
+        self.seen_drawing.clone_from(&android.drawing);
+        let covered = self.opening.as_ref().map(|o| &o.app);
+        let empty = front.filter(|app| {
+            (fitting && covered.is_none() && android.fitting.as_ref() == Some(app))
+                || (drawing && covered != Some(app) && android.drawing.as_ref() == Some(app))
+        });
+        if let Some(app) = empty {
             let mut opening = Opening::new(app, now_ms, self.stack.current(), &self.state);
-            (opening.from, opening.there) = (now_ms, Some(now_ms));
-            opening.blank = true;
+            opening.over_an_empty_app(now_ms);
             self.opening = Some(opening);
         }
         let failed = self.launch_failed(now_ms);
@@ -3206,6 +3238,176 @@ mod tests {
         assert!(!app.window_needs_full());
     }
 
+    /// The daemon says only what the test lets it say.
+    fn with_a_quiet_daemon() -> ShellApp {
+        let mut app = demo();
+        app.pump(0);
+        app.transport = Transport::Daemon {
+            commands: tokio::sync::mpsc::channel(1).0,
+            inbox: inbox::shared(),
+            _thread: std::thread::spawn(|| {}),
+        };
+        at(&mut app, 0);
+        app
+    }
+
+    fn at(app: &mut ShellApp, now: u64) {
+        app.set_clock(now);
+        app.pump(now);
+    }
+
+    /// From Home, and the first app is in front already, but still empty.
+    #[test]
+    fn a_second_app_that_is_tapped_takes_the_picture_over_from_an_empty_one() {
+        for the_first_draws in [true, false] {
+            let mut app = with_a_quiet_daemon();
+            app.apply(UiAction::OpenApp(AppId::YouTube));
+            at(&mut app, 1_000);
+            android(&mut app, None, Some(AppId::YouTube));
+            let front = |app| ShellEvent::Foreground { app };
+            inject(&mut app, front(AppId::YouTube));
+            at(&mut app, 2_000);
+            at(&mut app, 3_000);
+            assert!(!app.centre_is_ours());
+            let first = app.opening.as_ref().expect("a picture").bar_at(3_000);
+            app.sent.clear();
+            app.apply(UiAction::OpenApp(AppId::Waze));
+            assert_eq!(app.sent, [ShellCommand::Launch { app: AppId::Waze }]);
+            let shown = |app: &ShellApp| app.opening.as_ref().map(|o| o.app.clone());
+            assert_eq!(shown(&app), Some(AppId::Waze));
+            assert_eq!(app.front_app(), Some(AppId::Waze), "the mark in the bar");
+            at(&mut app, 3_050);
+            // No gap, and a bar of its own.
+            assert_eq!(app.opening_share_at(3_050), 1.0);
+            assert!(app.opening.as_ref().unwrap().bar_at(3_050) < first);
+            if the_first_draws {
+                android(&mut app, None, None);
+            }
+            at(&mut app, 9_000);
+            assert!(app.window_needs_full(), "YouTube is not uncovered");
+            assert_eq!(shown(&app), Some(AppId::Waze));
+            android(&mut app, None, Some(AppId::Waze));
+            inject(&mut app, front(AppId::Waze));
+            at(&mut app, 9_100);
+            at(&mut app, 12_000);
+            assert_eq!(app.opening_share_at(12_000), 1.0, "Waze is still empty");
+            android(&mut app, None, None);
+            uncovered(&mut app, 12_010);
+            assert!(!app.window_needs_full());
+        }
+    }
+
+    #[test]
+    fn a_tap_on_the_first_app_leads_back_to_it() {
+        let mut app = with_a_quiet_daemon();
+        app.apply(UiAction::OpenApp(AppId::YouTube));
+        android(&mut app, None, Some(AppId::YouTube));
+        let tube = AppId::YouTube;
+        inject(&mut app, ShellEvent::Foreground { app: tube });
+        at(&mut app, 1_000);
+        app.apply(UiAction::OpenApp(AppId::Waze));
+        at(&mut app, 2_000);
+        android(&mut app, None, None);
+        app.sent.clear();
+        app.apply(UiAction::OpenApp(AppId::YouTube));
+        let tube = AppId::YouTube;
+        // The daemon hears of it: it stops opening Waze.
+        assert_eq!(app.sent, [ShellCommand::Launch { app: tube }]);
+        uncovered(&mut app, 2_010);
+        assert_eq!(app.front_app(), Some(AppId::YouTube));
+        // Nothing is over it now: a tap changes nothing.
+        app.sent.clear();
+        app.apply(UiAction::OpenApp(AppId::YouTube));
+        assert!(app.sent.is_empty() && app.opening.is_none());
+    }
+
+    #[test]
+    fn an_app_that_somebody_else_opens_takes_the_picture_over_from_an_empty_one() {
+        let mut app = with_a_quiet_daemon();
+        app.apply(UiAction::OpenApp(AppId::YouTube));
+        android(&mut app, None, Some(AppId::YouTube));
+        let tube = AppId::YouTube;
+        inject(&mut app, ShellEvent::Foreground { app: tube });
+        at(&mut app, 1_000);
+        at(&mut app, 2_000);
+        android(&mut app, None, None);
+        inject(&mut app, ShellEvent::Foreground { app: AppId::Waze });
+        at(&mut app, 2_100);
+        assert_eq!(app.opening.as_ref().map(|o| &o.app), Some(&AppId::Waze));
+        assert_eq!(app.opening_share_at(2_100), 1.0);
+        uncovered(&mut app, 2_110);
+    }
+
+    #[test]
+    fn an_app_that_comes_over_another_one_is_covered_only_while_it_is_empty() {
+        // Word that it is empty may come a moment after the app.
+        for late in [false, true] {
+            let mut app = with_a_quiet_daemon();
+            inject(&mut app, ShellEvent::Foreground { app: AppId::Waze });
+            at(&mut app, 1_000);
+            uncovered(&mut app, 1_010);
+            let empty = |app: &mut ShellApp| android(app, None, Some(AppId::YouTube));
+            if !late {
+                empty(&mut app);
+                at(&mut app, 2_000);
+                assert!(app.opening.is_none(), "it is not in front yet");
+            }
+            let tube = AppId::YouTube;
+            inject(&mut app, ShellEvent::Foreground { app: tube });
+            at(&mut app, 3_000);
+            if late {
+                assert!(app.opening.is_none());
+                empty(&mut app);
+                at(&mut app, 3_010);
+            }
+            assert_eq!(app.opening.as_ref().map(|o| &o.app), Some(&AppId::YouTube));
+            // At once: our own screen does not shine through.
+            assert_eq!(app.opening_share_at(3_010), 1.0);
+            assert!(!app.ours_drawn() && app.window_needs_full());
+            at(&mut app, 6_000);
+            assert!(app.opening.is_some());
+            android(&mut app, None, None);
+            uncovered(&mut app, 6_010);
+            // Word that it has drawn got lost: it does not stay, and does not come back.
+            empty(&mut app);
+            at(&mut app, 10_000);
+            assert!(app.opening.is_some());
+            at(&mut app, 41_000);
+            at(&mut app, 42_000);
+            at(&mut app, 43_000);
+            assert!(app.opening.is_none());
+        }
+    }
+
+    #[test]
+    fn the_same_app_tapped_again_keeps_its_bar_until_it_has_failed() {
+        let mut app = with_a_quiet_daemon();
+        app.apply(UiAction::OpenApp(AppId::Waze));
+        at(&mut app, 0);
+        at(&mut app, 2_000);
+        let bar = |app: &ShellApp, now| app.opening.as_ref().expect("a picture").bar_at(now);
+        let before = bar(&app, 2_000);
+        assert!(before > 0.2);
+        app.sent.clear();
+        app.apply(UiAction::OpenApp(AppId::Waze));
+        at(&mut app, 2_010);
+        assert_eq!(app.sent, [ShellCommand::Launch { app: AppId::Waze }]);
+        assert!(bar(&app, 2_010) >= before);
+        assert_eq!(app.opening.as_ref().unwrap().since, 0, "its time goes on");
+        // One that somebody else opens becomes the driver's own.
+        app.opening.as_mut().unwrap().remote = true;
+        app.apply(UiAction::OpenApp(AppId::Waze));
+        assert!(!app.opening.as_ref().unwrap().remote);
+        // It did not open. Another try has a new bar.
+        app.show_opening_failed();
+        at(&mut app, 2_500);
+        assert!(app.opening.is_some());
+        app.apply(UiAction::OpenApp(AppId::Waze));
+        at(&mut app, 2_510);
+        assert!(bar(&app, 2_510) < before);
+        assert_eq!(app.opening_share_at(2_510), 1.0, "the picture stays");
+    }
+
     #[test]
     fn a_map_that_gets_another_sharpness_is_covered_meanwhile() {
         let fits = |app: &mut ShellApp, fitting| {
@@ -3233,6 +3435,7 @@ mod tests {
         fits(&mut app, Some(AppId::Waze));
         app.pump(6_000);
         assert!(app.opening.is_some() && app.window_needs_full());
+        assert!(!app.ours_drawn(), "Home does not flash up over the map");
         app.pump(7_500);
         assert_eq!(app.opening_share_at(7_500), 1.0);
         fits(&mut app, None);
@@ -3408,7 +3611,7 @@ mod tests {
         // Beside an app only the side bar gets the new height.
         app.window_external = true;
         app.state.foreground = Some(AppId::Waze);
-        app.seen_uncovered = true;
+        app.seen_front = Some(AppId::Waze);
         let display = DisplayInfo::new(1920, 882, 30);
         inject(&mut app, ShellEvent::Display { display });
         assert_eq!(sizes(&mut app), [egui::vec2(148.0, 882.0)]);

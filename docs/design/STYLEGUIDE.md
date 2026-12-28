@@ -235,7 +235,9 @@ there, together with Back, and beside the other map app too.
   starts one line below the bar says "It opens by itself".
 - When it really failed, light and bar go, and it says "YouTube did not open", the reason if it helps, and
   offers Try again and Home. That is when the daemon says so, or after 45 s (100 s for the start of Android).
-- Another app that is tapped meanwhile takes over the picture in 0.24 s, with a new bar.
+- Another app that is tapped meanwhile takes over the picture in 0.24 s, with a new bar, also when the first one is in
+  front already and still empty. The same app tapped again changes nothing: its bar and its time go on. Only after
+  a failure it begins anew.
 - With "Reduce motion" nothing settles, breathes or grows: only the bar moves, and the pictures fade.
 - At most 30 pictures a second, 15 while Android starts, and none when the car does not show our screen.
 
@@ -245,6 +247,8 @@ says that the app is getting ready, and the picture comes when the call is over.
 Once the app is in front, the picture stays for at least another 250 ms, until the compositor has changed the windows. An app that
 had to start from nothing keeps it until it has drawn, for about 25 s at most, and a page of the browser (YouTube, the
 Starlink account, a sign-in) until one sees something of it, for 12 s at most. One that is ready is never held back.
+From one app to another there is a picture only while the new one is in front and still empty. It is there at once then,
+without fading in, because our own screen would shine through. Until then the first app stays, and the new one is marked in the side bar.
 
 ## 7. Our screens
 
