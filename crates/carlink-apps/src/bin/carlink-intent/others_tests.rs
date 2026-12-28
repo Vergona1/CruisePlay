@@ -299,6 +299,28 @@ fn a_name_that_the_owner_removes_stays_in_no_copy() {
 }
 
 #[test]
+fn a_pedal_unit_that_the_owner_removes_stays_in_no_copy() {
+    let pi = Pi::new("no-such-python");
+    let file = format!("{HOME}/pedal.json");
+    let unit = |serial: &str| format!("{{\"serial\": \"{serial}\", \"name\": \"{serial:900}\"}}");
+    let list = |units: &[String]| format!("{{\"units\": [{}]}}", units.join(", "));
+    let copies = || {
+        let all = std::fs::read_dir(pi.at("kept/own")).unwrap();
+        let all = all.map(|e| std::fs::read(e.unwrap().path()).unwrap());
+        all.map(|text| String::from_utf8_lossy(&text).into_owned())
+            .collect::<String>()
+    };
+    pi.write(&file, list(&[unit("000001"), unit("000002")]).as_bytes());
+    pi.keep();
+    assert!(copies().contains("000002"));
+    pi.start();
+    // Much smaller, and still the one that counts.
+    pi.write(&file, list(&[unit("000001")]).as_bytes());
+    pi.keep();
+    assert!(copies().contains("000001") && !copies().contains("000002"));
+}
+
+#[test]
 fn every_app_that_the_owner_installs_and_every_browser_is_looked_after() {
     let Some(python) = python() else { return };
     let pi = Pi::new(python);

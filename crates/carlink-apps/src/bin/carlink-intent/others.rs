@@ -54,6 +54,9 @@ const LATER_BUDGET: Duration = Duration::from_secs(20);
 const USUAL_PLACES: &str = "usual_places.json";
 /// The name the start intro greets. Removed is removed here too.
 const GREET_NAME: &str = "greet_name.json";
+/// The pedal units with their serial numbers and addresses. The same holds for a removed one,
+/// and the daemon has a second copy of its own.
+const PEDAL_UNITS: &str = "pedal.json";
 /// Our own files that nobody can make anew, with what they hold.
 const OURS: [(&[&str], &str, Form); 16] = [
     (&[], "settings.json", Form::Json),
@@ -68,7 +71,7 @@ const OURS: [(&[&str], &str, Form); 16] = [
     // Not `pedal_lock.json`: an old one would give wrong tries of the PIN back.
     (&[], "pedal_curves.json", Form::Json),
     // Without its unit in the list a locked pedal is not found again.
-    (&[], "pedal.json", Form::Json),
+    (&[], PEDAL_UNITS, Form::Json),
     (&[], "last-phone", Form::Text),
     (&[], "known_cars", Form::Text),
     (&[], "usb_serial", Form::Text),
@@ -593,7 +596,7 @@ fn own_files(root: &Path) -> Result<Vec<Group>> {
         let folder: Vec<String> = folder.iter().map(|f| (*f).to_owned()).collect();
         let known = plain(name_of(&folder, file)?, folder, file.to_owned(), form);
         Some(Known {
-            newest: [USUAL_PLACES, GREET_NAME].contains(&file),
+            newest: [USUAL_PLACES, GREET_NAME, PEDAL_UNITS].contains(&file),
             ..known
         })
     });
