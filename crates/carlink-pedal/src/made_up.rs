@@ -7,11 +7,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use carlink_core::{PedalAbilities, PedalLevel, PedalMode, PedalSerial, Shutdown};
 use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
 
-use crate::keeper::Failure;
+use crate::keeper::{Failure, Listen};
 use crate::service::{Heard, Job, Radio};
 use crate::units::Address;
 use crate::wire::{News, Order, Packet, Places, Wire};
+use crate::writes::{Write, Writes};
 
 /// "made up" in ASCII at the end.
 const ORDERS: &str = "00000001-0000-4000-8000-6d6164657570";
@@ -116,7 +118,16 @@ struct Body {
     connections: u32,
     /// What the button did and nobody was told yet.
     untold: bool,
+    /// So long a packet needs to it.
+    air: Duration,
+    /// The radio does nothing before this moment.
+    stalled: Option<Instant>,
+    /// It is connected by a daemon that ended without a goodbye.
+    held: bool,
 }
+
+/// It answers after a moment, as over the air.
+const AIR: Duration = Duration::from_millis(80);
 
 /// The made-up unit, with a radio that reaches only it. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -141,6 +152,9 @@ impl Default for MadeUpUnit {
                 written: Vec::new(),
                 connections: 0,
                 untold: false,
+                air: AIR,
+                stalled: None,
+                held: false,
             })),
             changed: Arc::new(Notify::new()),
         }
@@ -176,6 +190,26 @@ impl MadeUpUnit {
     /// It answers no order any more.
     pub fn set_mute(&self, mute: bool) {
         self.change(|body| body.mute = mute);
+    }
+
+    /// So long a packet needs from now on.
+    pub fn set_air(&self, air: Duration) {
+        self.change(|body| body.air = air);
+    }
+
+    /// The radio is held up for so long.
+    pub fn stall(&self, time: Duration) {
+        self.change(|body| body.stalled = Some(Instant::now() + time));
+    }
+
+    /// A daemon was killed while it was connected: no search hears it any more.
+    pub fn hold(&self) {
+        self.change(|body| body.held = true);
+    }
+
+    /// It is switched on or off with its button.
+    pub fn switch(&self, on: bool) {
+        self.change(|body| (body.on, body.untold) = (on, true));
     }
 
     /// Somebody presses the button on it.
@@ -257,36 +291,57 @@ impl Radio for MadeUpUnit {
         heard: mpsc::Sender<(u32, Heard)>,
         mut stop: Shutdown,
     ) {
-        /// It answers after a moment, as over the air.
-        const AIR: Duration = Duration::from_millis(80);
         let mut bluetooth = None;
-        let mut scans = false;
+        let mut listens = false;
+        let mut unit = None;
         let mut link: Option<u32> = None;
+        let mut writes = Writes::default();
+        // On its way to the unit, and when it is there.
+        let mut flies: Option<(Write, Instant)> = None;
         loop {
-            let (on, awake) = {
+            let now = Instant::now();
+            let (on, awake, held, air, stalled) = {
                 let body = self.body();
-                (body.bluetooth, body.bluetooth && body.awake)
+                let awake = body.bluetooth && body.awake;
+                let stalled = body.stalled.filter(|until| now < *until);
+                (body.bluetooth, awake, body.held, body.air, stalled)
             };
             let mut say = Vec::new();
             if bluetooth != Some(on) {
                 bluetooth = Some(on);
                 say.push((0, Heard::Bluetooth(on)));
             }
-            if !awake && let Some(no) = link.take() {
-                self.body().trusted = false;
-                say.push((no, Heard::Lost));
+            if !awake {
+                self.body().held = false;
+                if let Some(no) = link.take() {
+                    self.body().trusted = false;
+                    (writes, flies) = (Writes::default(), None);
+                    say.push((no, Heard::Lost));
+                }
             }
-            if scans && awake {
-                let (address, name) = (Self::address(), NAME.to_owned());
-                let strength = -58;
-                say.push((
-                    0,
-                    Heard::Seen {
-                        address,
-                        name,
-                        strength,
-                    },
-                ));
+            if let Some((write, _)) = flies.take_if(|(_, there)| now >= *there) {
+                let answer = self.take(&write.packet.bytes);
+                say.push((write.no, Heard::Written));
+                say.extend(answer.map(|answer| (write.no, answer)));
+            }
+            if stalled.is_none() && flies.is_none() {
+                let mut late = Vec::new();
+                flies = writes.next(now, &mut late).map(|write| (write, now + air));
+                say.extend(late.into_iter().map(|no| (no, Heard::NotSent)));
+            }
+            if listens && awake && stalled.is_none() {
+                if !held {
+                    say.push((
+                        0,
+                        Heard::Seen {
+                            address: Self::address(),
+                            name: NAME.to_owned(),
+                            strength: -58,
+                        },
+                    ));
+                } else if unit == Some(Self::address()) {
+                    say.push((0, Heard::StillUp(Self::address())));
+                }
             }
             if let Some(no) = link
                 && self.body().untold
@@ -298,53 +353,52 @@ impl Radio for MadeUpUnit {
                     return;
                 }
             }
+            let there = flies.as_ref().map(|(_, there)| *there);
+            let next = [there, stalled].into_iter().flatten().min();
             let job = tokio::select! {
                 () = stop.wait() => return,
                 () = self.changed.notified() => continue,
-                () = tokio::time::sleep(Duration::from_secs(1)), if scans => continue,
-                job = jobs.recv() => match job {
+                () = tokio::time::sleep_until(next.unwrap_or(now)), if next.is_some() => continue,
+                () = tokio::time::sleep(Duration::from_secs(1)), if listens => continue,
+                job = jobs.recv(), if stalled.is_none() => match job {
                     Some(job) => job,
                     None => return,
                 },
             };
-            let answer = match job {
-                Job::Scan(on) => {
-                    scans = on;
-                    continue;
+            match job {
+                Job::Scan { listen, unit: used } => {
+                    (listens, unit) = (listen != Listen::No, used);
                 }
                 Job::Disconnect(no) => {
+                    writes.forget(no);
+                    flies.take_if(|(write, _)| write.no == no);
                     if link.take_if(|up| *up == no).is_some() {
                         self.body().trusted = false;
                     }
-                    continue;
                 }
                 Job::Connect { address, no, .. } => {
                     tokio::time::sleep(AIR).await;
-                    if awake && address == Self::address() {
+                    let news = if awake && address == Self::address() {
                         link = Some(no);
-                        self.body().connections += 1;
-                        let up = heard.send((no, Heard::Connected)).await;
-                        if up.is_err() {
+                        let mut body = self.body();
+                        (body.connections, body.held) = (body.connections + 1, false);
+                        drop(body);
+                        vec![Heard::Connected, self.news()]
+                    } else {
+                        vec![Heard::Failed(Failure::Away)]
+                    };
+                    for news in news {
+                        if heard.send((no, news)).await.is_err() {
                             return;
                         }
-                        Some((no, self.news()))
-                    } else {
-                        Some((no, Heard::Failed(Failure::Away)))
                     }
                 }
-                Job::Write { no, packet } => {
-                    tokio::time::sleep(AIR).await;
-                    if link == Some(no) {
-                        self.take(&packet.bytes).map(|answer| (no, answer))
-                    } else {
-                        Some((no, Heard::NotSent))
+                Job::Write(write) if link == Some(write.no) => writes.push(write),
+                Job::Write(write) => {
+                    if heard.send((write.no, Heard::NotSent)).await.is_err() {
+                        return;
                     }
                 }
-            };
-            if let Some(answer) = answer
-                && heard.send(answer).await.is_err()
-            {
-                return;
             }
         }
     }

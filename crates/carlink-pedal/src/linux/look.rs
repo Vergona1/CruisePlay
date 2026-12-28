@@ -15,6 +15,7 @@ use super::{
     ADAPTER, Bluez, CHARACTERISTIC, DESCRIPTOR, DEVICE, EXCHANGE, SERVICE, bounded, connect,
     disconnect, flag, objects, scan, strength, text,
 };
+use crate::keeper::Listen;
 use crate::units::tidy;
 use crate::wire::looks_like_a_unit;
 
@@ -44,10 +45,10 @@ pub async fn look(
             "Bluetooth is off; it runs while the car is connected",
         ));
     }
-    scan(&conn, adapter, true).await?;
+    scan(&conn, adapter, Listen::ForUnit).await?;
     tokio::time::sleep(LISTEN).await;
     let heard = objects(&conn).await;
-    let _ = scan(&conn, adapter, false).await;
+    let _ = scan(&conn, adapter, Listen::No).await;
     let mut found: Vec<(String, Find)> = heard?
         .iter()
         .filter(|(path, _)| path.as_str().starts_with(adapter))

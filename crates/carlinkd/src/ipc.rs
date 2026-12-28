@@ -1553,7 +1553,8 @@ pub(crate) mod tests {
             file: dir.join("usual_places.json"),
         });
         let calls = &phone.telephony;
-        let pedal = crate::pedal::start(&settings, calls, &phone.bluetooth, true, &shutdown);
+        let (pairing, music) = (&phone.bluetooth, &phone.music);
+        let pedal = crate::pedal::start(&settings, calls, pairing, music, true, &shutdown);
         let services = Services {
             hub,
             events,

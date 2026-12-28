@@ -10,11 +10,14 @@
 //! * It connects to the one address it is given, and pairs with nothing. If the unit turns
 //!   out to want a pairing, that is a place to fill in (see the README).
 //!
+//! Searching, reading and writing each run beside the jobs, so that an order never waits
+//! behind one of them. One packet is written at a time, and none that is too late.
+//!
 //! Names, addresses and contents never go into the log.
 
 mod look;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
@@ -31,10 +34,11 @@ use zbus::{Connection, MatchRule, MessageStream, Proxy};
 
 pub use look::{Find, look};
 
-use crate::keeper::Failure;
+use crate::keeper::{Failure, Listen};
 use crate::service::{Heard, Job, Radio};
 use crate::units::Address;
-use crate::wire::{Packet, Places};
+use crate::wire::Places;
+use crate::writes::{Write, Writes};
 
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
@@ -124,6 +128,10 @@ fn text(props: &Props, key: &str) -> Option<String> {
     String::try_from(value).ok().filter(|t| !t.is_empty())
 }
 
+fn is(props: &Props, key: &str) -> Option<bool> {
+    bool::try_from(props.get(key)?.clone()).ok()
+}
+
 fn strength(props: &Props) -> Option<i16> {
     i16::try_from(props.get("RSSI")?.clone()).ok()
 }
@@ -133,15 +141,17 @@ fn device_path(adapter: &str, address: &Address) -> String {
     format!("{adapter}/dev_{}", address.expose().replace(':', "_"))
 }
 
-async fn scan(conn: &Connection, adapter: &str, on: bool) -> ServiceResult<()> {
+async fn scan(conn: &Connection, adapter: &str, listen: Listen) -> ServiceResult<()> {
     bounded(EXCHANGE, async {
-        if !on {
+        if listen == Listen::No {
             return call(conn, adapter, ADAPTER, "StopDiscovery", &()).await;
         }
+        // Each time it is heard, for the strength on the screen. Else once is enough, and
+        // the phone has more of the radio.
+        let every = listen == Listen::ToAdd;
         let filter: Props = HashMap::from([
             ("Transport".to_owned(), OwnedVariant::from(Str::from("le"))),
-            // Each time it is heard, for the strength on the screen.
-            ("DuplicateData".to_owned(), OwnedVariant::from(true)),
+            ("DuplicateData".to_owned(), OwnedVariant::from(every)),
         ]);
         call(conn, adapter, ADAPTER, "SetDiscoveryFilter", &(filter,)).await?;
         call(conn, adapter, ADAPTER, "StartDiscovery", &()).await
@@ -153,7 +163,10 @@ async fn scan(conn: &Connection, adapter: &str, on: bool) -> ServiceResult<()> {
 /// Connects and waits until BlueZ knows the services. BlueZ itself reads some general
 /// ones for that; we write nothing.
 async fn connect(conn: &Connection, device: &str) -> ServiceResult<()> {
-    bounded(CONNECT, call(conn, device, DEVICE, "Connect", &())).await?;
+    // It may be from before, see [`Heard::StillUp`].
+    if !flag(conn, device, DEVICE, "Connected").await? {
+        bounded(CONNECT, call(conn, device, DEVICE, "Connect", &())).await?;
+    }
     let resolved = async {
         while !flag(conn, device, DEVICE, "ServicesResolved").await? {
             tokio::time::sleep(RESOLVE_EVERY).await;
@@ -204,8 +217,23 @@ impl Bluez {
     }
 }
 
-/// How a connection came up.
-type Coming = (u32, Result<HashMap<String, String>, Failure>);
+/// What the work on a connection gives. The numbers are those of the connection.
+enum Coming {
+    /// It came up, or not.
+    Up(u32, Result<HashMap<String, String>, Failure>),
+    /// What stands at this UUID.
+    Read(u32, String, Vec<u8>),
+}
+
+/// How the writing of a packet ended.
+enum Wrote {
+    /// The unit has it. Without an answer of the unit that is not known, and not told.
+    Done { answered: bool },
+    /// It did not go out, or the unit refused it.
+    Not,
+    /// It has begun and may still arrive. The keeper ends the connection then.
+    Unknown,
+}
 
 /// The connection to the unit.
 #[derive(Debug)]
@@ -217,6 +245,8 @@ struct Link {
     found: Option<HashMap<String, String>>,
     /// Path and content of messages that came before that.
     early: Vec<(String, Vec<u8>)>,
+    /// These UUIDs have told something by themselves: what was read there is older.
+    told: HashSet<String>,
 }
 
 type Out = mpsc::Sender<(u32, Heard)>;
@@ -225,11 +255,20 @@ struct Session<'a> {
     conn: Connection,
     adapter: &'a str,
     out: &'a Out,
-    scans: bool,
+    /// What is wanted, and what BlueZ was asked for last.
+    listen: Listen,
+    asked: Listen,
+    /// The unit in use.
+    unit: Option<Address>,
+    /// The devices that BlueZ knew when the search began. One at a time.
+    scanning: JoinSet<Objects>,
     /// The names by path. Only while it scans.
     names: HashMap<String, String>,
     link: Option<Link>,
     coming: JoinSet<Coming>,
+    writes: Writes,
+    /// One at a time.
+    writing: JoinSet<(u32, Wrote)>,
 }
 
 /// The receiver is gone.
@@ -337,10 +376,15 @@ async fn session(
         conn,
         adapter,
         out,
-        scans: false,
+        listen: Listen::No,
+        asked: Listen::No,
+        unit: None,
+        scanning: JoinSet::new(),
         names: HashMap::new(),
         link: None,
         coming: JoinSet::new(),
+        writes: Writes::default(),
+        writing: JoinSet::new(),
     };
     let gone = || ServiceError::unavailable("BlueZ went away");
     if s.tell(0, Heard::Bluetooth(on)).await.is_err() {
@@ -363,9 +407,12 @@ async fn session(
                 None => return Err(gone()),
             },
             Some(up) = s.coming.join_next() => match up {
-                Ok((no, found)) => s.came(no, found).await,
+                Ok(Coming::Up(no, found)) => s.came(no, found).await,
+                Ok(Coming::Read(no, uuid, bytes)) => s.read(no, uuid, bytes).await,
                 Err(_) => Ok(()),
             },
+            Some(done) = s.writing.join_next() => s.wrote(done.ok()).await,
+            Some(known) = s.scanning.join_next() => s.scanned(known.unwrap_or_default()).await,
             job = jobs.recv() => match job {
                 Some(job) => s.job(job).await,
                 None => return Ok(()),
@@ -384,29 +431,17 @@ impl Session<'_> {
 
     async fn job(&mut self, job: Job) -> Result<(), Closed> {
         match job {
-            Job::Scan(on) => {
+            Job::Scan { listen, unit } => {
                 self.names.clear();
-                self.scans = on;
-                if let Err(e) = scan(&self.conn, self.adapter, on).await {
-                    // The keeper ends its search by itself and tries again.
-                    tracing::debug!(error = %e, on, "searching for the pedal unit");
-                    return Ok(());
-                }
-                if on {
-                    // Those that BlueZ hears already are not told as new.
-                    for (path, ifaces) in objects(&self.conn).await.unwrap_or_default() {
-                        if let Some(props) = ifaces.get(DEVICE) {
-                            self.device(path.as_str(), props).await?;
-                        }
-                    }
-                }
+                (self.listen, self.unit) = (listen, unit);
+                self.search();
             }
             Job::Connect {
                 address,
                 no,
                 places,
             } => {
-                self.coming.abort_all();
+                self.end_work();
                 let device = device_path(self.adapter, &address);
                 self.link = Some(Link {
                     no,
@@ -414,50 +449,117 @@ impl Session<'_> {
                     places: places.clone(),
                     found: None,
                     early: Vec::new(),
+                    told: HashSet::new(),
                 });
                 let conn = self.conn.clone();
-                self.coming.spawn(async move {
-                    let up = come_up(&conn, &device, &places).await;
-                    (no, up)
-                });
+                self.coming
+                    .spawn(async move { Coming::Up(no, come_up(&conn, &device, &places).await) });
             }
             Job::Disconnect(no) => {
                 if let Some(link) = self.link.take_if(|link| link.no == no) {
-                    self.coming.abort_all();
+                    self.end_work();
                     disconnect(&self.conn, &link.device).await;
                 }
             }
-            Job::Write { no, packet } => {
-                if !self.write(no, &packet).await {
-                    return self.tell(no, Heard::NotSent).await;
-                }
+            Job::Write(write) => {
+                self.writes.push(write);
+                return self.write().await;
             }
         }
         Ok(())
     }
 
-    async fn write(&self, no: u32, packet: &Packet) -> bool {
-        let link = self.link.as_ref().filter(|link| link.no == no);
-        let path = link.and_then(|l| l.found.as_ref()?.get(&packet.to));
-        let Some(path) = path else {
-            return false;
-        };
-        let kind = if packet.answered {
-            "request"
-        } else {
-            "command"
-        };
-        let options: Props =
-            HashMap::from([("type".to_owned(), OwnedVariant::from(Str::from(kind)))]);
-        let args = (packet.bytes.as_slice(), options);
-        let written = call(&self.conn, path, CHARACTERISTIC, "WriteValue", &args);
-        match bounded(EXCHANGE, written).await {
-            Ok(_) => true,
-            Err(e) => {
-                tracing::debug!(error = %e, "the pedal unit did not take a packet");
-                false
+    /// Nothing goes on for the connection that is over: a new set, so that no end of the
+    /// old work is told later.
+    fn end_work(&mut self) {
+        self.coming = JoinSet::new();
+        self.writing = JoinSet::new();
+        self.writes = Writes::default();
+    }
+
+    /// Brings BlueZ to what is wanted. It takes seconds when BlueZ is slow.
+    fn search(&mut self) {
+        if !self.scanning.is_empty() || self.asked == self.listen {
+            return;
+        }
+        let (conn, adapter) = (self.conn.clone(), self.adapter.to_owned());
+        let (before, listen) = (self.asked, self.listen);
+        self.asked = listen;
+        self.scanning.spawn(async move {
+            // The keeper ends a search by itself and tries again, so that an error is no
+            // more than a search without a find.
+            let failed = |e: ServiceError| {
+                tracing::debug!(error = %e, ?listen, "searching for the pedal unit");
+            };
+            if before != Listen::No {
+                let _ = scan(&conn, &adapter, Listen::No).await.map_err(failed);
+            }
+            if listen == Listen::No || scan(&conn, &adapter, listen).await.map_err(failed).is_err()
+            {
+                return Objects::new();
+            }
+            objects(&conn).await.unwrap_or_default()
+        });
+    }
+
+    /// The search has begun or ended.
+    async fn scanned(&mut self, known: Objects) -> Result<(), Closed> {
+        if self.listen != Listen::No && self.asked == self.listen {
+            let unit = self.unit.as_ref().map(|u| device_path(self.adapter, u));
+            // Those that BlueZ hears already are not told as new.
+            for (path, ifaces) in &known {
+                let Some(props) = ifaces.get(DEVICE) else {
+                    continue;
+                };
+                let ours = unit.as_deref() == Some(path.as_str());
+                if ours && is(props, "Connected") == Some(true) {
+                    if let (None, Some(unit)) = (&self.link, &self.unit) {
+                        let up = Heard::StillUp(unit.clone());
+                        self.tell(0, up).await?;
+                    }
+                    continue;
+                }
+                self.device(path.as_str(), props).await?;
             }
         }
+        self.search();
+        Ok(())
+    }
+
+    /// Begins with the next packet, if none is on its way.
+    async fn write(&mut self) -> Result<(), Closed> {
+        while self.writing.is_empty() {
+            let mut late = Vec::new();
+            let next = self.writes.next(Instant::now(), &mut late);
+            for no in late {
+                self.tell(no, Heard::NotSent).await?;
+            }
+            let Some(write) = next else {
+                break;
+            };
+            let link = self.link.as_ref().filter(|link| link.no == write.no);
+            let path = link.and_then(|l| l.found.as_ref()?.get(&write.packet.to));
+            let Some(path) = path.cloned() else {
+                self.tell(write.no, Heard::NotSent).await?;
+                continue;
+            };
+            let conn = self.conn.clone();
+            self.writing.spawn(async move {
+                let no = write.no;
+                (no, write_value(&conn, path, write).await)
+            });
+        }
+        Ok(())
+    }
+
+    /// The packet that was on its way has come to its end.
+    async fn wrote(&mut self, done: Option<(u32, Wrote)>) -> Result<(), Closed> {
+        match done {
+            Some((no, Wrote::Done { answered: true })) => self.tell(no, Heard::Written).await?,
+            Some((no, Wrote::Not)) => self.tell(no, Heard::NotSent).await?,
+            _ => {}
+        }
+        self.write().await
     }
 
     async fn came(
@@ -481,21 +583,33 @@ impl Session<'_> {
             self.message(&path, bytes).await?;
         }
         for uuid in read {
-            let Some(path) = found.get(&uuid) else {
+            let Some(path) = found.get(&uuid).cloned() else {
                 continue;
             };
-            let options = Props::new();
-            let args = (options,);
-            let value = call(&self.conn, path, CHARACTERISTIC, "ReadValue", &args);
-            match bounded(EXCHANGE, value).await {
-                Ok(answer) => {
-                    if let Ok(bytes) = answer.body().deserialize::<Vec<u8>>() {
-                        let from = uuid;
-                        self.tell(no, Heard::Message { from, bytes }).await?;
-                    }
-                }
-                Err(e) => tracing::debug!(error = %e, "the state of the pedal unit was not read"),
-            }
+            let conn = self.conn.clone();
+            self.coming.spawn(async move {
+                let args = (Props::new(),);
+                let value = call(&conn, &path, CHARACTERISTIC, "ReadValue", &args);
+                let bytes = bounded(EXCHANGE, value).await.and_then(|answer| {
+                    let bytes = answer.body().deserialize::<Vec<u8>>();
+                    bytes.map_err(bus_error)
+                });
+                let bytes = bytes.unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "the state of the pedal unit was not read");
+                    Vec::new()
+                });
+                Coming::Read(no, uuid, bytes)
+            });
+        }
+        Ok(())
+    }
+
+    /// What was read after connecting.
+    async fn read(&mut self, no: u32, from: String, bytes: Vec<u8>) -> Result<(), Closed> {
+        let link = self.link.as_ref().filter(|link| link.no == no);
+        let news = link.is_some_and(|link| !link.told.contains(&from));
+        if news && !bytes.is_empty() {
+            return self.tell(no, Heard::Message { from, bytes }).await;
         }
         Ok(())
     }
@@ -516,7 +630,10 @@ impl Session<'_> {
         let from = from.filter(|(uuid, _)| link.places.notify.contains(uuid));
         let (no, from) = (link.no, from.map(|(uuid, _)| uuid.clone()));
         match from {
-            Some(from) => self.tell(no, Heard::Message { from, bytes }).await,
+            Some(from) => {
+                link.told.insert(from.clone());
+                self.tell(no, Heard::Message { from, bytes }).await
+            }
             None => Ok(()),
         }
     }
@@ -545,7 +662,7 @@ impl Session<'_> {
     }
 
     async fn added(&mut self, message: &zbus::Message) -> Result<(), Closed> {
-        if !self.scans {
+        if self.listen == Listen::No {
             return Ok(());
         }
         let body = message.body();
@@ -569,20 +686,20 @@ impl Session<'_> {
             .as_ref()
             .is_some_and(|l| path.starts_with(&l.device));
         // Most of it is about the iPhone, and stays unread.
-        if path != self.adapter && !ours && !self.scans {
+        if path != self.adapter && !ours && self.listen == Listen::No {
             return Ok(());
         }
         let body = message.body();
         let Ok((iface, props, _)) = body.deserialize::<(String, Props, Vec<String>)>() else {
             return Ok(());
         };
-        let is = |key: &str| props.get(key).and_then(|v| bool::try_from(v.clone()).ok());
         match iface.as_str() {
             ADAPTER if path == self.adapter => {
-                if let Some(on) = is("Powered") {
+                if let Some(on) = is(&props, "Powered") {
                     if !on {
-                        self.scans = false;
-                        self.coming.abort_all();
+                        (self.listen, self.asked) = (Listen::No, Listen::No);
+                        self.scanning = JoinSet::new();
+                        self.end_work();
                         self.link = None;
                     }
                     self.tell(0, Heard::Bluetooth(on)).await?;
@@ -590,13 +707,14 @@ impl Session<'_> {
             }
             DEVICE => {
                 let device = self.link.as_ref().is_some_and(|l| l.device == path);
-                if device && is("Connected") == Some(false) {
+                if device && is(&props, "Connected") == Some(false) {
                     // One that is still coming up says so itself.
                     if let Some(link) = self.link.take_if(|l| l.found.is_some()) {
+                        self.end_work();
                         self.tell(link.no, Heard::Lost).await?;
                     }
                 }
-                if self.scans {
+                if self.listen != Listen::No {
                     self.device(&path, &props).await?;
                 }
             }
@@ -610,6 +728,34 @@ impl Session<'_> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// Writes one packet, if it is not too late for it at the very last moment.
+async fn write_value(conn: &Connection, path: String, write: Write) -> Wrote {
+    let kind = if write.packet.answered {
+        "request"
+    } else {
+        "command"
+    };
+    let options: Props = HashMap::from([("type".to_owned(), OwnedVariant::from(Str::from(kind)))]);
+    let args = (write.packet.bytes.as_slice(), options);
+    let proxy = Proxy::new(conn, BLUEZ, path, CHARACTERISTIC);
+    let Ok(Ok(proxy)) = timeout(EXCHANGE, proxy).await else {
+        return Wrote::Not;
+    };
+    if !write.may_begin(Instant::now()) {
+        return Wrote::Not;
+    }
+    match timeout(EXCHANGE, proxy.call_method("WriteValue", &args)).await {
+        Ok(Ok(_)) => Wrote::Done {
+            answered: write.packet.answered,
+        },
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "the pedal unit did not take a packet");
+            Wrote::Not
+        }
+        Err(_) => Wrote::Unknown,
     }
 }
 

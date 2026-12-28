@@ -23,6 +23,9 @@ pub struct PhoneNow {
     pub expected: bool,
     /// A phone is being paired.
     pub pairing: bool,
+    /// It sends music over the same radio. That is no reason to be [`Calm::is_busy`]: a
+    /// search that the owner starts may run, one of our own may not.
+    pub music: bool,
 }
 
 /// Follows the phone. The time is passed in.
@@ -66,6 +69,7 @@ mod tests {
         connected: false,
         expected: false,
         pairing: false,
+        music: false,
     };
     const AWAY: PhoneNow = PhoneNow {
         expected: true,

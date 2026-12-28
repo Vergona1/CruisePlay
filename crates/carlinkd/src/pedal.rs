@@ -9,7 +9,7 @@ use carlink_pedal::made_up::{MadeUpUnit, MadeUpWire};
 use carlink_pedal::service::Radio;
 use carlink_pedal::wire::{self, Wire};
 use carlink_pedal::{Pedal, PedalDeps, PhoneNow};
-use carlink_phone::BluetoothPairing;
+use carlink_phone::{BluetoothPairing, PhoneMusic, PhoneMusicState};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -21,6 +21,7 @@ pub fn start(
     settings: &Settings,
     telephony: &Arc<dyn Telephony>,
     bluetooth: &BluetoothPairing,
+    music: &PhoneMusic,
     simulate: bool,
     stop: &Shutdown,
 ) -> Pedal {
@@ -28,6 +29,7 @@ pub fn start(
     tokio::spawn(follow_phone(
         telephony.watch_calls(),
         bluetooth.watch(),
+        music.watch(),
         tell,
         stop.clone(),
     ));
@@ -56,12 +58,14 @@ fn radio(_adapter: &str) -> Option<Arc<dyn Radio>> {
     None
 }
 
-fn phone_now(call: &CallState, pairing: &PairingState) -> PhoneNow {
+fn phone_now(call: &CallState, pairing: &PairingState, music: &PhoneMusicState) -> PhoneNow {
     PhoneNow {
         in_call: call.status.is_in_call() || call.waiting.is_some() || call.held.is_some(),
         connected: call.phone_connected,
         expected: !pairing.bluetooth_devices.is_empty(),
         pairing: pairing.bluetooth_discoverable,
+        // What counts for the radio is the sound that comes, not what the phone says of it.
+        music: music.streaming,
     }
 }
 
@@ -69,11 +73,16 @@ fn phone_now(call: &CallState, pairing: &PairingState) -> PhoneNow {
 async fn follow_phone(
     mut calls: watch::Receiver<CallState>,
     mut pairing: watch::Receiver<PairingState>,
+    mut music: watch::Receiver<PhoneMusicState>,
     tell: watch::Sender<PhoneNow>,
     mut stop: Shutdown,
 ) {
     loop {
-        let now = phone_now(&calls.borrow_and_update(), &pairing.borrow_and_update());
+        let now = phone_now(
+            &calls.borrow_and_update(),
+            &pairing.borrow_and_update(),
+            &music.borrow_and_update(),
+        );
         tell.send_if_modified(|old| std::mem::replace(old, now) != now);
         // A source that ended says nothing new any more.
         let calls = async {
@@ -86,8 +95,14 @@ async fn follow_phone(
                 std::future::pending::<()>().await;
             }
         };
+        let music = async {
+            if music.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
             () = stop.wait() => return,
+            () = music => {}
             () = calls => {}
             () = pairing => {}
         }
@@ -180,17 +195,35 @@ mod tests {
     fn the_phone_is_seen_as_it_is() {
         let mut call = CallState::default();
         let mut pairing = PairingState::default();
-        assert_eq!(phone_now(&call, &pairing), PhoneNow::default());
+        let mut music = PhoneMusicState::default();
+        assert_eq!(phone_now(&call, &pairing, &music), PhoneNow::default());
         call.phone_connected = true;
         call.waiting = Some(WaitingCall::default());
         pairing.bluetooth_devices = vec![("02:00:00:00:00:09".into(), "Phone".into())];
-        let now = phone_now(&call, &pairing);
-        assert!(now.in_call && now.connected && now.expected && !now.pairing);
+        let now = phone_now(&call, &pairing, &music);
+        assert!(now.in_call && now.connected && now.expected && !now.pairing && !now.music);
         call = CallState::default();
         call.status = CallStatus::Incoming;
         pairing.bluetooth_discoverable = true;
-        let now = phone_now(&call, &pairing);
-        assert!(now.in_call && now.pairing && !now.connected);
+        music.streaming = true;
+        let now = phone_now(&call, &pairing, &music);
+        assert!(now.in_call && now.pairing && !now.connected && now.music);
+    }
+
+    #[tokio::test]
+    async fn the_music_of_the_phone_is_passed_on() {
+        let (player, state, _keys) = PhoneMusic::channel();
+        let (tell, mut told) = watch::channel(PhoneNow::default());
+        let (_calls, calls) = watch::channel(CallState::default());
+        let (_pairing, pairing) = watch::channel(PairingState::default());
+        let (stop, shutdown) = carlink_core::ShutdownHandle::new();
+        let follows = tokio::spawn(follow_phone(calls, pairing, player.watch(), tell, shutdown));
+        for streams in [true, false] {
+            state.send_modify(|music| music.streaming = streams);
+            told.wait_for(|now| now.music == streams).await.unwrap();
+        }
+        stop.trigger();
+        follows.await.unwrap();
     }
 
     async fn until(pedal: &Pedal, what: impl Fn(&PedalStatus) -> bool) -> PedalStatus {
@@ -211,6 +244,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let found = until(pedal, |s| !s.found.is_empty()).await.found[0].id;
+        // As the page does when a unit is chosen.
+        ask(PedalCommand::Look { on: false }).await.unwrap();
         let add = |serial| PedalCommand::Add {
             found,
             serial: PedalSerial::new(serial),

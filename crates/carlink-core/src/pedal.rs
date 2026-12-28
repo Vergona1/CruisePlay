@@ -279,13 +279,17 @@ pub struct PedalStatus {
     pub serial: PedalProof,
     /// What it can do.
     pub abilities: PedalAbilities,
+    /// It is not searched for, because music from the phone plays over the same radio.
+    /// [`PedalCommand::Seek`] does it all the same.
+    pub waits_for_music: bool,
     /// Units are looked for, to add one.
     pub looking: bool,
     /// The likely ones that were heard, in the order they were heard.
     pub found: Vec<PedalFound>,
     /// The units that were added.
     pub units: Vec<PedalUnit>,
-    /// Why the last wish or the connection failed, as a sentence for the screen.
+    /// Why the last wish or the connection failed, as a sentence for the screen. What is
+    /// about a wish goes away by itself.
     pub trouble: Option<String>,
 }
 
@@ -305,14 +309,19 @@ pub enum PedalCommand {
         /// Which.
         mode: PedalMode,
     },
-    /// Another level of the mode that is shown.
+    /// Another level. It is refused when the mode on the screen was another one: a level
+    /// that is mild in one mode is sharp in the next.
     SetLevel {
+        /// The mode that was on the screen under the finger.
+        mode: PedalMode,
         /// Which.
         level: PedalLevel,
     },
     /// So many steps more or less sensitive. For the plus and minus buttons: quick taps
     /// add up also when the screen is a moment behind.
     StepLevel {
+        /// The mode that was on the screen under the finger, as in [`Self::SetLevel`].
+        mode: PedalMode,
         /// Steps; negative is less sensitive.
         by: i8,
     },
@@ -332,7 +341,11 @@ pub enum PedalCommand {
         /// `true`: they do nothing.
         locked: bool,
     },
-    /// Start or end looking for units to add. It ends by itself after a while.
+    /// Search for the unit in use now, also beside music from the phone. Nothing is sent
+    /// to it.
+    Seek,
+    /// Start or end looking for units to add. It ends by itself after a while. The units
+    /// that were found stay good for [`Self::Add`] after the end.
     Look {
         /// `true` to start.
         on: bool,
@@ -401,7 +414,8 @@ pub trait PedalControl: Send + Sync {
     fn status(&self) -> PedalStatus;
 
     /// Asks for a mode, a level or both. `Ok` only after the unit has confirmed all of
-    /// it, with what it told; an error in every other case.
+    /// it, with what it told; an error in every other case. A wish never waits for a
+    /// connection. Steps count from the level that the unit tells for `mode`.
     async fn change(
         &self,
         mode: Option<PedalMode>,
@@ -451,6 +465,12 @@ mod tests {
         let text = r#"{"op":"apply","mode":"sport_plus","level":-4}"#;
         assert_eq!(serde_json::to_string(&apply).unwrap(), text);
         assert_eq!(serde_json::from_str::<PedalCommand>(text).unwrap(), apply);
+        let step = PedalCommand::StepLevel {
+            mode: PedalMode::Eco,
+            by: -1,
+        };
+        let text = r#"{"op":"step_level","mode":"eco","by":-1}"#;
+        assert_eq!(serde_json::to_string(&step).unwrap(), text);
     }
 
     #[test]

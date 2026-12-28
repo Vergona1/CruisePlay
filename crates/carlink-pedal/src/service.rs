@@ -20,9 +20,10 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::calm::{Calm, PhoneNow};
-use crate::keeper::{Act, Ask, Event, Facts, Failure, Keeper};
+use crate::keeper::{Act, Ask, BEGIN, Event, Facts, Failure, Keeper, Listen, PROOF};
 use crate::units::{Address, Units};
 use crate::wire::{Order, Packet, Places, Wire, looks_like_a_unit};
+use crate::writes::Write;
 
 /// The pauses of the phone end without an event.
 const LOOK_AT_PHONE: Duration = Duration::from_secs(1);
@@ -32,7 +33,13 @@ const STOPPED: &str = "the pedal service stopped";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     /// Listen for devices that send their name out, or stop that.
-    Scan(bool),
+    Scan {
+        /// What for.
+        listen: Listen,
+        /// The unit in use. If it is still connected from before, that is told
+        /// ([`Heard::StillUp`]), because no search hears it then.
+        unit: Option<Address>,
+    },
     /// Connect, look for the characteristics and listen to them.
     Connect {
         /// Whom.
@@ -42,15 +49,12 @@ pub enum Job {
         /// What it needs.
         places: Places,
     },
-    /// Give this connection up, also while it is coming up.
+    /// Give this connection up, also while it is coming up, with everything that was to be
+    /// written over it.
     Disconnect(u32),
-    /// Write to the unit.
-    Write {
-        /// Over this connection.
-        no: u32,
-        /// What.
-        packet: Packet,
-    },
+    /// Write to the unit, unless it is too late for that ([`Write::may_begin`]). No other
+    /// job may hold it up.
+    Write(Write),
 }
 
 /// What the radio tells.
@@ -67,6 +71,8 @@ pub enum Heard {
         /// dBm.
         strength: i16,
     },
+    /// The unit in use is connected, but not by us.
+    StillUp(Address),
     /// Everything is there.
     Connected,
     /// It did not come up.
@@ -80,7 +86,9 @@ pub enum Heard {
         /// The bytes.
         bytes: Vec<u8>,
     },
-    /// A packet was not written.
+    /// The unit has got a packet. Told only for one that it answers.
+    Written,
+    /// A packet was not written, and will not be.
     NotSent,
 }
 
@@ -91,11 +99,13 @@ impl std::fmt::Debug for Heard {
             Self::Bluetooth(true) => "Bluetooth(true)",
             Self::Bluetooth(false) => "Bluetooth(false)",
             Self::Seen { .. } => "Seen",
+            Self::StillUp(_) => "StillUp",
             Self::Connected => "Connected",
             Self::Failed(Failure::Away) => "Failed(Away)",
             Self::Failed(Failure::Strange) => "Failed(Strange)",
             Self::Lost => "Lost",
             Self::Message { .. } => "Message",
+            Self::Written => "Written",
             Self::NotSent => "NotSent",
         })
     }
@@ -294,6 +304,7 @@ impl Actor {
             let state = *phone.borrow_and_update();
             let busy = self.calm.is_busy(self.bluetooth, state, now.into_std());
             self.keeper.set_busy(busy, now.into_std());
+            self.keeper.set_music(state.music, now.into_std());
             self.act(now);
             let mut due = self.keeper.due().map(Instant::from_std);
             // Only what may have to wait for the phone is worth waking up for.
@@ -339,6 +350,7 @@ impl Actor {
                 name,
                 strength,
             },
+            Heard::StillUp(address) => Event::StillUp(address),
             Heard::Connected => {
                 tracing::info!("the pedal unit is connected");
                 Event::Connected(no)
@@ -359,6 +371,7 @@ impl Actor {
                 }
                 Event::News(no, news)
             }
+            Heard::Written => Event::Written(no),
             Heard::NotSent => Event::NotSent(no),
         };
         self.keeper.event(event, Instant::now().into_std());
@@ -374,7 +387,10 @@ impl Actor {
             }
             for act in acts {
                 let job = match act {
-                    Act::Scan(on) => Job::Scan(on),
+                    Act::Scan(listen) => Job::Scan {
+                        listen,
+                        unit: self.units.address(),
+                    },
                     Act::Connect { address, no } => Job::Connect {
                         address,
                         no,
@@ -382,13 +398,21 @@ impl Actor {
                     },
                     Act::Disconnect(no) => Job::Disconnect(no),
                     Act::Prove(no) => match self.proof() {
-                        Some(packet) => Job::Write { no, packet },
+                        Some(packet) => Job::Write(Write {
+                            no,
+                            packet,
+                            until: now + PROOF,
+                        }),
                         None => continue,
                     },
                     Act::Send(no, order) => match self.packet(order) {
                         Some(packet) => {
                             tracing::info!(?order, "asking the pedal unit");
-                            Job::Write { no, packet }
+                            Job::Write(Write {
+                                no,
+                                packet,
+                                until: now + BEGIN,
+                            })
                         }
                         None => {
                             self.keeper.event(Event::NotSent(no), now.into_std());
@@ -456,14 +480,22 @@ impl Actor {
         let mut ask = Ask::default();
         match command {
             PedalCommand::SetMode { mode } => ask.mode = Some(mode),
-            PedalCommand::SetLevel { level } => ask.level = Some(PedalLevelWish::To(level)),
-            PedalCommand::StepLevel { by } => ask.level = Some(PedalLevelWish::By(by)),
+            PedalCommand::SetLevel { mode, level } => {
+                (ask.on, ask.level) = (Some(mode), Some(PedalLevelWish::To(level)));
+            }
+            PedalCommand::StepLevel { mode, by } => {
+                (ask.on, ask.level) = (Some(mode), Some(PedalLevelWish::By(by)));
+            }
             PedalCommand::Apply { favourite } => {
                 ask.mode = Some(favourite.mode);
                 ask.level = Some(PedalLevelWish::To(favourite.level));
             }
             PedalCommand::SetBrightness { step } => ask.brightness = Some(step),
             PedalCommand::SetControlLock { locked } => ask.control_lock = Some(locked),
+            PedalCommand::Seek => {
+                self.keeper.seek(now);
+                return Ok(());
+            }
             PedalCommand::Look { on } => return self.keeper.look(on, now),
             PedalCommand::Add {
                 found,
@@ -475,8 +507,9 @@ impl Actor {
                     ServiceError::not_found("this unit is no longer in the list; look for it again")
                 })?;
                 self.units.add(address, serial, &name)?;
-                let _ = self.keeper.look(false, now);
+                self.keeper.end_look(now);
                 self.keeper.use_unit(self.units.address(), now);
+                self.keeper.seek(now);
                 return self.save().await;
             }
             PedalCommand::Use { id } => {
@@ -514,6 +547,7 @@ impl Actor {
         if after != before {
             let now = Instant::now().into_std();
             self.keeper.use_unit(after, now);
+            self.keeper.seek(now);
         }
         self.save().await
     }

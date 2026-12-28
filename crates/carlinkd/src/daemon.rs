@@ -390,6 +390,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         &settings,
         &phone.telephony,
         &phone.bluetooth,
+        &phone.music,
         options.simulate,
         &shutdown,
     );

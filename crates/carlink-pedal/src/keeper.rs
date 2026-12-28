@@ -8,10 +8,14 @@
 //!   and goes back with a sentence when the unit does not in time.
 //! * Quick taps end in one last wish: it is sent when the taps have stopped, one order at
 //!   a time, and the next only after the unit has answered the one before.
-//! * A wish that is some seconds old is never sent, whatever kept it.
+//! * A wish that is some seconds old is never sent, whatever kept it. None waits for a
+//!   connection, and all end with one that breaks.
+//! * An order that may still lie in the radio when its time is over is taken back by
+//!   ending the connection.
 //! * What the unit tells by itself is shown: its own button counts more than a wish that
 //!   was not sent yet.
 //! * A level belongs to a mode. It is not carried to another one, and not assumed.
+//! * A unit that is off is asked for no mode and no level.
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +31,11 @@ use crate::wire::{News, Order};
 pub const TAPS_END: Duration = Duration::from_millis(250);
 /// The unit has so long to tell that an order was done.
 pub const CONFIRM: Duration = Duration::from_secs(3);
+/// The radio must have begun with an order by then, else it drops it. Shorter than
+/// [`CONFIRM`], so that nothing begins when it is about to be given up.
+pub const BEGIN: Duration = Duration::from_secs(2);
+/// A sentence about a wish stands so long on the screen.
+pub const NOTICE: Duration = Duration::from_secs(12);
 /// After this a wish is not sent any more: nobody expects the gas pedal to change then.
 pub const WISH_LIFE: Duration = Duration::from_secs(5);
 /// One search. The unit sends its name out all the time while it has power.
@@ -60,6 +69,11 @@ const NO_BLUETOOTH: &str = "Bluetooth is off; it runs while the car is connected
 const PHONE_FIRST: &str = "the phone needs the radio now; try again in a moment";
 const REFUSED: &str = "the unit does not take this serial number";
 const NOT_REACHED: &str = "the pedal unit was not reached, and nothing was sent";
+const NOT_THERE: &str =
+    "the pedal unit is not connected; it is looked for now, and nothing was sent";
+const OTHER_MODE: &str = "the mode changed meanwhile, and nothing was sent";
+const UNIT_OFF: &str = "the unit is off; switch it on at the unit";
+const NO_LEVEL_TOLD: &str = "the mode is set, but the unit did not tell its level";
 const NOT_CONFIRMED: &str = "the pedal unit did not confirm it; this is what it last said";
 const NOT_TAKEN: &str = "the pedal unit did not take it";
 const LOST_MEANWHILE: &str = "the connection broke; it is not known whether the unit did it";
@@ -86,6 +100,8 @@ pub struct Facts {
 /// What somebody wants. Empty parts stay as they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ask {
+    /// The mode on the screen when it was asked. Another one now, and it is refused.
+    pub on: Option<PedalMode>,
     /// The mode.
     pub mode: Option<PedalMode>,
     /// The level of `mode`, or of the mode that is shown.
@@ -111,6 +127,9 @@ pub enum Failure {
 pub enum Event {
     /// The radio is on or off.
     Bluetooth(bool),
+    /// This device is still connected, by a daemon that ended without a goodbye. It does
+    /// not send its name out then, so no search hears it.
+    StillUp(Address),
     /// A device was heard during a search.
     Seen {
         /// Who.
@@ -130,15 +149,29 @@ pub enum Event {
     Lost(u32),
     /// The unit told something.
     News(u32, Vec<News>),
-    /// The order could not be written.
+    /// The unit has got the order, so it does not lie in the radio any more.
+    Written(u32),
+    /// The order was not written, and will not be.
     NotSent(u32),
+}
+
+/// What devices are listened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Listen {
+    /// None.
+    #[default]
+    No,
+    /// The unit in use.
+    ForUnit,
+    /// Units to add, with the strength each time they are heard.
+    ToAdd,
 }
 
 /// What is to be done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     /// Listen for devices, or stop that.
-    Scan(bool),
+    Scan(Listen),
     /// Connect to this one.
     Connect {
         /// Whom.
@@ -194,6 +227,18 @@ impl Told {
         }
     }
 
+    /// Something that was known before is different now.
+    fn differs(&self, before: &Self) -> bool {
+        fn other<T: PartialEq>(now: Option<T>, before: Option<T>) -> bool {
+            before.is_some() && now.is_some() && now != before
+        }
+        other(self.mode, before.mode)
+            || other(self.level, before.level)
+            || other(self.on, before.on)
+            || other(self.brightness, before.brightness)
+            || other(self.control_lock, before.control_lock)
+    }
+
     fn has(&self, order: Order) -> bool {
         match order {
             Order::Mode(mode) => self.mode == Some(mode),
@@ -209,11 +254,25 @@ impl Told {
 struct Goal {
     mode: Option<PedalMode>,
     level: Option<(PedalMode, PedalLevel)>,
+    /// So many steps from the level that the unit will tell for this mode.
+    step: Option<(PedalMode, i8)>,
     brightness: Option<u8>,
     control_lock: Option<bool>,
 }
 
 impl Goal {
+    /// It is about how the vehicle answers the foot.
+    fn moves(&self) -> bool {
+        self.mode.is_some() || self.level.is_some() || self.step.is_some()
+    }
+
+    /// The unit has told the level of this mode, so the steps have an end.
+    fn count(&mut self, mode: PedalMode, from: PedalLevel) {
+        if let Some((_, by)) = self.step.take_if(|(m, _)| *m == mode) {
+            self.level = Some((mode, from.step(by)));
+        }
+    }
+
     fn orders(&self) -> impl Iterator<Item = Order> {
         // The mode first: the level is one of that mode.
         [
@@ -226,12 +285,16 @@ impl Goal {
         .flatten()
     }
 
-    fn drop(&mut self, order: Order) {
-        match order {
-            Order::Mode(_) => self.mode = None,
-            Order::Level(..) => self.level = None,
-            Order::Brightness(_) => self.brightness = None,
-            Order::ControlLock(_) => self.control_lock = None,
+    /// Drops the orders that are done.
+    fn drop_what(&mut self, done: impl Fn(Order) -> bool) {
+        let goal = *self;
+        for order in goal.orders().filter(|order| done(*order)) {
+            match order {
+                Order::Mode(_) => self.mode = None,
+                Order::Level(..) => self.level = None,
+                Order::Brightness(_) => self.brightness = None,
+                Order::ControlLock(_) => self.control_lock = None,
+            }
         }
     }
 }
@@ -259,6 +322,24 @@ enum Phase {
     Refused,
 }
 
+/// The order that the unit has to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sent {
+    order: Order,
+    at: Instant,
+    /// The unit has got it.
+    written: bool,
+}
+
+/// What is said about a wish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Notice {
+    text: String,
+    until: Instant,
+    /// The order that was not confirmed.
+    order: Option<Order>,
+}
+
 /// Same kind of order: only one of a kind is wished for.
 fn same_kind(a: Order, b: Order) -> bool {
     std::mem::discriminant(&a) == std::mem::discriminant(&b)
@@ -271,6 +352,9 @@ pub struct Keeper {
     enabled: bool,
     bluetooth: bool,
     busy: bool,
+    music: bool,
+    /// The owner wants a search, also beside music.
+    urged: bool,
     unit: Option<Address>,
     phase: Phase,
     /// The connection that counts.
@@ -281,16 +365,17 @@ pub struct Keeper {
     goal: Goal,
     /// When the last tap came.
     asked_at: Option<Instant>,
-    /// The order the unit has to confirm.
-    sent: Option<(Order, Instant)>,
+    sent: Option<Sent>,
     /// Who waits for the end of a wish, and for what.
     tickets: Vec<(u64, Goal)>,
     last_ticket: u64,
-    trouble: Option<String>,
+    /// Why there is no connection.
+    trouble: Option<&'static str>,
+    notice: Option<Notice>,
     looking: Option<Instant>,
     found: Vec<(Address, PedalFound)>,
     last_found: u32,
-    scanning: bool,
+    scanning: Listen,
     acts: Vec<Act>,
 }
 
@@ -302,6 +387,8 @@ impl Keeper {
             enabled: false,
             bluetooth: false,
             busy: false,
+            music: false,
+            urged: false,
             unit: None,
             phase: Phase::Idle,
             no: 0,
@@ -314,10 +401,11 @@ impl Keeper {
             tickets: Vec::new(),
             last_ticket: 0,
             trouble: None,
+            notice: None,
             looking: None,
             found: Vec::new(),
             last_found: 0,
-            scanning: false,
+            scanning: Listen::No,
             acts: Vec::new(),
         }
     }
@@ -339,15 +427,31 @@ impl Keeper {
         self.turn(now);
     }
 
+    /// The phone sends music over the same radio: no search begins by itself.
+    pub fn set_music(&mut self, music: bool, now: Instant) {
+        self.music = music;
+        self.turn(now);
+    }
+
+    /// The owner wants the unit now: one search, also beside music.
+    pub fn seek(&mut self, now: Instant) {
+        self.urged = !matches!(self.phase, Phase::Ready { .. });
+        if let Phase::Pause { until } = &mut self.phase {
+            *until = now;
+        }
+        self.turn(now);
+    }
+
     /// The unit to use from now on, also when it is the same with another serial number.
     pub fn use_unit(&mut self, unit: Option<Address>, now: Instant) {
-        self.leave();
+        self.leave(now);
         self.phase = Phase::Idle;
-        self.give_up(&ServiceError::unavailable(NOT_REACHED));
+        self.give_up(&ServiceError::unavailable(NOT_REACHED), now);
         self.unit = unit;
         self.misses = 0;
         self.proof = PedalProof::Unknown;
-        self.trouble = None;
+        (self.trouble, self.notice) = (None, None);
+        self.urged = false;
         self.turn(now);
     }
 
@@ -356,7 +460,11 @@ impl Keeper {
         if on && !self.bluetooth {
             return Err(ServiceError::unavailable(NO_BLUETOOTH));
         }
-        self.found.clear();
+        // They stay good after the end: the page ends the search when one is chosen, and
+        // adds it after its number and its name were typed.
+        if on {
+            self.found.clear();
+        }
         self.looking = on.then(|| now + LOOK);
         self.turn(now);
         Ok(())
@@ -366,6 +474,13 @@ impl Keeper {
     pub fn found_address(&self, id: u32) -> Option<Address> {
         let found = self.found.iter().find(|(_, found)| found.id == id);
         found.map(|(address, _)| address.clone())
+    }
+
+    /// One of them was added.
+    pub fn end_look(&mut self, now: Instant) {
+        self.found.clear();
+        self.looking = None;
+        self.turn(now);
     }
 
     /// The mode on the screen.
@@ -386,27 +501,33 @@ impl Keeper {
     /// Takes a wish. The number comes back in [`Act::Settled`]. An error: it cannot be
     /// done now, and nothing changes.
     pub fn ask(&mut self, ask: Ask, now: Instant) -> ServiceResult<u64> {
-        let goal = self.goal_of(ask).inspect_err(|e| {
-            self.trouble = Some(sentence(e.message()));
-        })?;
+        let goal = match self.goal_of(ask) {
+            Ok(goal) => goal,
+            Err(e) => {
+                self.say(e.message(), None, now);
+                if !matches!(self.phase, Phase::Ready { .. }) {
+                    // Somebody wants it: the next time it may be there.
+                    self.seek(now);
+                }
+                return Err(e);
+            }
+        };
         if let Some(mode) = goal.mode {
             if self.shown_mode() != Some(mode) {
                 // It was meant for the mode before.
-                self.goal.level = None;
+                (self.goal.level, self.goal.step) = (None, None);
             }
             self.goal.mode = Some(mode);
         }
-        self.goal.level = goal.level.or(self.goal.level);
+        if goal.level.is_some() || goal.step.is_some() {
+            (self.goal.level, self.goal.step) = (goal.level, goal.step);
+        }
         self.goal.brightness = goal.brightness.or(self.goal.brightness);
         self.goal.control_lock = goal.control_lock.or(self.goal.control_lock);
         self.asked_at = Some(now);
-        self.trouble = None;
+        self.notice = None;
         self.last_ticket += 1;
         self.tickets.push((self.last_ticket, goal));
-        if let Phase::Pause { until } = &mut self.phase {
-            // Somebody wants it now.
-            *until = now;
-        }
         self.turn(now);
         Ok(self.last_ticket)
     }
@@ -428,8 +549,15 @@ impl Keeper {
         if self.phase == Phase::Refused {
             return Err(ServiceError::denied(REFUSED));
         }
-        if self.busy && !matches!(self.phase, Phase::Ready { .. } | Phase::Proof { .. }) {
-            return no(PHONE_FIRST);
+        if !matches!(self.phase, Phase::Ready { .. }) {
+            // Nothing waits for a connection: by then the foot may be on the gas again.
+            return no(if self.busy { PHONE_FIRST } else { NOT_THERE });
+        }
+        if (ask.mode.is_some() || ask.level.is_some()) && self.told.on == Some(false) {
+            return no(UNIT_OFF);
+        }
+        if ask.on.is_some() && ask.on != self.shown_mode() {
+            return Err(ServiceError::denied(OTHER_MODE));
         }
         let can = facts.abilities;
         if ask
@@ -441,23 +569,27 @@ impl Keeper {
             return Err(ServiceError::not_supported("the pedal unit cannot do this"));
         }
         let mode = ask.mode.or(self.shown_mode());
-        let level = match (ask.level, mode) {
-            (None, _) => None,
+        let (mut level, mut step) = (None, None);
+        match (ask.level, mode) {
+            (None, _) => {}
             (Some(_), None) => return no(MODE_FIRST),
-            (Some(PedalLevelWish::To(level)), Some(mode)) => Some((mode, level)),
+            (Some(PedalLevelWish::To(to)), Some(mode)) => level = Some((mode, to)),
             (Some(PedalLevelWish::By(by)), Some(mode)) => {
-                let level = self
+                let shown = self
                     .shown_level()
                     .filter(|_| self.shown_mode() == Some(mode));
-                let Some(level) = level else {
-                    return no(LEVEL_FIRST);
-                };
-                Some((mode, level.step(by)))
+                match shown {
+                    Some(from) => level = Some((mode, from.step(by))),
+                    // Counted when the unit has told the level of the new mode.
+                    None if ask.mode.is_some() => step = Some((mode, by)),
+                    None => return no(LEVEL_FIRST),
+                }
             }
-        };
+        }
         Ok(Goal {
             mode: ask.mode,
             level,
+            step,
             brightness: ask.brightness,
             control_lock: ask.control_lock,
         })
@@ -466,7 +598,13 @@ impl Keeper {
     /// Something happened.
     pub fn event(&mut self, event: Event, now: Instant) {
         match event {
-            Event::Bluetooth(on) => self.bluetooth = on,
+            Event::Bluetooth(on) => {
+                self.bluetooth = on;
+                if !on {
+                    self.found.clear();
+                }
+            }
+            Event::StillUp(address) => self.connect(&address, now),
             Event::Seen {
                 address,
                 name,
@@ -503,8 +641,13 @@ impl Keeper {
                 }
             }
             Event::News(no, news) if no == self.no && self.is_up() => self.hear(&news, now),
+            Event::Written(no) if no == self.no => {
+                if let Some(sent) = &mut self.sent {
+                    sent.written = true;
+                }
+            }
             Event::NotSent(no) if no == self.no && self.sent.is_some() => {
-                self.give_up(&ServiceError::backend(NOT_TAKEN));
+                self.give_up(&ServiceError::backend(NOT_TAKEN), now);
             }
             // Of a connection that is over.
             _ => {}
@@ -545,20 +688,34 @@ impl Keeper {
                 self.found.push((address.clone(), found));
             }
         }
+        self.connect(&address, now);
+    }
+
+    /// Connects, when this is the unit that is searched for.
+    fn connect(&mut self, address: &Address, now: Instant) {
         if let Phase::Search { .. } = self.phase
-            && self.unit.as_ref() == Some(&address)
+            && self.unit.as_ref() == Some(address)
         {
-            self.scan(false);
+            self.scan(Listen::No);
             self.no += 1;
             self.phase = Phase::Connect { since: now };
-            let no = self.no;
+            let (address, no) = (address.clone(), self.no);
             self.acts.push(Act::Connect { address, no });
         }
     }
 
     fn ready(&mut self, now: Instant) {
         self.phase = Phase::Ready { since: now };
-        self.trouble = None;
+        (self.trouble, self.urged) = (None, false);
+    }
+
+    /// A sentence about a wish. It goes away by itself, and when it is not true any more.
+    fn say(&mut self, what: &str, order: Option<Order>, now: Instant) {
+        self.notice = Some(Notice {
+            text: sentence(what),
+            until: now + NOTICE,
+            order,
+        });
     }
 
     fn hear(&mut self, news: &[News], now: Instant) {
@@ -574,85 +731,96 @@ impl Keeper {
                 }
                 News::Serial(false) => {
                     self.proof = PedalProof::Refused;
-                    self.leave();
+                    self.leave(now);
                     self.phase = Phase::Refused;
-                    self.give_up(&ServiceError::denied(REFUSED));
-                    self.trouble = Some(sentence(REFUSED));
+                    (self.trouble, self.notice) = (Some(REFUSED), None);
                     return;
                 }
                 _ => {}
             }
         }
+        let late = |notice: &Notice| notice.order.is_some_and(|order| self.told.has(order));
+        if self.told.differs(&before) || self.notice.as_ref().is_some_and(late) {
+            self.notice = None;
+        }
         let confirmed = match self.sent {
-            Some((order, _)) if self.told.has(order) => {
+            Some(sent) if self.told.has(sent.order) => {
                 self.sent = None;
                 true
             }
             _ => false,
         };
-        // The first word of the unit after connecting is no change.
-        let went = before.on == Some(true) && self.told.on == Some(false);
-        let moved = went || (before.mode.is_some() && before.mode != self.told.mode);
-        // On the way to a mode that was asked for it may pass others.
-        let on_the_way = matches!(self.sent, Some((Order::Mode(_), _)));
-        if moved && !confirmed && !on_the_way {
-            let level_sent = matches!(self.sent, Some((Order::Level(..), _)));
-            if self.goal.mode.is_some() || self.goal.level.is_some() || level_sent {
-                self.give_up(&ServiceError::denied(BUTTON));
-            }
+        let sent = self.sent.map(|sent| sent.order);
+        let mode_sent = matches!(sent, Some(Order::Mode(_)));
+        let level_sent = matches!(sent, Some(Order::Level(..)));
+        let moves = self.goal.moves() || mode_sent || level_sent;
+        if moves && self.told.on == Some(false) {
+            self.give_up(&ServiceError::unavailable(UNIT_OFF), now);
+            return;
+        }
+        // The first word of the unit after connecting is no change, and on the way to a
+        // mode that was asked for it may pass others.
+        let moved = before.mode.is_some() && before.mode != self.told.mode;
+        if moves && moved && !confirmed && !mode_sent {
+            self.give_up(&ServiceError::denied(BUTTON), now);
         }
     }
 
     /// Ends the connection, if there is one. News of it does not count any more.
-    fn leave(&mut self) {
+    fn leave(&mut self, now: Instant) {
         if self.is_up() {
             self.acts.push(Act::Disconnect(self.no));
         }
-        self.forget();
+        self.forget(now);
     }
 
-    /// What was told belongs to the connection that is over.
-    fn forget(&mut self) {
+    /// What was told belongs to the connection that is over, and so do the wishes.
+    fn forget(&mut self, now: Instant) {
         self.no += 1;
         self.told = Told::default();
-        if self.sent.is_some() {
-            self.give_up(&ServiceError::unavailable(LOST_MEANWHILE));
-        }
+        let sent = self.sent.is_some();
+        let why = if sent { LOST_MEANWHILE } else { NOT_REACHED };
+        self.give_up(&ServiceError::unavailable(why), now);
     }
 
     /// It is not there. Tried again after a pause.
-    fn miss(&mut self, why: &str, now: Instant) {
+    fn miss(&mut self, why: &'static str, now: Instant) {
         if let Phase::Connect { .. } = self.phase {
             // BlueZ may still be at it.
             self.acts.push(Act::Disconnect(self.no));
         }
-        self.trouble = Some(sentence(why));
-        self.forget();
+        (self.trouble, self.urged) = (Some(why), false);
+        self.forget(now);
         let pause = PAUSES[self.misses.min(PAUSES.len() - 1)];
         self.misses += 1;
         self.phase = Phase::Pause { until: now + pause };
     }
 
     /// Drops every wish. The screen goes back to what the unit told.
-    fn give_up(&mut self, why: &ServiceError) {
+    fn give_up(&mut self, why: &ServiceError, now: Instant) {
         if self.goal == Goal::default() && self.sent.is_none() && self.tickets.is_empty() {
             return;
         }
         self.goal = Goal::default();
-        self.sent = None;
+        let sent = self.sent.take().map(|sent| sent.order);
         self.asked_at = None;
         for (ticket, _) in self.tickets.drain(..) {
             let result = Err(why.clone());
             self.acts.push(Act::Settled { ticket, result });
         }
-        self.trouble = Some(sentence(why.message()));
+        self.say(why.message(), sent, now);
     }
 
-    fn scan(&mut self, on: bool) {
-        if self.scanning != on {
-            self.scanning = on;
-            self.acts.push(Act::Scan(on));
+    fn scan(&mut self, listen: Listen) {
+        if self.scanning != listen {
+            self.scanning = listen;
+            self.acts.push(Act::Scan(listen));
         }
+    }
+
+    /// The unit is not searched for because of the music.
+    fn waits_for_music(&self) -> bool {
+        self.music && !self.urged && matches!(self.phase, Phase::Idle | Phase::Pause { .. })
     }
 
     /// Lets the time pass. To be called at [`Keeper::due`], and harmless at any time.
@@ -660,37 +828,46 @@ impl Keeper {
         if !self.bluetooth || self.looking.is_some_and(|until| now >= until) {
             self.looking = None;
         }
+        self.notice.take_if(|notice| now >= notice.until);
+        if !self.bluetooth || self.unit.is_none() {
+            self.urged = false;
+        }
         let wanted = self.facts.is_some() && self.enabled && self.bluetooth && self.unit.is_some();
         if wanted {
             self.follow(now);
         } else if self.phase != Phase::Idle {
-            self.leave();
+            self.leave(now);
             self.phase = Phase::Idle;
             self.misses = 0;
         }
         // Not beside a connection that is just coming up: the radio does one of them.
         let coming = matches!(self.phase, Phase::Connect { .. } | Phase::Proof { .. });
         let looks = self.looking.is_some() && !self.busy && !coming;
-        self.scan(looks || matches!(self.phase, Phase::Search { .. }));
+        self.scan(match self.phase {
+            _ if looks => Listen::ToAdd,
+            Phase::Search { .. } => Listen::ForUnit,
+            _ => Listen::No,
+        });
         if wanted {
             self.fulfil(now);
         } else {
-            self.give_up(&ServiceError::unavailable(NO_BLUETOOTH));
+            self.give_up(&ServiceError::unavailable(NO_BLUETOOTH), now);
         }
     }
 
     fn follow(&mut self, now: Instant) {
-        let blocked = self.busy || self.looking.is_some();
+        let alone = self.music && !self.urged;
+        let blocked = self.busy || self.looking.is_some() || alone;
         match self.phase {
             Phase::Search { .. } if blocked => self.phase = Phase::Idle,
             Phase::Search { since } if now >= since + SEARCH => self.miss(NOT_FOUND, now),
             Phase::Connect { .. } if self.busy => {
-                self.leave();
+                self.leave(now);
                 self.phase = Phase::Idle;
             }
             Phase::Connect { since } if now >= since + CONNECT => self.miss(NOT_FOUND, now),
             Phase::Proof { since } if now >= since + PROOF => {
-                self.leave();
+                self.leave(now);
                 self.miss(SILENT, now);
             }
             _ => {}
@@ -709,22 +886,34 @@ impl Keeper {
     fn fulfil(&mut self, now: Instant) {
         let told = self.told;
         if self.sent.is_none() && matches!(self.phase, Phase::Ready { .. }) {
-            let mut left = self.goal;
-            for order in self.goal.orders().filter(|order| told.has(*order)) {
-                left.drop(order);
+            self.goal.drop_what(|order| told.has(order));
+            if let (None, Some(mode), Some(level)) = (self.goal.mode, told.mode, told.level) {
+                let tickets = self.tickets.iter_mut().map(|(_, goal)| goal);
+                for goal in tickets.chain([&mut self.goal]) {
+                    goal.count(mode, level);
+                }
+                self.goal.drop_what(|order| told.has(order));
             }
-            self.goal = left;
         }
-        if let Some((_, at)) = self.sent {
-            if now >= at + CONFIRM {
-                self.give_up(&ServiceError::timeout(NOT_CONFIRMED));
+        if let Some(sent) = self.sent {
+            if now >= sent.at + CONFIRM {
+                self.give_up(&ServiceError::timeout(NOT_CONFIRMED), now);
+                if !sent.written {
+                    // It may lie in the radio still. Nobody expects it any more, and only
+                    // the end of the connection takes it back.
+                    self.leave(now);
+                    self.phase = Phase::Pause {
+                        until: now + PAUSES[0],
+                    };
+                    self.urged = true;
+                }
             }
             return;
         }
         if self.goal == Goal::default() {
             self.asked_at = None;
             for (ticket, goal) in std::mem::take(&mut self.tickets) {
-                let done = goal.orders().all(|order| told.has(order));
+                let done = goal.step.is_none() && goal.orders().all(|order| told.has(order));
                 let result = if done {
                     Ok(())
                 } else {
@@ -738,7 +927,11 @@ impl Keeper {
             return;
         };
         if now >= asked_at + WISH_LIFE {
-            self.give_up(&ServiceError::unavailable(NOT_REACHED));
+            let why = match self.goal.step {
+                Some(_) if self.goal.mode.is_none() => NO_LEVEL_TOLD,
+                _ => NOT_REACHED,
+            };
+            self.give_up(&ServiceError::unavailable(why), now);
             return;
         }
         if !matches!(self.phase, Phase::Ready { .. }) || now < asked_at + TAPS_END {
@@ -753,12 +946,16 @@ impl Keeper {
                 // It is told in a moment, or the wish gets too old.
                 None => return,
                 Some(_) => {
-                    self.give_up(&ServiceError::denied(BUTTON));
+                    self.give_up(&ServiceError::denied(BUTTON), now);
                     return;
                 }
             }
         }
-        self.sent = Some((order, now));
+        self.sent = Some(Sent {
+            order,
+            at: now,
+            written: false,
+        });
         self.acts.push(Act::Send(self.no, order));
     }
 
@@ -771,20 +968,25 @@ impl Keeper {
             Phase::Proof { since } => Some(since + PROOF),
             // While the phone has the radio only its end counts.
             Phase::Pause { .. } if self.busy || self.looking.is_some() => None,
+            Phase::Pause { .. } if self.waits_for_music() => None,
             Phase::Pause { until } => Some(until),
         };
         let wish = match (self.sent, self.asked_at) {
-            (Some((_, at)), _) => Some(at + CONFIRM),
+            (Some(sent), _) => Some(sent.at + CONFIRM),
             (None, Some(at)) if self.goal != Goal::default() => {
-                let waits = self.goal.orders().next().is_some_and(|order| {
-                    !matches!(self.phase, Phase::Ready { .. })
-                        || matches!(order, Order::Level(..)) && self.told.mode.is_none()
-                });
+                let waits = match self.goal.orders().next() {
+                    Some(Order::Level(..)) => self.told.mode.is_none(),
+                    Some(_) => false,
+                    // The steps, which count from what the unit tells.
+                    None => true,
+                };
                 Some(at + if waits { WISH_LIFE } else { TAPS_END })
             }
             _ => None,
         };
-        [phase, wish, self.looking].into_iter().flatten().min()
+        let notice = self.notice.as_ref().map(|notice| notice.until);
+        let all = [phase, wish, notice, self.looking];
+        all.into_iter().flatten().min()
     }
 
     fn link(&self) -> PedalLink {
@@ -808,7 +1010,7 @@ impl Keeper {
     pub fn status(&self, is_added: impl Fn(&Address) -> bool) -> PedalStatus {
         let facts = self.facts.unwrap_or_default();
         let asks = |kind: Order| {
-            let sent = self.sent.is_some_and(|(order, _)| same_kind(order, kind));
+            let sent = self.sent.is_some_and(|sent| same_kind(sent.order, kind));
             sent || self.goal.orders().any(|order| same_kind(order, kind))
         };
         PedalStatus {
@@ -822,12 +1024,16 @@ impl Keeper {
             control_lock: self.goal.control_lock.or(self.told.control_lock),
             asked: PedalAsked {
                 mode: asks(Order::Mode(PedalMode::Eco)),
-                level: asks(Order::Level(PedalMode::Eco, PedalLevel::BASE)),
+                level: asks(Order::Level(PedalMode::Eco, PedalLevel::BASE))
+                    || self.goal.step.is_some(),
                 brightness: asks(Order::Brightness(0)),
                 control_lock: asks(Order::ControlLock(false)),
             },
             serial: self.proof,
             abilities: facts.abilities,
+            waits_for_music: self.link() != PedalLink::Off
+                && self.unit.is_some()
+                && self.waits_for_music(),
             looking: self.looking.is_some(),
             found: self
                 .found
@@ -838,7 +1044,10 @@ impl Keeper {
                 })
                 .collect(),
             units: Vec::new(),
-            trouble: self.trouble.clone(),
+            trouble: match &self.notice {
+                Some(notice) => Some(notice.text.clone()),
+                None => self.trouble.map(sentence),
+            },
         }
     }
 }

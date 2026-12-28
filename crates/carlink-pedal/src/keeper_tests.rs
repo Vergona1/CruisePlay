@@ -180,12 +180,15 @@ fn without_an_answer_the_screen_goes_back_and_says_why() {
     let mut b = Bench::ready();
     let ticket = b.ask(by(1)).unwrap();
     assert_eq!(b.status().level, Some(level(1)));
-    b.pass(TAPS_END + CONFIRM - MS);
+    b.pass(TAPS_END);
+    b.event(Event::Written(b.no));
+    b.pass(CONFIRM - MS);
     assert!(b.status().asked.level);
     b.pass(MS);
     let status = b.status();
     assert_eq!((status.mode, status.level), (Some(City), Some(level(0))));
     assert!(!status.asked.any());
+    assert_eq!(status.link, PedalLink::Ready, "the unit has got it");
     let why = status.trouble.unwrap();
     assert!(
         why.contains("did not confirm") && why.ends_with('.'),
@@ -200,6 +203,208 @@ fn without_an_answer_the_screen_goes_back_and_says_why() {
     assert_eq!(b.sent().len(), 1);
     b.tells(&[News::Level(level(1))]);
     assert_eq!(b.status().level, Some(level(1)));
+}
+
+#[test]
+fn an_order_that_may_still_lie_in_the_radio_is_taken_back() {
+    let mut b = Bench::ready();
+    let ticket = b.ask(to_mode(Sport)).unwrap();
+    b.pass(TAPS_END + CONFIRM);
+    assert!(b.settled(ticket).unwrap().is_err());
+    assert_eq!(b.log.last(), Some(&Act::Disconnect(b.no)));
+    let status = b.status();
+    assert_eq!((status.link, status.mode), (PedalLink::Gone, None));
+    // It comes back by itself, says why, and sends nothing.
+    b.until_it_searches();
+    b.comes();
+    b.tells(&[News::Mode(City)]);
+    b.tells(&[News::Level(level(0))]);
+    let status = b.status();
+    assert_eq!((status.link, status.mode), (PedalLink::Ready, Some(City)));
+    assert!(status.trouble.unwrap().contains("did not confirm"));
+    b.pass(Duration::from_secs(60));
+    assert_eq!(b.sent().len(), 1);
+}
+
+#[test]
+fn a_sentence_about_a_wish_goes_when_it_is_not_true_any_more() {
+    let unconfirmed = || {
+        let mut b = Bench::ready();
+        b.ask(to_mode(Eco)).unwrap();
+        b.pass(TAPS_END);
+        b.event(Event::Written(b.no));
+        b.pass(CONFIRM);
+        assert!(b.status().trouble.is_some());
+        b
+    };
+    let mut b = unconfirmed();
+    b.tells(&[News::Mode(City), News::Level(level(0))]);
+    assert!(b.status().trouble.is_some(), "that is nothing new");
+    // The unit was only slow.
+    b.tells(&[News::Mode(Eco)]);
+    assert_eq!((b.status().mode, b.status().trouble), (Some(Eco), None));
+    let mut b = unconfirmed();
+    b.tells(&[News::Level(level(2))]);
+    assert_eq!(b.status().trouble, None);
+    let mut b = unconfirmed();
+    b.pass(NOTICE - MS);
+    assert!(b.status().trouble.is_some());
+    b.pass(MS);
+    assert_eq!(b.status().trouble, None);
+}
+
+#[test]
+fn a_level_is_meant_for_the_mode_that_was_on_the_screen() {
+    for wish in [PedalLevelWish::To(level(4)), PedalLevelWish::By(1)] {
+        let mut b = Bench::ready();
+        b.ask(to_mode(Eco)).unwrap();
+        b.pass(TAPS_END);
+        b.event(Event::Written(b.no));
+        b.pass(CONFIRM);
+        assert_eq!(b.status().mode, Some(City), "Eco was not confirmed");
+        // Tapped while Eco was still on the screen.
+        let on = |mode| Ask {
+            on: Some(mode),
+            level: Some(wish),
+            ..Ask::default()
+        };
+        let why = b.ask(on(Eco)).unwrap_err();
+        assert!(why.message().contains("nothing was sent"), "{why}");
+        b.pass(Duration::from_secs(5));
+        assert_eq!(b.sent(), [Order::Mode(Eco)]);
+        assert!(b.ask(on(City)).is_ok());
+    }
+}
+
+#[test]
+fn a_unit_that_is_off_is_asked_for_nothing_that_moves() {
+    let mut b = Bench::ready();
+    let ticket = b.ask(to_mode(Sport)).unwrap();
+    b.tells(&[News::On(false)]);
+    let why = b.settled(ticket).unwrap().unwrap_err();
+    assert!(why.message().contains("is off"), "{why}");
+    let to = Ask {
+        level: Some(PedalLevelWish::To(level(1))),
+        mode: Some(City),
+        ..Ask::default()
+    };
+    for ask in [to_mode(Sport), to] {
+        assert!(b.ask(ask).unwrap_err().message().contains("is off"));
+    }
+    b.pass(Duration::from_secs(10));
+    assert!(b.sent().is_empty());
+    // A wish that was quicker than the first word of the unit.
+    let mut b = Bench::new(false);
+    b.comes();
+    b.ask(to_mode(Sport)).unwrap();
+    b.tells(&[News::On(false)]);
+    b.pass(Duration::from_secs(10));
+    assert!(b.sent().is_empty());
+}
+
+#[test]
+fn steps_beside_another_mode_count_from_its_own_level() {
+    let more_in_sport = Ask {
+        mode: Some(Sport),
+        level: Some(PedalLevelWish::By(1)),
+        ..Ask::default()
+    };
+    let mut b = Bench::ready();
+    let ticket = b.ask(more_in_sport).unwrap();
+    let status = b.status();
+    assert_eq!((status.mode, status.level), (Some(Sport), None));
+    assert!(status.asked.level);
+    b.pass(TAPS_END);
+    b.tells(&[News::Mode(Sport)]);
+    assert!(b.settled(ticket).is_none());
+    b.tells(&[News::Level(level(-2))]);
+    assert_eq!(
+        b.sent(),
+        [Order::Mode(Sport), Order::Level(Sport, level(-1))]
+    );
+    assert_eq!(b.status().level, Some(level(-1)));
+    b.tells(&[News::Level(level(-1))]);
+    assert_eq!(b.settled(ticket), Some(Ok(())));
+
+    // At the end of the levels there is nothing more to send.
+    let mut b = Bench::ready();
+    let ticket = b.ask(more_in_sport).unwrap();
+    b.pass(TAPS_END);
+    b.tells(&[News::Mode(Sport), News::Level(level(4))]);
+    assert_eq!(b.settled(ticket), Some(Ok(())));
+    assert_eq!(b.sent().len(), 1);
+
+    // A unit that never tells the level gets no step, also not later.
+    let mut b = Bench::ready();
+    let ticket = b.ask(more_in_sport).unwrap();
+    b.pass(TAPS_END);
+    b.tells(&[News::Mode(Sport)]);
+    b.pass(WISH_LIFE);
+    let why = b.settled(ticket).unwrap().unwrap_err();
+    assert!(why.message().contains("did not tell its level"), "{why}");
+    b.tells(&[News::Level(level(0))]);
+    b.pass(Duration::from_secs(5));
+    assert_eq!(b.sent().len(), 1);
+
+    // Another wish takes the place of the steps.
+    let mut b = Bench::ready();
+    let ticket = b.ask(more_in_sport).unwrap();
+    b.ask(to_mode(Eco)).unwrap();
+    b.pass(TAPS_END);
+    b.tells(&[News::Mode(Eco), News::Level(level(0))]);
+    assert!(b.settled(ticket).unwrap().is_err());
+    assert_eq!(b.sent(), [Order::Mode(Eco)]);
+}
+
+#[test]
+fn beside_music_only_the_owner_starts_a_search() {
+    let mut b = Bench::new(false);
+    assert_eq!(b.log, [Act::Scan(Listen::ForUnit)]);
+    b.log.clear();
+    let music = |b: &mut Bench, on| {
+        b.keeper.set_music(on, b.now);
+        b.collect();
+    };
+    music(&mut b, true);
+    assert_eq!(b.log, [Act::Scan(Listen::No)]);
+    assert!(b.status().waits_for_music);
+    b.pass(Duration::from_secs(3_600));
+    assert_eq!(b.log.len(), 1);
+    // The page, or a spoken wish: one search and no more.
+    for owner in [
+        |b: &mut Bench| b.keeper.seek(b.now),
+        |b: &mut Bench| assert!(b.ask(to_mode(Sport)).is_err()),
+    ] {
+        b.log.clear();
+        owner(&mut b);
+        b.collect();
+        assert!(!b.status().waits_for_music);
+        b.pass(Duration::from_secs(3_600));
+        assert_eq!(b.log, [Act::Scan(Listen::ForUnit), Act::Scan(Listen::No)]);
+        assert!(b.status().waits_for_music);
+    }
+    b.log.clear();
+    music(&mut b, false);
+    assert_eq!(b.log, [Act::Scan(Listen::ForUnit)]);
+    b.comes();
+    // One that is connected stays.
+    music(&mut b, true);
+    assert_eq!(b.status().link, PedalLink::Ready);
+    assert!(!b.status().waits_for_music);
+}
+
+#[test]
+fn a_unit_that_is_still_connected_is_taken_over() {
+    let mut b = Bench::new(false);
+    b.event(Event::StillUp(address(7)));
+    assert_eq!(b.status().link, PedalLink::Searching, "another device");
+    b.event(Event::StillUp(address(1)));
+    assert!(matches!(b.log.last(), Some(Act::Connect { .. })));
+    b.event(Event::Connected(b.no));
+    assert_eq!(b.status().link, PedalLink::Ready);
+    b.log.clear();
+    b.event(Event::StillUp(address(1)));
+    assert!(b.log.is_empty());
 }
 
 #[test]
@@ -350,29 +555,25 @@ fn nothing_is_sent_by_itself_whatever_happens() {
 }
 
 #[test]
-fn an_old_wish_is_never_sent_after_a_reconnect() {
-    for (away, goes_out) in [
-        (Duration::from_secs(3), true),
-        (WISH_LIFE, false),
-        (Duration::from_secs(60), false),
-    ] {
-        let mut b = Bench::ready();
-        b.event(Event::Lost(b.no));
-        let ticket = b.ask(to_mode(Sport)).unwrap();
-        assert!(b.status().asked.mode, "it is shown as asked");
-        // The unit sleeps; the tap has begun a search.
-        b.pass(away);
-        b.until_it_searches();
-        b.comes();
-        b.tells(&[News::Mode(City), News::Level(level(0))]);
-        b.pass(Duration::from_secs(1));
-        assert_eq!(b.sent().len(), usize::from(goes_out), "{away:?}");
-        if !goes_out {
-            let end = b.settled(ticket).unwrap();
-            assert!(end.unwrap_err().message().contains("nothing was sent"));
-            assert_eq!(b.status().mode, Some(City));
-        }
-    }
+fn a_wish_never_waits_for_a_connection() {
+    // Tapped, not sent yet, and the connection breaks.
+    let mut b = Bench::ready();
+    let ticket = b.ask(to_mode(PedalMode::SportPlus)).unwrap();
+    b.pass(100 * MS);
+    b.event(Event::Lost(b.no));
+    let end = b.settled(ticket).unwrap();
+    assert!(end.unwrap_err().message().contains("nothing was sent"));
+    // Asked while it is away: refused, but it is looked for at once.
+    b.log.clear();
+    let why = b.ask(to_mode(Sport)).unwrap_err();
+    assert!(why.message().contains("nothing was sent"), "{why}");
+    assert!(!b.status().asked.any());
+    assert_eq!(b.log, [Act::Scan(Listen::ForUnit)]);
+    b.comes();
+    b.tells(&[News::Mode(City), News::Level(level(0))]);
+    b.pass(Duration::from_secs(20));
+    assert!(b.sent().is_empty());
+    assert_eq!(b.status().mode, Some(City));
 }
 
 #[test]
@@ -404,7 +605,7 @@ fn it_is_searched_again_with_growing_pauses() {
     for _ in 0..3_000 {
         let before = b.log.len();
         b.pass(Duration::from_secs(1));
-        if b.log[before..].contains(&Act::Scan(true)) {
+        if b.log[before..].contains(&Act::Scan(Listen::ForUnit)) {
             begins.push(b.now - start);
         }
     }
@@ -414,14 +615,14 @@ fn it_is_searched_again_with_growing_pauses() {
     // A tap does not wait for the end of the pause.
     b.pass(SEARCH);
     b.log.clear();
-    b.ask(to_mode(Sport)).unwrap();
-    assert_eq!(b.log, [Act::Scan(true)]);
+    assert!(b.ask(to_mode(Sport)).is_err());
+    assert_eq!(b.log, [Act::Scan(Listen::ForUnit)]);
     // After a good connection the pauses are short again, after a bad one not.
     b.comes();
     b.pass(STABLE - MS);
     b.event(Event::Lost(b.no));
     assert!(b.keeper.misses > 5);
-    b.ask(to_mode(Sport)).unwrap();
+    assert!(b.ask(to_mode(Sport)).is_err());
     b.comes();
     b.pass(STABLE);
     b.event(Event::Lost(b.no));
@@ -431,11 +632,11 @@ fn it_is_searched_again_with_growing_pauses() {
 #[test]
 fn the_phone_goes_first() {
     let mut b = Bench::new(false);
-    assert_eq!(b.log, [Act::Scan(true)]);
+    assert_eq!(b.log, [Act::Scan(Listen::ForUnit)]);
     b.log.clear();
     b.keeper.set_busy(true, b.now);
     b.collect();
-    assert_eq!(b.log, [Act::Scan(false)]);
+    assert_eq!(b.log, [Act::Scan(Listen::No)]);
     b.pass(Duration::from_secs(600));
     assert!(b.ask(to_mode(Sport)).is_err(), "it says so at once");
     assert_eq!(b.log.len(), 1);
@@ -516,7 +717,7 @@ fn the_serial_number_counts_when_the_unit_says_so() {
     // With another one it is.
     b.keeper.use_unit(Some(address(1)), b.now);
     b.collect();
-    assert_eq!(b.log, [Act::Scan(true)]);
+    assert_eq!(b.log, [Act::Scan(Listen::ForUnit)]);
     // One that says nothing is no unit of ours.
     b.comes();
     b.pass(PROOF);
@@ -530,7 +731,7 @@ fn units_are_looked_for_only_while_one_is_added() {
     assert!(b.status().found.is_empty());
     b.keeper.look(true, b.now).unwrap();
     b.collect();
-    assert_eq!(b.log, [Act::Scan(true)]);
+    assert_eq!(b.log, [Act::Scan(Listen::ToAdd)]);
     b.hears(7);
     b.hears(7);
     b.event(Event::Seen {
@@ -548,7 +749,7 @@ fn units_are_looked_for_only_while_one_is_added() {
     assert_eq!(b.keeper.found_address(found[0].id), Some(address(7)));
     assert!(!format!("{:?}", b.keeper.status(|_| true)).contains("00:"));
     b.pass(LOOK);
-    assert_eq!(b.log.last(), Some(&Act::Scan(false)));
+    assert_eq!(b.log.last(), Some(&Act::Scan(Listen::No)));
     assert!(!b.status().looking);
     assert_eq!(
         b.status().link,
@@ -560,8 +761,30 @@ fn units_are_looked_for_only_while_one_is_added() {
         b.status().found.is_empty(),
         "a new search begins with nothing"
     );
+    // The page ends the search as soon as one is chosen, and adds it later.
+    b.hears(7);
+    let id = b.status().found[0].id;
     b.keeper.look(false, b.now).unwrap();
     assert!(!b.status().looking);
+    assert_eq!(b.keeper.found_address(id), Some(address(7)));
+    b.keeper.end_look(b.now);
+    assert_eq!(b.keeper.found_address(id), None);
+    b.keeper.look(true, b.now).unwrap();
+    b.hears(7);
+    b.event(Event::Bluetooth(false));
+    assert!(b.status().found.is_empty());
+}
+
+#[test]
+fn adding_takes_the_place_of_a_search_for_the_unit() {
+    let mut b = Bench::new(false);
+    b.log.clear();
+    b.keeper.look(true, b.now).unwrap();
+    b.collect();
+    assert_eq!(b.log, [Act::Scan(Listen::ToAdd)]);
+    b.keeper.look(false, b.now).unwrap();
+    b.collect();
+    assert_eq!(b.log[1..], [Act::Scan(Listen::ForUnit)]);
 }
 
 #[test]

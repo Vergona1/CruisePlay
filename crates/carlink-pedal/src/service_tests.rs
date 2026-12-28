@@ -75,6 +75,7 @@ impl Bench {
         }
     }
 
+    /// In the order of the page: the search has ended long before the number is typed.
     async fn add(&self, serial: &str) -> ServiceResult<()> {
         // The radio is there a moment after the start.
         while let Err(e) = self.pedal.perform(PedalCommand::Look { on: true }).await {
@@ -82,6 +83,9 @@ impl Bench {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let found = self.until(|s| !s.found.is_empty()).await.found.remove(0);
+        self.pedal.perform(PedalCommand::Look { on: false }).await?;
+        self.until(|s| !s.looking).await;
+        tokio::time::sleep(Duration::from_secs(40)).await;
         let add = PedalCommand::Add {
             found: found.id,
             serial: PedalSerial::new(serial),
@@ -155,7 +159,7 @@ async fn quick_taps_reach_the_unit_as_one() {
     let b = Bench::ready().await;
     for _ in 0..3 {
         b.pedal
-            .perform(PedalCommand::StepLevel { by: 1 })
+            .perform(PedalCommand::StepLevel { mode: City, by: 1 })
             .await
             .unwrap();
     }
@@ -174,6 +178,77 @@ async fn a_unit_that_does_not_answer_is_no_success() {
     let status = b.pedal.status();
     assert_eq!((status.mode, status.asked.any()), (Some(City), false));
     assert!(status.trouble.is_some());
+}
+
+/// The screen says after three seconds that it failed. Nothing may change after that.
+#[tokio::test(start_paused = true)]
+async fn an_order_that_failed_never_reaches_the_unit_later() {
+    for hold_up in [
+        // The radio is busy with something else.
+        |unit: &MadeUpUnit| unit.stall(Duration::from_secs(10)),
+        // The order has begun, and hangs.
+        |unit: &MadeUpUnit| unit.set_air(Duration::from_secs(10)),
+    ] {
+        let b = Bench::ready().await;
+        hold_up(&b.unit);
+        let e = b.pedal.change(Some(Sport), None).await.unwrap_err();
+        assert_eq!(e.kind(), "timeout");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        b.unit.set_air(Duration::from_millis(80));
+        let ready = b.until(|s| s.link == PedalLink::Ready && s.mode.is_some());
+        assert_eq!(ready.await.mode, Some(City));
+        assert_eq!(b.unit.state().0, City);
+        assert!(b.orders().is_empty(), "{:?}", b.orders());
+        // It works again.
+        b.pedal.change(Some(Sport), None).await.unwrap();
+        assert_eq!(b.unit.state().0, Sport);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unit_left_connected_by_a_killed_daemon_is_found() {
+    let b = Bench::ready().await.restarted();
+    b.unit.hold();
+    let before = b.unit.connections();
+    b.until(|s| s.link == PedalLink::Ready).await;
+    assert_eq!(b.unit.connections(), before + 1);
+    assert!(b.orders().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn beside_music_the_unit_is_searched_only_when_the_owner_wants_it() {
+    let b = Bench::ready().await;
+    b.phone.send_replace(PhoneNow {
+        music: true,
+        ..PhoneNow::default()
+    });
+    b.unit.set_awake(false);
+    b.until(|s| s.waits_for_music).await;
+    b.unit.set_awake(true);
+    let before = b.unit.connections();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(b.unit.connections(), before);
+    b.pedal.perform(PedalCommand::Seek).await.unwrap();
+    b.until(|s| s.link == PedalLink::Ready).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unit_that_is_off_gets_no_order() {
+    let b = Bench::ready().await;
+    b.unit.switch(false);
+    b.until(|s| s.on == Some(false)).await;
+    let e = b.pedal.change(Some(Sport), None).await.unwrap_err();
+    assert!(e.message().contains("is off"), "{e}");
+    assert!(b.orders().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_mode_and_a_bit_more_works_in_one_wish() {
+    let b = Bench::ready().await;
+    let step = Some(PedalLevelWish::By(1));
+    let done = b.pedal.change(Some(Sport), step).await.unwrap();
+    assert_eq!((done.mode, done.level), (Some(Sport), Some(level(1))));
+    assert_eq!(b.unit.state(), (Sport, level(1)));
 }
 
 #[tokio::test(start_paused = true)]

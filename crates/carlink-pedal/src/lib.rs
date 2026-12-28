@@ -8,6 +8,7 @@
 //! * [`made_up`]: a made-up unit with made-up bytes, for the tests and the simulator.
 //! * [`units`]: the units that were added, their serial numbers, names and favourites.
 //! * [`calm`]: when the radio is left to the phone.
+//! * [`writes`]: what waits to be written, and when it is too late for that.
 //! * [`service`]: runs the keeper with a radio, and is what the daemon talks to.
 //! * `linux`: BlueZ, and the read-only look at a unit.
 //! * [`capture`]: turns a recorded Bluetooth log into a list of what was said to one
@@ -28,6 +29,7 @@ pub mod made_up;
 pub mod service;
 pub mod units;
 pub mod wire;
+pub mod writes;
 
 pub use calm::PhoneNow;
 pub use service::{Pedal, PedalDeps, start};
