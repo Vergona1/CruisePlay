@@ -13,7 +13,8 @@ last 30 seconds. In a car the network can be gone by then, and for longer than a
   with the song, and the keys stay in the memory of the player. Nothing is written anywhere
   else. The files are fetched in pieces of 1 MB, with pauses after the first three songs. A song
   that stands still for 25 s is opened anew after a while, and the ones after it go on. The last
-  four songs that were played stay, for the way back.
+  four songs that were played stay, for the way back. `LoadedSongs::failing_since` ends with the next
+  bytes, also those of the song that plays, with a new session, and when nothing is left to load.
 - `player.rs`, `Missing`: tells "nobody has it" from "no answer". Only the first is told as
   `Unavailable`. Without an answer the song that is to play is asked for again by itself, 20 s
   for each try. Before, every outage made songs unavailable: librespot-connect marked them and

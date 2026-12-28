@@ -306,10 +306,56 @@ fn an_empty_list_gives_everything_back() {
     let mut bench = Bench::new();
     bench.want(1..=5);
     bench.run(60);
+    let Taken::Track(played) = bench.store.take(&uri(1)) else {
+        panic!("it was there");
+    };
+    bench.store.keep(uri(1), played);
+    assert_eq!(bench.store.behind().count(), 1);
     bench.want([]);
     assert_eq!(
         bench.store.ahead().count() + bench.store.behind().count(),
         0
     );
     assert!(!bench.store.has_work());
+}
+
+/// Before, a phone was started beside the last song of a list, long after the outage.
+#[test]
+fn an_outage_that_is_over_is_forgotten() {
+    let failed = |tracks: &[usize]| {
+        let mut bench = Bench::new();
+        for n in tracks {
+            bench.ways.insert(*n, Way::Fails(Missing::NoAnswer));
+        }
+        bench.want(tracks.iter().copied());
+        bench.run(20);
+        assert!(bench.store.failing_since().is_some());
+        bench
+    };
+    // The last song begins, and nothing is left to load.
+    let mut bench = failed(&[2]);
+    assert!(matches!(bench.store.take(&uri(2)), Taken::Nothing));
+    assert!(bench.store.failing_since().is_none());
+    let mut bench = failed(&[2]);
+    bench.want([]);
+    assert!(bench.store.failing_since().is_none());
+    // Named as the next one it is still the one that failed.
+    let mut bench = failed(&[2]);
+    bench.store.want_first(uri(2), bench.now);
+    assert!(bench.store.failing_since().is_some());
+
+    // More is to be loaded: the bytes of the song that plays show that the outage is over.
+    let mut bench = failed(&[2, 3]);
+    bench.store.take(&uri(2));
+    assert!(bench.store.failing_since().is_some());
+    assert!(!bench.store.plays(5 * MB, MB), "another song, not new bytes");
+    assert!(!bench.store.plays(5 * MB, MB));
+    assert!(bench.store.failing_since().is_some());
+    assert!(bench.store.plays(5 * MB, 2 * MB));
+    assert!(bench.store.failing_since().is_none());
+
+    // And so does a new session.
+    let mut bench = failed(&[2, 3]);
+    bench.store.try_anew(bench.now);
+    assert!(bench.store.failing_since().is_none());
 }

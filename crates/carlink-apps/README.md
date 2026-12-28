@@ -708,12 +708,14 @@ sounds and a network that takes requests and never answers, not with Spotify's s
   "no" passes it over.
 - *The end of a song.* The next one is mostly there already, whatever the connection says. If it does not come for
   4 s, a loaded one plays, and the connection counts as lost. A song that somebody chose gets 10 s. The song
-  that did not come is the first one after a new connection.
-- *Without a connection* skipping forward works within what is loaded, and back to the last four songs that were
-  played to their end or skipped. A new connection takes the list back at the start of the next song, and until then
-  it already loads more.
+  that did not come is the first one after a new connection, and the only one that repeats when "repeat this song"
+  is on. A pause in that silence holds.
+- *Without a connection* skipping forward works within what is loaded, and step by step back to the last four songs
+  that were played to their end or skipped. A new connection takes the list back at the start of the next song, and
+  until then it already loads more.
 - *When nothing more is loaded* the player is silent, its last song stays on the screen, and `carlinkd` starts the
-  phone shortly before (`handover.rs`), also when nobody has noticed yet that the internet is gone.
+  phone shortly before (`handover.rs`), also when nobody has noticed yet that the internet is gone. While songs are
+  loaded the phone is left alone, unless nothing sounds for 30 s.
 
 The log tells it in numbers: "songs loaded ahead", "the next song does not come", "Spotify lost its connection" and
 "Spotify is connected again".

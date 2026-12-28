@@ -117,6 +117,58 @@ fn a_song_that_does_not_come_is_put_off_and_not_lost() {
     assert_eq!(coast.load_next().unwrap().position_ms, 0);
 }
 
+/// A connection got the queue and broke before it played the first song of it.
+#[test]
+fn a_song_that_was_handed_over_is_put_off_as_what_it_was() {
+    for origin in [MusicOrigin::List, MusicOrigin::Queue] {
+        let next = vec![song("n", origin), song("l3", MusicOrigin::List)];
+        let mut coast = Coast::new(Some(LIST.into()), next);
+        coast.last_of_list = Some("l2".into());
+        coast.repeat = RepeatMode::One;
+        coast.put_off(song("n", MusicOrigin::List), 5_000);
+        assert_eq!(coast.next.len(), 2, "it is there once");
+        assert_eq!(coast.repeat, RepeatMode::All);
+        let load = coast.load_next().unwrap();
+        let (track, queued) = match origin {
+            MusicOrigin::Queue => ("l2", Some("n")),
+            // The list goes on after it.
+            _ => ("n", None),
+        };
+        assert_eq!(load.track.as_deref(), Some(track));
+        assert_eq!(load.queued.as_deref(), queued);
+        assert_eq!((load.position_ms, load.repeat), (5_000, RepeatMode::One));
+        // Who goes on by hand does not want it again and again.
+        coast.skip();
+        assert_eq!(coast.load_next().unwrap().repeat, RepeatMode::All);
+    }
+}
+
+#[test]
+fn the_way_back_is_the_way_that_was_gone() {
+    let there = |_: &str| true;
+    let mut trail = Trail::default();
+    assert_eq!(trail.back(there), None);
+    for uri in ["a", "b", "b", "c", "d"] {
+        trail.plays(uri);
+    }
+    assert_eq!(trail.back(there).as_deref(), Some("c"));
+    // The player says the same a moment later.
+    trail.plays("c");
+    // A step back that was made on the phone.
+    trail.plays("b");
+    assert_eq!((trail.now(), trail.before.len()), (Some("b"), 1));
+    // Forward to a song that was played before is no step back.
+    trail.forward("a");
+    assert_eq!(trail.before, ["a", "b"]);
+    // One that is not loaded any more is passed over.
+    assert_eq!(trail.back(|uri| uri == "a").as_deref(), Some("a"));
+    assert_eq!(trail.back(there), None);
+    for n in 0..20 {
+        trail.plays(&n.to_string());
+    }
+    assert_eq!(trail.before.len(), WAY_BACK);
+}
+
 #[test]
 fn without_a_connection_the_loaded_songs_play_in_their_order() {
     let loaded = |uri: &str, whole| Loaded {

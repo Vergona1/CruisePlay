@@ -212,6 +212,19 @@ impl StreamLoaderController {
         }
     }
 
+    /// How many bytes are there in all.
+    pub fn available(&self) -> usize {
+        match self.stream_shared {
+            Some(ref shared) => shared
+                .download_status
+                .lock()
+                .expect(DOWNLOAD_STATUS_POISON_MSG)
+                .downloaded
+                .len(),
+            None => self.len(),
+        }
+    }
+
     /// Asks for bytes without waiting for them. What is there or on its way is left out.
     pub fn ask(&self, start: usize, length: usize) {
         self.fetch(Range::new(start, length));

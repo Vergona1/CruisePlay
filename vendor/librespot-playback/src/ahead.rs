@@ -134,6 +134,8 @@ pub(crate) struct Ahead<S> {
     /// Failures since something came.
     failures: usize,
     failing_since: Option<Instant>,
+    /// The size of the track that plays, and how much of it is there.
+    playing: (usize, usize),
     /// Nothing is opened, and no further piece is asked for, before these.
     next_load: Instant,
     next_piece: Instant,
@@ -150,6 +152,7 @@ impl<S: Pieces> Ahead<S> {
             filling: None,
             failures: 0,
             failing_since: None,
+            playing: (0, 0),
             next_load: now,
             next_piece: now,
             memory_looked: None,
@@ -197,6 +200,7 @@ impl<S: Pieces> Ahead<S> {
         if list.is_empty() {
             self.tracks.clear();
             self.behind.clear();
+            self.forget_failure();
             return;
         }
         let mut before = mem::take(&mut self.tracks);
@@ -220,11 +224,12 @@ impl<S: Pieces> Ahead<S> {
                 self.put_behind(uri, track, false);
             }
         }
+        self.forget_failure();
     }
 
     /// This one comes first, whatever else is wanted.
     pub fn want_first(&mut self, uri: SpotifyUri, now: Instant) {
-        let state = match self.take(&uri) {
+        let state = match self.take_out(&uri) {
             Taken::Track(track) => State::Here(track, 0),
             Taken::Loading(load) => State::Loading(load, now),
             Taken::Nothing => State::Waiting(now),
@@ -250,6 +255,12 @@ impl<S: Pieces> Ahead<S> {
     }
 
     pub fn take(&mut self, uri: &SpotifyUri) -> Taken<S> {
+        let taken = self.take_out(uri);
+        self.forget_failure();
+        taken
+    }
+
+    fn take_out(&mut self, uri: &SpotifyUri) -> Taken<S> {
         if let Some(at) = self.tracks.iter().position(|t| t.uri == *uri) {
             return match self.tracks.remove(at).state {
                 State::Here(track, _) => Taken::Track(track),
@@ -265,7 +276,7 @@ impl<S: Pieces> Ahead<S> {
 
     /// Another way to the network: what failed is tried at once.
     pub fn try_anew(&mut self, now: Instant) {
-        self.failures = 0;
+        self.works_again();
         self.next_load = now;
         for track in &mut self.tracks {
             match &mut track.state {
@@ -275,6 +286,31 @@ impl<S: Pieces> Ahead<S> {
                 }
                 _ => (),
             }
+        }
+    }
+
+    /// The track that plays has so many of its bytes. New ones show that the network is
+    /// there. Tells whether that is news.
+    pub fn plays(&mut self, size: usize, here: usize) -> bool {
+        let before = mem::replace(&mut self.playing, (size, here));
+        before.0 == size && here > before.1 && self.works_again()
+    }
+
+    /// Something came. Tells whether nothing did before.
+    fn works_again(&mut self) -> bool {
+        self.failures = 0;
+        self.failing_since.take().is_some()
+    }
+
+    /// When nothing is left to load, nothing will come that ends the failure.
+    fn forget_failure(&mut self) {
+        let is_open = |track: &Entry<S>| match &track.state {
+            State::Waiting(_) | State::Loading(..) => true,
+            State::Here(track, _) => !track.is_all_here(),
+            State::Big(_) | State::NotThere => false,
+        };
+        if !self.tracks.iter().any(is_open) {
+            self.works_again();
         }
     }
 

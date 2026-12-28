@@ -22,7 +22,7 @@ mod state;
 
 #[cfg(feature = "librespot")]
 pub(crate) use state::page_of;
-pub use state::{Coast, Load, NextSong, Place, Playback, to_pick_up};
+pub use state::{Coast, Load, NextSong, Place, Playback, Trail, to_pick_up};
 
 /// How long a player may take to start what it was asked for.
 const START_WAIT: Duration = Duration::from_secs(8);

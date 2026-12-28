@@ -92,7 +92,7 @@ use crate::spotify_device as plan;
 use crate::spotify_likes::Likes;
 use crate::spotify_local::{
     Coast, Elsewhere, Load, Loaded, LocalCommand, LocalPlayer, LocalState, NextSong, Place,
-    Playback, PlayedList, Starts, Stock, device_kind, page_of,
+    Playback, PlayedList, Starts, Stock, Trail, device_kind, page_of,
 };
 use crate::spotify_pages::{Catalog, PLAYING_COVER, TrackRecord, best_picture};
 use crate::spotify_pictures::picture_address;
@@ -384,6 +384,8 @@ pub(crate) struct ConnectDevice {
     adopting: Mutex<Option<(Instant, Coast)>>,
     /// The old queue while something else was picked and did not come yet.
     chosen: Mutex<Option<Coast>>,
+    /// The songs that were played, for the way back.
+    trail: Mutex<Trail>,
     /// The song is over and no other one came yet.
     ended: AtomicBool,
     /// The last play request that was over.
@@ -443,6 +445,7 @@ impl ConnectDevice {
             failed: AtomicU64::new(0),
             ordered: Mutex::new(None),
             stop_after: Mutex::new(None),
+            trail: Mutex::default(),
             player: Mutex::new(None),
             players,
             broken: Notify::new(),
@@ -1271,7 +1274,7 @@ impl ConnectDevice {
                     "Spotify lost its connection; what is loaded plays on"
                 );
                 // Each try to connect ends here: what is over stays over.
-                if dry {
+                if dry || self.stays_paused() {
                 } else if let Some(late) = self.awaited() {
                     self.leave(late);
                 } else if self.ended.load(Ordering::SeqCst) {
@@ -1359,16 +1362,7 @@ impl ConnectDevice {
         if since < if follows { LATE } else { CHOSEN_LATE } {
             return false;
         }
-        // The screen is not to say that it plays.
-        let silent = {
-            let mut state = lock(&self.playback);
-            let now = state.now().filter(|now| now.playing);
-            now.and_then(|now| {
-                let at = u32::try_from(now.position_ms.unwrap_or(0)).unwrap_or(0);
-                state.moved(at, false)
-            })
-        };
-        if silent.is_some() {
+        if self.falls_silent() {
             let count = self.count();
             tracing::info!(
                 seconds = since.as_secs(),
@@ -1376,8 +1370,6 @@ impl ConnectDevice {
                 songs = count.songs,
                 "the next song does not come"
             );
-            self.tell(silent);
-            self.set_playing(false);
         }
         if lock(&self.adopting).is_some() {
             // See `look_after`.
@@ -1392,8 +1384,51 @@ impl ConnectDevice {
         false
     }
 
+    /// The screen is not to say that it plays. `true` when it did.
+    fn falls_silent(&self) -> bool {
+        let silent = {
+            let mut state = lock(&self.playback);
+            let now = state.now().filter(|now| now.playing);
+            now.and_then(|now| {
+                let at = u32::try_from(now.position_ms.unwrap_or(0)).unwrap_or(0);
+                state.moved(at, false)
+            })
+        };
+        let played = silent.is_some();
+        if played {
+            self.tell(silent);
+            self.set_playing(false);
+        }
+        played
+    }
+
+    /// Whether somebody paused while a song did not come. It stays silent then, and that song
+    /// is the next one.
+    fn stays_paused(&self) -> bool {
+        let songs = lock(&self.player).as_ref().map(|p| p.loaded());
+        let late = songs.and_then(|songs| songs.awaited);
+        let Some(late) = late.filter(|song| !song.play) else {
+            return false;
+        };
+        self.put_off(late);
+        let following = lock(&self.coast).as_mut().map(|coast| {
+            coast.pause(true);
+            coast.next.iter().cloned().collect()
+        });
+        self.state
+            .send_if_modified(|state| following.is_some_and(|next| state.comes_next(next)));
+        self.falls_silent();
+        true
+    }
+
     /// Plays what is loaded in place of a song that does not come.
     fn leave(&self, late: Awaited) {
+        self.put_off(late);
+        self.advance(None);
+    }
+
+    /// The song that does not come is the next one of the old queue.
+    fn put_off(&self, late: Awaited) {
         if let (Some(coast), Ok(uri)) = (lock(&self.coast).as_mut(), late.uri.to_uri()) {
             let song = NextSong {
                 uri,
@@ -1402,7 +1437,6 @@ impl ConnectDevice {
             };
             coast.put_off(song, late.position_ms);
         }
-        self.advance(None);
     }
 
     /// Loads the next songs, and sees that music goes on after a new connection.
@@ -1419,7 +1453,8 @@ impl ConnectDevice {
         if let Some(coast) = late {
             // It answered at first and then did not. What is loaded goes on.
             *lock(&self.coast) = Some(coast);
-            if let Some(late) = self.awaited() {
+            if self.stays_paused() {
+            } else if let Some(late) = self.awaited() {
                 if lock(&self.spirc).is_some() {
                     // It has the queue and does not bring the song: it counts as lost.
                     self.silent.notify_one();
@@ -1456,12 +1491,14 @@ impl ConnectDevice {
         let plays = lock(&self.playback).now().is_some_and(|now| {
             now.playing && now.position_ms.is_some_and(|at| at >= AHEAD_AFTER_MS)
         });
+        // In this order everywhere.
+        let player = lock(&self.player);
         let mut wanted = lock(&self.wanted);
         if self.cfg.apps.spotify.ahead_minutes == 0 || !plays || next.is_empty() || *wanted == next
         {
             return;
         }
-        if let Some(player) = lock(&self.player).as_ref() {
+        if let Some(player) = player.as_ref() {
             let uris = next.iter().filter_map(|uri| SpotifyUri::from_uri(uri).ok());
             player.preload_ahead(uris.collect());
             *wanted = next;
@@ -1557,6 +1594,10 @@ impl ConnectDevice {
         }) {
             return self.go_on_with(spirc, &song, 0);
         }
+        if let Some(coast) = lock(&self.coast).as_mut() {
+            // It cannot repeat, and the one after it is not to do so in its place.
+            coast.play_on();
+        }
         self.advance(spirc);
     }
 
@@ -1639,7 +1680,10 @@ impl ConnectDevice {
             let _ = lock(&self.playback).placed(place);
         }
         match next {
-            Some(song) => self.go_on_with(None, &song, 0),
+            Some(song) => {
+                lock(&self.trail).forward(&song.uri);
+                self.go_on_with(None, &song, 0);
+            }
             None => self.ran_dry(),
         }
     }
@@ -1732,18 +1776,17 @@ impl ConnectDevice {
             }
             LocalCommand::Pause => player.pause(),
             LocalCommand::Seek(ms) => player.seek(*ms),
-            LocalCommand::Previous => match self.song_before() {
-                Some(before) => self.go_back(spirc, &before),
-                None => player.seek(0),
-            },
+            LocalCommand::Previous => {
+                if !self.go_back(spirc) {
+                    player.seek(0);
+                }
+            }
             LocalCommand::Next if spirc.is_none() && !self.stock().goes_on() => {
                 return Some(Err(over()));
             }
             LocalCommand::Next => {
-                if let Some(coast) = lock(&self.coast).as_mut()
-                    && coast.repeat == RepeatMode::One
-                {
-                    coast.repeat = RepeatMode::All;
+                if let Some(coast) = lock(&self.coast).as_mut() {
+                    coast.skip();
                 }
                 self.advance(spirc);
             }
@@ -1781,37 +1824,47 @@ impl ConnectDevice {
         Some(Ok(()))
     }
 
-    /// The song that was played before this one, if this one has just begun.
-    fn song_before(&self) -> Option<NextSong> {
-        let now = lock(&self.playback).now()?;
-        if now.position_ms.is_none_or(|at| at > BACK_WITHIN_MS) {
-            return None;
+    /// Goes back to the song that was played before this one, if this one has just begun and
+    /// the other is still loaded. This one comes after it.
+    fn go_back(&self, spirc: Option<&Spirc>) -> bool {
+        let Some((shown, at)) = self.current_song() else {
+            return false;
+        };
+        if u64::from(at) > BACK_WITHIN_MS {
+            return false;
         }
-        let songs = lock(&self.player).as_ref()?.loaded();
-        let before = songs.behind.last()?.uri.to_uri().ok()?;
-        Some(NextSong {
-            uri: before,
+        let songs = lock(&self.player).as_ref().map(|p| p.loaded());
+        let songs = songs.unwrap_or_default();
+        let whole = songs.behind.iter().chain(&songs.ahead);
+        let whole = whole.filter(|song| song.is_whole());
+        let there: Vec<_> = whole.filter_map(|song| song.uri.to_uri().ok()).collect();
+        let list = |uri: String| NextSong {
+            uri,
             uid: None,
             origin: MusicOrigin::List,
-        })
-    }
-
-    /// Goes back to this song. The one that plays now comes after it.
-    fn go_back(&self, spirc: Option<&Spirc>, before: &NextSong) {
-        let now = self.current_song();
+        };
+        let (left, before) = {
+            let mut trail = lock(&self.trail);
+            let left = trail.now().map(String::from);
+            let Some(before) = trail.back(|uri| there.iter().any(|song| song == uri)) else {
+                return false;
+            };
+            (left, list(before))
+        };
+        // After two quick steps the first of them is not on the screen yet.
+        let left = left.filter(|uri| *uri != shown.uri).map_or(shown, list);
         let told = lock(&self.coast).as_mut().map(|coast| {
-            if let Some((now, _)) = now {
-                coast.first(now);
-            }
+            coast.first(left);
             coast.last_of_list = Some(before.uri.clone());
-            (coast.place(before), coast.next.iter().cloned().collect())
+            (coast.place(&before), coast.next.iter().cloned().collect())
         });
         if let Some((place, next)) = told {
             self.state.send_if_modified(|state| state.comes_next(next));
             // The song is not there yet, so this is no news.
             let _ = lock(&self.playback).placed(place);
         }
-        self.go_on_with(spirc, before, 0);
+        self.go_on_with(spirc, &before, 0);
+        true
     }
 
     /// Pauses what the player plays, whoever started it.
@@ -1875,6 +1928,7 @@ impl ConnectDevice {
             let mut state = lock(&self.playback);
             match event {
                 PlayerEvent::TrackChanged { audio_item } => {
+                    lock(&self.trail).plays(&audio_item.uri);
                     state.loaded(describe(&audio_item));
                     None
                 }
@@ -1925,6 +1979,7 @@ impl ConnectDevice {
             state.comes_next(Vec::new()) || had
         });
         self.ended.store(false, Ordering::SeqCst);
+        *lock(&self.trail) = Trail::default();
         lock(&self.wanted).clear();
         if let Some(player) = lock(&self.player).as_ref() {
             // They take room.
@@ -2214,11 +2269,11 @@ impl LocalPlayer for ConnectDevice {
         if let (Some(player), Ok(first)) = (lock(&self.player).as_ref(), SpotifyUri::from_uri(uri))
         {
             // What is loaded stays: it may be all there is a moment later.
-            let mut wanted = lock(&self.wanted);
+            // It is no part of the queue, so `wanted` stays as it is.
+            let wanted = lock(&self.wanted);
             let others = wanted.iter().filter(|other| *other != uri);
             let others = others.filter_map(|uri| SpotifyUri::from_uri(uri).ok());
             player.preload_ahead(std::iter::once(first).chain(others).collect());
-            wanted.clear();
         }
     }
 

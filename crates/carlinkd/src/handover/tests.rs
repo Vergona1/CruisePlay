@@ -1005,3 +1005,23 @@ fn a_pause_in_the_silence_holds() {
     world.run(120);
     assert!(world.done.is_empty(), "{:?}", world.done);
 }
+
+/// Another song was picked, it does not come, and others are loaded: the player goes on with
+/// one of them a moment after it gave up. Before, the phone was started first, and the pause
+/// that comes with it kept the player silent.
+#[test]
+fn a_player_that_can_go_on_by_itself_gets_the_time_for_it() {
+    for failing in [false, true] {
+        let mut world = World::moved();
+        world.run(40);
+        world.here.ahead = 4;
+        (world.here.plays, world.here.stuck_at) = (false, Some(world.ms));
+        world.fails_at = failing.then(|| world.ms - 40_000);
+        world.run(25);
+        assert!(world.done.is_empty(), "{:?}", world.done);
+        // It does not do so, for whatever reason.
+        world.run(10);
+        assert_eq!(world.acts()[..2], [Act::Press(PhoneKey::Play), Act::Hush]);
+        assert!(world.phone_plays && world.phone.plays);
+    }
+}

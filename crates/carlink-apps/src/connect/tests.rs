@@ -679,6 +679,7 @@ async fn a_connection_that_brings_no_song_is_given_up_only_for_a_loaded_one() {
         outage.run(6_000).await;
         assert_eq!(outage.device.gives_up(true), !loaded.is_empty());
         assert!(!outage.device.now().unwrap().playing, "nothing sounds");
+        assert!(!*outage.device.playing().borrow());
         let silent = outage.device.stock().silent.unwrap();
         assert!(silent >= Duration::from_secs(10));
     }
@@ -727,9 +728,160 @@ async fn a_song_that_is_prepared_costs_nothing_that_is_loaded() {
     outage.device.load_ahead(vec![local(2), local(3), local(4)]);
     outage.run(1_000).await;
     assert_eq!(outage.device.stock().ahead.len(), 3);
-    outage.device.prepare(&local(5));
-    outage.run(1_000).await;
-    let ahead = outage.device.stock().ahead;
-    let ahead: Vec<_> = ahead.into_iter().map(|song| song.uri).collect();
-    assert_eq!(ahead, [5, 2, 3, 4].map(local));
+    // The phone goes to its next song before the first one was moved.
+    for (song, ahead) in [(5, &[5, 2, 3, 4][..]), (3, &[3, 2, 4])] {
+        outage.device.prepare(&local(song));
+        outage.run(1_000).await;
+        let there = outage.device.stock().ahead;
+        let there: Vec<_> = there.into_iter().map(|song| song.uri).collect();
+        assert_eq!(there, ahead.iter().map(|n| local(*n)).collect::<Vec<_>>());
+    }
+}
+
+/// Before, the second step back went forward again.
+#[tokio::test]
+async fn the_way_back_leads_through_all_songs_that_are_loaded() {
+    let next = [2, 3, 4].map(local);
+    let mut outage = Outage::new(&[2, 3, 4], &next).await;
+    let steps = [
+        (LocalCommand::Next, 3),
+        (LocalCommand::Previous, 3),
+        (LocalCommand::Next, 2),
+        (LocalCommand::Previous, 1),
+    ];
+    for (command, times) in steps {
+        for _ in 0..times {
+            outage.device.send(command.clone()).unwrap();
+            outage.run(150).await;
+        }
+    }
+    let there = ["s1", "s2", "s3", "s4", "s3", "s2", "s1", "s2", "s3", "s2"];
+    assert_eq!(outage.played, there);
+    let next: Vec<_> = outage.device.state.borrow().next.clone();
+    let next: Vec<_> = next.into_iter().map(|song| song.uri).collect();
+    assert_eq!(next, [3, 4].map(local), "each of them once");
+    // Two taps, faster than the player.
+    outage.device.send(LocalCommand::Next).unwrap();
+    outage.run(150).await;
+    outage.device.send(LocalCommand::Previous).unwrap();
+    outage.device.send(LocalCommand::Previous).unwrap();
+    outage.run(150).await;
+    assert_eq!(outage.device.now().unwrap().title, "s1");
+    let coast = lock(&outage.device.coast).clone().unwrap();
+    let next: Vec<_> = coast.next.into_iter().map(|song| song.uri).collect();
+    assert_eq!(next, [2, 3, 4].map(local));
+}
+
+/// A list that repeats comes round to a song that was just played.
+#[tokio::test]
+async fn a_song_that_comes_again_is_no_step_back() {
+    let mut outage = Outage::new(&[2], &[2, 1].map(local)).await;
+    for command in [
+        LocalCommand::Next,
+        LocalCommand::Next,
+        LocalCommand::Previous,
+    ] {
+        outage.device.send(command).unwrap();
+        outage.run(150).await;
+    }
+    assert_eq!(outage.played, ["s1", "s2", "s1", "s2"]);
+}
+
+/// A pause of the driver, or for a call, while the next song does not come.
+#[tokio::test]
+async fn a_pause_before_a_late_song_outlives_the_connection() {
+    let mut outage = Outage::new(&[2, 3], &[2, 3].map(local)).await;
+    let coast = lock(&outage.device.coast).take();
+    outage.device.ended.store(true, Ordering::SeqCst);
+    outage.load(&uri(9));
+    outage.run(500).await;
+    outage.device.pause_player();
+    outage.run(200).await;
+    *lock(&outage.device.coast) = coast;
+    outage.device.session_over(true);
+    outage.run(6_000).await;
+    assert_eq!(outage.played, ["s1"]);
+    assert!(!*outage.device.playing().borrow() && !outage.device.now().unwrap().playing);
+    assert!(!outage.device.stock().dry, "this silence was wanted");
+    let coast = lock(&outage.device.coast).clone().unwrap();
+    assert_eq!(coast.following().unwrap().uri, uri(9));
+    outage.device.send(LocalCommand::Resume).unwrap();
+    outage.run(200).await;
+    assert_eq!(outage.played, ["s1", "s2"]);
+}
+
+/// The phone may have taken over when it comes.
+#[tokio::test]
+async fn a_late_song_does_not_begin_by_itself_when_nothing_is_loaded() {
+    let mut outage = Outage::new(&[], &[uri(10)]).await;
+    outage.device.ended.store(true, Ordering::SeqCst);
+    outage.load(&uri(9));
+    outage.run(5_500).await;
+    assert!(outage.device.stock().dry);
+    let player = lock(&outage.device.player).clone().unwrap();
+    assert!(!player.loaded().awaited.unwrap().play);
+}
+
+/// Before, the next session played the song twice.
+#[tokio::test]
+async fn a_session_that_is_lost_before_its_first_song_leaves_that_song_once() {
+    let mut outage = Outage::new(&[], &[uri(9), uri(10)]).await;
+    let mut coast = lock(&outage.device.coast).take().unwrap();
+    coast.last_of_list = Some(uri(8));
+    *lock(&outage.device.adopting) = Some((Instant::now(), coast));
+    outage.device.ended.store(true, Ordering::SeqCst);
+    outage.load(&uri(9));
+    outage.run(200).await;
+    outage.device.session_over(true);
+    let coast = lock(&outage.device.coast).clone().unwrap();
+    let next: Vec<_> = coast.next.iter().map(|song| song.uri.clone()).collect();
+    assert_eq!(next, [9, 10].map(uri));
+    let load = coast.load_next().unwrap();
+    assert_eq!((load.track, load.queued), (Some(uri(9)), None));
+}
+
+/// Before, the song that played in its place was repeated for ever.
+#[tokio::test]
+async fn only_the_late_song_repeats() {
+    let next = [uri(9), local(2), local(3)];
+    let mut outage = Outage::new(&[2, 3], &next).await;
+    lock(&outage.device.coast).as_mut().unwrap().repeat = RepeatMode::One;
+    outage.device.ended.store(true, Ordering::SeqCst);
+    outage.load(&uri(9));
+    outage.run(11_000).await;
+    assert_eq!(outage.played, ["s1", "s2", "s3"]);
+    let coast = lock(&outage.device.coast).clone().unwrap();
+    let load = coast.load_next().unwrap();
+    assert_eq!((load.track, load.queued), (Some(local(3)), Some(uri(9))));
+    assert_eq!(load.repeat, RepeatMode::One);
+}
+
+/// The daemon prepares a song while the thread of the device names the next ones. Before,
+/// each could wait for the other for good.
+#[test]
+fn preparing_and_loading_ahead_do_not_block_each_other() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _here = runtime.enter();
+    let mut bench = Bench::new();
+    bench.plays(1);
+    let _ = lock(&bench.device.playback).moved(9_000, true);
+    let device = Arc::new(bench.device);
+    let (done, is_done) = std::sync::mpsc::channel();
+    for prepares in [true, false] {
+        let (device, done) = (Arc::clone(&device), done.clone());
+        std::thread::spawn(move || {
+            for n in 0..20_000 {
+                if prepares {
+                    device.prepare(&uri(n % 7));
+                } else {
+                    device.load_ahead(vec![uri(n % 5)]);
+                }
+            }
+            let _ = done.send(());
+        });
+    }
+    for _ in 0..2 {
+        let done = is_done.recv_timeout(Duration::from_secs(60));
+        done.expect("both come to their end");
+    }
 }

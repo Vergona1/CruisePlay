@@ -101,6 +101,63 @@ pub(crate) fn page_of(context: &str) -> Option<String> {
     is_list(&uri).then_some(uri)
 }
 
+/// How many songs the way back leads through at most. Fewer of them are still loaded.
+const WAY_BACK: usize = 8;
+
+/// The way back: the songs that were played before the one that plays.
+#[derive(Debug, Default)]
+pub struct Trail {
+    now: Option<String>,
+    before: Vec<String>,
+}
+
+impl Trail {
+    /// The song the driver is at, also when it does not play yet.
+    pub fn now(&self) -> Option<&str> {
+        self.now.as_deref()
+    }
+
+    /// This song plays. One that was the last on the way back is a step back.
+    pub fn plays(&mut self, uri: &str) {
+        if self.now.as_deref() != Some(uri) && self.before.last().is_some_and(|last| last == uri) {
+            self.before.pop();
+            self.now = Some(uri.into());
+        } else {
+            self.forward(uri);
+        }
+    }
+
+    /// This song follows the one that plays.
+    pub fn forward(&mut self, uri: &str) {
+        if self.now.as_deref() == Some(uri) {
+            return;
+        }
+        self.before.extend(self.now.replace(uri.into()));
+        if self.before.len() > WAY_BACK {
+            self.before.remove(0);
+        }
+    }
+
+    /// Goes back to the last song that is still `there`.
+    pub fn back(&mut self, there: impl Fn(&str) -> bool) -> Option<String> {
+        let at = self.before.iter().rposition(|uri| there(uri))?;
+        self.before.truncate(at + 1);
+        self.now = self.before.pop();
+        self.now.clone()
+    }
+}
+
+/// A song that did not come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Late {
+    /// The song.
+    pub uri: String,
+    /// Where in it to go on, ms.
+    pub position_ms: u32,
+    /// It is the one that repeats.
+    pub repeats: bool,
+}
+
 /// The songs to go on with after the connection to Spotify is lost, until Spotify has
 /// the queue again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,8 +178,8 @@ pub struct Coast {
     pub dry: bool,
     /// The driver wanted silence while nothing played. It does not go on by itself.
     pub paused: bool,
-    /// The song that did not come, and where in it to go on.
-    pub late: Option<(String, u32)>,
+    /// The song that did not come.
+    pub late: Option<Late>,
 }
 
 impl Coast {
@@ -158,15 +215,52 @@ impl Coast {
     /// This song did not come: another one plays first. It is put off once only, so that one
     /// that never comes does not hold up the others.
     pub fn put_off(&mut self, song: NextSong, position_ms: u32) {
-        if self.late.as_ref().is_some_and(|(uri, _)| *uri == song.uri) {
+        if self.late.as_ref().is_some_and(|late| late.uri == song.uri) {
             return;
         }
-        self.late = Some((song.uri.clone(), position_ms));
+        self.late = Some(Late {
+            uri: song.uri.clone(),
+            position_ms,
+            repeats: self.repeat == RepeatMode::One,
+        });
+        // The songs that play in its place do not repeat.
+        self.play_on();
+        // A new connection had the queue and did not bring it: it is still the next one.
+        if self.following().is_some_and(|next| next.uri == song.uri)
+            && let Some(own) = self.next.pop_front()
+            && own.origin == MusicOrigin::List
+        {
+            self.last_of_list = Some(own.uri);
+        }
         // As a song of the queue it is not passed over by what is loaded.
         self.next.push_front(NextSong {
             origin: MusicOrigin::Queue,
             ..song
         });
+    }
+
+    /// A single song does not repeat any more.
+    pub fn play_on(&mut self) {
+        if self.repeat == RepeatMode::One {
+            self.repeat = RepeatMode::All;
+        }
+    }
+
+    /// The driver goes on: the song that repeated does not do so when it comes later.
+    pub fn skip(&mut self) {
+        self.play_on();
+        if let Some(late) = &mut self.late {
+            late.repeats = false;
+        }
+    }
+
+    /// The song that is late, when this is it. It repeats again if it did.
+    fn is_late(&mut self, song: &NextSong) -> Option<&Late> {
+        let late = self.late.as_ref().filter(|late| late.uri == song.uri)?;
+        if late.repeats {
+            self.repeat = RepeatMode::One;
+        }
+        Some(late)
     }
 
     /// Goes to the next song that is there to its end. Without one the player is dry, and
@@ -176,15 +270,17 @@ impl Coast {
         let whole = |song: &NextSong| stock.ahead.iter().any(|s| s.uri == song.uri && s.whole);
         let at = self.next.iter().position(whole);
         self.dry = at.is_none();
-        self.take(at?)
+        let song = self.take(at?)?;
+        self.is_late(&song);
+        Some(song)
     }
 
     /// How a new connection starts the song that comes next.
     pub fn load_next(&self) -> Option<Load> {
         let mut then = self.clone();
         let song = then.take(0)?;
-        let late = self.late.as_ref().filter(|(uri, _)| *uri == song.uri);
-        Some(then.load(&song, late.map_or(0, |(_, at)| *at)))
+        let position_ms = then.is_late(&song).map_or(0, |late| late.position_ms);
+        Some(then.load(&song, position_ms))
     }
 
     /// Goes to one of the next songs. `false` when it is not among them.
@@ -247,8 +343,11 @@ impl Coast {
         if self.context.is_none() {
             return load;
         }
+        let is_last = self.last_of_list.as_ref() == Some(&song.uri);
         match song.origin {
             MusicOrigin::List => load.track = Some(song.uri.clone()),
+            // It was put off, and nothing of the list played since.
+            MusicOrigin::Queue if is_last => load.track = Some(song.uri.clone()),
             MusicOrigin::Queue => {
                 load.queued = Some(song.uri.clone());
                 load.track = self.last_of_list.clone();

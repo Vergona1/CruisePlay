@@ -39,6 +39,10 @@ const RETURNS: (Duration, Duration) = (Duration::from_secs(60), Duration::from_s
 const SOON: Duration = Duration::from_secs(600);
 /// A shorter loss is no loss.
 const LOST: Duration = Duration::from_secs(10);
+/// While songs are loaded, the player itself goes on after a silence that long. It gives up a
+/// song that was chosen after 10 s, and then needs a moment; only much later the phone is the
+/// better way.
+const GOES_ON_BY_ITSELF: Duration = Duration::from_secs(30);
 /// Without any of the bytes that are asked for this long, the internet is gone, whatever the
 /// Wi-Fi and the connection say. A dead one may take minutes to show.
 const NOTHING_COMES: Duration = Duration::from_secs(30);
@@ -126,6 +130,13 @@ impl Look {
     /// The song that is to play here does not come.
     fn is_silent(&self) -> bool {
         self.stock.silent.is_some_and(|silent| silent >= LOST)
+    }
+
+    /// The same, and the player will not end that by itself.
+    fn stays_silent(&self) -> bool {
+        let goes_on = self.stock.goes_on();
+        let limit = if goes_on { GOES_ON_BY_ITSELF } else { LOST };
+        self.stock.silent.is_some_and(|silent| silent >= limit)
     }
 
     /// How long nothing has come from Spotify, when that is more than a hiccup.
@@ -318,7 +329,7 @@ impl Handover {
         self.follow(now, look);
         let mut acts = Vec::from_iter(self.stop_late(now, look));
         acts.extend(self.sleeps(look));
-        if self.lost && look.phone_plays && look.is_silent() {
+        if self.lost && look.phone_plays && look.stays_silent() {
             // The phone has the music, and what may still come here is not to sound beside it.
             acts.push(Act::Hush);
         }
@@ -491,7 +502,7 @@ impl Handover {
         }
         if look.plays_here() {
             (self.dry, self.dry_done) = (None, false);
-        } else if look.stock.dry || look.is_silent() {
+        } else if look.stock.dry || look.stays_silent() {
             self.dry.get_or_insert((now, look.wishes));
         }
     }

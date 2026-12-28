@@ -2012,6 +2012,7 @@ impl PlayerInternal {
         if !self.ahead.has_work() {
             return;
         }
+        let mut news = false;
         let (free, playing) = match &self.state {
             PlayerState::Playing {
                 stream_loader_controller,
@@ -2020,16 +2021,17 @@ impl PlayerInternal {
             | PlayerState::Paused {
                 stream_loader_controller,
                 ..
-            } => (
-                stream_loader_controller.range_to_end_available(),
-                stream_loader_controller.len(),
-            ),
+            } => {
+                let size = stream_loader_controller.len();
+                news = (self.ahead).plays(size, stream_loader_controller.available());
+                (stream_loader_controller.range_to_end_available(), size)
+            }
             PlayerState::EndOfTrack { loaded_track, .. } => (true, loaded_track.size()),
             PlayerState::Loading { .. } => (false, 0),
             _ => (true, 0),
         };
         let opener = self.opener();
-        let news = (self.ahead).poll(cx, Instant::now(), free, playing, |uri| {
+        news |= (self.ahead).poll(cx, Instant::now(), free, playing, |uri| {
             // A session that is over gives no answer.
             let remote = !matches!(uri, SpotifyUri::Local { .. });
             (!remote || !opener.loader.session.is_invalid()).then(|| opener.load(uri.clone(), 0))
@@ -2902,6 +2904,7 @@ impl PlayerInternal {
                 self.session = session;
                 let now = Instant::now();
                 self.ahead.try_anew(now);
+                self.show_songs();
                 if let PlayerState::Loading {
                     ref mut loader,
                     ref mut tries,
