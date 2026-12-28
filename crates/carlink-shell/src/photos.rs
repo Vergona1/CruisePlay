@@ -329,18 +329,16 @@ impl Photos {
             return;
         };
         let (done, ctx, edges) = (self.done.0.clone(), self.ctx.clone(), self.edges);
-        let spawned = std::thread::Builder::new()
-            .name("photo".into())
-            .spawn(move || {
-                let images = base64::engine::general_purpose::STANDARD
-                    .decode(data)
-                    .ok()
-                    .and_then(|bytes| unpack(&bytes, edges));
-                let _ = done.send(Unpacked { url, edges, images });
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
+        let spawned = crate::covers::beside("photo", move || {
+            let images = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()
+                .and_then(|bytes| unpack(&bytes, edges));
+            let _ = done.send(Unpacked { url, edges, images });
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "no thread for a photo");
         }

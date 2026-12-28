@@ -2195,8 +2195,13 @@ pub(crate) fn ringing_call(call: &CallState) -> Option<(WaitingCall, bool)> {
     })
 }
 
-/// Wall-clock milliseconds since the Unix epoch.
+/// Wall-clock milliseconds since the Unix epoch. In a test on the demo it is a fixed moment,
+/// or a new minute would change a picture that is compared.
 pub fn unix_ms() -> u64 {
+    #[cfg(test)]
+    if let Some(ms) = crate::ui::testing::wall_clock() {
+        return ms;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

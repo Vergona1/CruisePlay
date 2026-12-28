@@ -158,15 +158,13 @@ impl Covers {
             return;
         };
         let done = self.done.0.clone();
-        let spawned = std::thread::Builder::new()
-            .name("cover".into())
-            .spawn(move || {
-                let images = base64::engine::general_purpose::STANDARD
-                    .decode(data)
-                    .ok()
-                    .and_then(|bytes| unpack(&bytes));
-                let _ = done.send(Unpacked { url, images });
-            });
+        let spawned = beside("cover", move || {
+            let images = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()
+                .and_then(|bytes| unpack(&bytes));
+            let _ = done.send(Unpacked { url, images });
+        });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "no thread for a cover");
         }
@@ -202,6 +200,21 @@ impl Covers {
             self.entries.retain(|_, e| e.used_ms >= oldest);
         }
     }
+}
+
+/// Unpacks a picture on a thread of its own, or the screen would stand still. A test does it
+/// at once: how long a thread takes on a busy computer must not decide what it sees.
+pub(crate) fn beside(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    if cfg!(test) {
+        work();
+        return Ok(());
+    }
+    on_a_thread(name, work)
+}
+
+fn on_a_thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    let thread = std::thread::Builder::new().name(name.into());
+    thread.spawn(work).map(drop)
 }
 
 /// Unpacks a picture file from outside, the right way up. One that is too large is not
@@ -297,6 +310,17 @@ pub fn paint(painter: &egui::Painter, texture: &TextureHandle, rect: Rect, radiu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_unpacked_beside_the_screen() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (done, over) = std::sync::mpsc::channel();
+        let work = move || done.send(wait.recv().is_ok()).unwrap();
+        on_a_thread("cover", work).unwrap();
+        // It comes to here although the work is not done.
+        go.send(()).unwrap();
+        assert!(over.recv().unwrap());
+    }
 
     fn png(w: u32, h: u32, colour: [u8; 3]) -> Vec<u8> {
         let mut bytes = std::io::Cursor::new(Vec::new());

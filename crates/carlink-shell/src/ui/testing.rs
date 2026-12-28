@@ -13,6 +13,19 @@ thread_local! {
     static TARGETS: std::cell::RefCell<Vec<(Rect, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    static WALL_CLOCK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The time of day of this test, ms since the Unix epoch; `None` for the real one.
+pub(crate) fn wall_clock() -> Option<u64> {
+    WALL_CLOCK.get()
+}
+
+/// Half a minute past noon on 27 December 2026. The demo has dates of that year, and a list
+/// writes the year only of another one.
+const SOME_DAY: u64 = 1_798_372_830_000;
+
 /// Remembers a rectangle that takes taps.
 pub(crate) fn note_target(rect: Rect, salt: &impl std::fmt::Debug) {
     TARGETS.with_borrow_mut(|t| t.push((rect, format!("{salt:?}"))));
@@ -32,6 +45,7 @@ pub(crate) fn demo() -> ShellApp {
 pub(crate) fn demo_sized(size: &str) -> ShellApp {
     let argv = ["carlink-shell", "--demo", "--size", size];
     let options = Options::parse_from(argv).expect("options");
+    WALL_CLOCK.set(Some(SOME_DAY));
     let mut app = demo_app(&options, Arc::new(Config::default()));
     app.pump(0);
     // Most tests look at where things end. Those about the way there switch it on.
@@ -122,6 +136,8 @@ mod screens {
         ctx: egui::Context,
         size: (u32, u32),
         time: f64,
+        /// The time of the last picture.
+        drawn: f64,
     }
 
     type Set = fn(&mut ShellApp);
@@ -428,7 +444,10 @@ mod screens {
                 ctx: egui::Context::default(),
                 size,
                 time: 0.0,
+                drawn: 0.0,
             };
+            stage.app.set_clock(10_000);
+            stage.app.still_demo();
             stage.draw(vec![]);
             set(&mut stage.app);
             for _ in 0..3 {
@@ -441,6 +460,10 @@ mod screens {
 
         fn draw(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.05;
+            // Both clocks go on together. A test may also set the one of the app.
+            let since = ((self.time - self.drawn) * 1_000.0).round() as u64;
+            self.app.set_clock(self.app.now_ms() + since);
+            self.drawn = self.time;
             let size = vec2(self.size.0 as f32, self.size.1 as f32);
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
@@ -847,13 +870,17 @@ mod screens {
             if let Some(track) = &mut stage.app.state.now_playing {
                 track.playing = false;
             }
-            // The covers come in on threads of their own, and the colours fade once.
-            for round in 0..500 {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+            // The covers come in and the colours fade once.
+            for _ in 0..25 {
                 stage.draw(vec![]);
-                if round >= 25 && !stage.app.covers.busy() && !stage.app.photos.busy() {
-                    break;
-                }
+            }
+            assert!(!stage.app.covers.busy() && !stage.app.photos.busy());
+            // A question whether to delete ends by itself after 5 s: it is a new one here.
+            let now = stage.app.now_ms();
+            let mut wait = 5.0;
+            if let Some((_, since)) = &mut stage.app.forgets {
+                *since = now;
+                wait = 4.0;
             }
             let mut picture = |after: f64| {
                 stage.time += after;
@@ -862,7 +889,7 @@ mod screens {
                 let ours = shapes.filter(|s| s.shape.visual_bounding_rect().right() > l.dock_w);
                 ours.map(|s| format!("{:?}", s.shape)).collect::<Vec<_>>()
             };
-            let (now, later) = (picture(0.0), picture(5.0));
+            let (now, later) = (picture(0.0), picture(wait));
             let other = now.iter().zip(&later).find(|(a, b)| a != b);
             assert!(now == later, "{name}: {other:.400?}");
         }

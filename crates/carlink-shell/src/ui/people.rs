@@ -746,14 +746,23 @@ mod tests {
     #[test]
     fn a_new_photo_comes_softly_and_one_that_is_known_at_once() {
         for reduced in [false, true] {
-            let mut stage = Stage::new(1334, |app| app.open(Screen::Phone));
+            let mut stage = Stage::new(1334, |_| {});
             stage.app.motion.set_instant(false);
             if let Some(settings) = &mut stage.app.state.settings {
                 settings.look.reduce_motion = reduced;
             }
+            // The page is there before the photos: it comes softly itself.
+            let lists = stage.app.state.phone_lists.clone();
+            for favourite in &mut stage.app.state.phone_lists.favourites {
+                favourite.photo = None;
+            }
+            stage.app.open(Screen::Phone);
+            for _ in 0..20 {
+                assert!(stage.draw(vec![]).photos.is_empty());
+            }
+            stage.app.state.phone_lists = lists;
             let mut shares = Vec::new();
             for _ in 0..400 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
                 let seen = stage.draw(vec![]);
                 shares.extend(seen.photos.iter().map(|(_, share)| *share));
                 if shares.last().is_some_and(|last| *last >= 1.0) {
