@@ -369,6 +369,8 @@ pub type BrowserReply = Box<dyn Fn(&str, &Value) -> Value + Send + Sync>;
 struct BrowserLog {
     calls: Mutex<Vec<(String, Value)>>,
     connections: AtomicUsize,
+    /// So many of the next sessions get no answer.
+    deaf: AtomicUsize,
 }
 
 /// A DevTools endpoint on loopback: one page target, scripted answers.
@@ -432,6 +434,12 @@ impl FakeBrowser {
             let _ = stream.shutdown().await;
             return;
         }
+        let deaf = log.deaf.load(Ordering::SeqCst);
+        if deaf > 0 {
+            log.deaf.store(deaf - 1, Ordering::SeqCst);
+            let _ = events.recv().await;
+            return;
+        }
         let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
             return;
         };
@@ -461,6 +469,11 @@ impl FakeBrowser {
                 return;
             }
         }
+    }
+
+    /// The next `sessions` are taken and get no answer, as while a browser still starts.
+    pub fn is_deaf_for(&self, sessions: usize) {
+        self.log.deaf.store(sessions, Ordering::SeqCst);
     }
 
     /// The DevTools port.

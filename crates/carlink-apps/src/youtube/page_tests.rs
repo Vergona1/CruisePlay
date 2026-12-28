@@ -136,7 +136,10 @@ impl Bench {
         };
         let player = YouTubePlayer::new(cfg, ChildEnv::inherit(), EventBus::new(64));
         let player = Arc::new(player);
-        player.open().await.unwrap();
+        let began = std::time::Instant::now();
+        while let Err(e) = player.open().await {
+            assert!(began.elapsed() < BUDGET, "{e:?}");
+        }
         let list = cdp::http_get(port, "/json/list", BUDGET).await.unwrap();
         let ws = cdp::pick_page(&cdp::parse_targets(&list), |_| true).unwrap();
         let page = CdpSocket::connect(&ws).await.unwrap();
@@ -179,6 +182,12 @@ impl Bench {
     /// Nothing but the picture shows, and all of it.
     async fn picture_alone(&mut self) {
         self.until("__carlinkFull.look().filled").await;
+        // A swipe that led nowhere pushes the picture aside until it is given up.
+        self.until(
+            "(() => { const r = document.querySelector('video')?.getBoundingClientRect(); \
+             return !!r && Math.abs(r.x) < 1 && Math.abs(r.y) < 1; })()",
+        )
+        .await;
         let seen = self
             .js(
                 "[...document.querySelectorAll('body *')].filter(e => e.checkVisibility(\

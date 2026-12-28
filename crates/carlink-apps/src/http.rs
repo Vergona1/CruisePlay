@@ -1134,6 +1134,7 @@ mod serve_tests {
 
     #[tokio::test]
     async fn pairing_without_a_code_is_for_the_owners_tailscale_devices_only() {
+        crate::install_test_crypto();
         let c = reqwest::Client::new();
         let users = ["a@example.org".to_string()];
         // Neither the Wi-Fi listener nor a stranger at the other one.
@@ -1152,6 +1153,7 @@ mod serve_tests {
 
     #[tokio::test]
     async fn a_short_name_on_tailscale_only_leads_to_the_full_one() {
+        crate::install_test_crypto();
         let c = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()

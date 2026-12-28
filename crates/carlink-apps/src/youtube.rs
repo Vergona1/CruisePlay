@@ -120,6 +120,9 @@ pub const GUARD_MISSING_JS: &str =
 /// How long one browser command may take at most.
 const SCRIPT_BUDGET: Duration = Duration::from_secs(6);
 
+/// How long a new browser may take to show its page, and then to answer.
+const START_BUDGET: Duration = Duration::from_secs(20);
+
 /// How long the one reload that installs the codec guard may take.
 const GUARD_RELOAD_BUDGET: Duration = Duration::from_secs(15);
 
@@ -530,7 +533,7 @@ impl YouTubePlayer {
                 inner.spawns = inner.spawns.saturating_add(1);
                 inner.next_spawn = Some(now + respawn_delay(inner.spawns));
             }
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let deadline = tokio::time::Instant::now() + START_BUDGET;
             while page.is_none() {
                 if tokio::time::Instant::now() >= deadline {
                     // A stuck browser never recovers: the next tap starts a new one.
@@ -547,9 +550,18 @@ impl YouTubePlayer {
             }
         }
         let ws = page.ok_or_else(not_open)?;
-        let (socket, keeper) = match self.attach(&ws, budget).await {
-            Ok(session) => session,
-            Err(e) => return Err(link_lost(inner, e)),
+        // A browser that just started names its page before it has time to answer. No session
+        // was there yet, so nothing of it hangs: it is asked again for a while.
+        let starts = inner.spawns > 0;
+        let deadline = tokio::time::Instant::now() + START_BUDGET;
+        let (socket, keeper) = loop {
+            match self.attach(&ws, budget).await {
+                Ok(session) => break session,
+                Err(CdpError::Timeout) if starts && tokio::time::Instant::now() < deadline => {
+                    tracing::info!("the YouTube browser is still busy starting");
+                }
+                Err(e) => return Err(link_lost(inner, e)),
+            }
         };
         inner.socket = Some(socket);
         inner.keeper = Some(keeper);
@@ -1450,6 +1462,20 @@ mod tests {
         assert!(matches!(err, ServiceError::Unavailable(_)), "{err:?}");
         player.pause().await.unwrap();
         assert_eq!(browser.connections(), 6);
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_is_busy_starting_is_asked_again() {
+        for starts in [true, false] {
+            let browser =
+                crate::testkit::FakeBrowser::start(playing_page("https://www.youtube.com/")).await;
+            let player = player_on(&browser, EventBus::new(8)).await;
+            player.inner.lock().await.spawns = u32::from(starts);
+            browser.is_deaf_for(1);
+            // One that has been there for longer hangs, and the next tap ends it.
+            assert_eq!(player.open().await.is_ok(), starts);
+            assert_eq!(player.inner.lock().await.silent, !starts);
+        }
     }
 
     #[tokio::test]
