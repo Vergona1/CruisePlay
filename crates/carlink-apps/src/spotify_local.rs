@@ -194,6 +194,16 @@ pub trait LocalPlayer: Send + Sync {
     fn playing(&self) -> watch::Receiver<bool>;
     /// Ends its connection and makes a new one. It is offline at once.
     fn restart(&self) {}
+    /// Why nothing can play and what helps, when Spotify said that the account is not
+    /// Premium.
+    fn no_premium(&self) -> Option<&'static str> {
+        None
+    }
+    /// Somebody wants music from such an account: asks Spotify once more. `Ok` when it is
+    /// Premium now, and connected.
+    async fn look_again(&self) -> ServiceResult<()> {
+        Ok(())
+    }
     /// Its connection for looking things up, while it is online.
     fn catalog(&self) -> Option<Arc<dyn Catalog>> {
         None
@@ -449,6 +459,9 @@ pub(crate) mod fake {
         pub(crate) hands: ServiceResult<()>,
         /// What another device plays.
         pub(crate) there: Mutex<Option<Elsewhere>>,
+        /// The account is not Premium, and what comes of asking again.
+        pub(crate) no_premium: Mutex<Option<&'static str>>,
+        pub(crate) looks: Mutex<Vec<ServiceResult<()>>>,
     }
 
     impl FakeLocal {
@@ -465,6 +478,8 @@ pub(crate) mod fake {
                 more: watch::Sender::default(),
                 hands: Ok(()),
                 there: Mutex::default(),
+                no_premium: Mutex::default(),
+                looks: Mutex::default(),
             }
         }
 
@@ -515,6 +530,20 @@ pub(crate) mod fake {
             self.offline
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             self.state.lock().unwrap().stopped();
+        }
+
+        fn no_premium(&self) -> Option<&'static str> {
+            *self.no_premium.lock().unwrap()
+        }
+
+        async fn look_again(&self) -> ServiceResult<()> {
+            let answer = self.looks.lock().unwrap().pop().expect("nobody asks");
+            if answer.is_ok() {
+                *self.no_premium.lock().unwrap() = None;
+                self.offline
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            answer
         }
 
         fn now(&self) -> Option<NowPlaying> {

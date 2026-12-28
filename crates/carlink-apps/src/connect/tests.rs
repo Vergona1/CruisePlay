@@ -26,10 +26,20 @@ struct Bench {
 impl Bench {
     /// A device whose player has nothing to play with and no session at all.
     fn new() -> Self {
+        Self::with(Config::default())
+    }
+
+    /// The same, with a directory for the sign-in.
+    fn at(dir: &std::path::Path) -> Self {
+        let mut cfg = Config::default();
+        cfg.general.data_dir = dir.into();
+        Self::with(cfg)
+    }
+
+    fn with(mut cfg: Config) -> Self {
         crate::install_test_crypto();
         let events = EventBus::new(64);
         let news = events.subscribe();
-        let mut cfg = Config::default();
         cfg.apps.spotify.bitrate_kbps = 256;
         let http = crate::geocode::build_client(Duration::from_secs(5)).unwrap();
         let (players, _) = mpsc::unbounded_channel();
@@ -92,6 +102,16 @@ impl Bench {
         let state = self.device.state.borrow();
         let next = state.next.iter().map(|n| (n.uri.clone(), n.origin));
         next.collect()
+    }
+
+    fn toasts(&mut self) -> Vec<String> {
+        let mut all = Vec::new();
+        while let Ok(event) = self.news.try_recv() {
+            if let CoreEvent::Toast { text, .. } = event {
+                all.push(text);
+            }
+        }
+        all
     }
 
     fn published(&mut self) -> Vec<NowPlaying> {
@@ -884,4 +904,238 @@ fn preparing_and_loading_ahead_do_not_block_each_other() {
         let done = is_done.recv_timeout(Duration::from_secs(60));
         done.expect("both come to their end");
     }
+}
+
+// ---- An account without Premium ----
+
+fn made_up(name: &str) -> Credentials {
+    Credentials {
+        username: Some(name.into()),
+        auth_type: AuthenticationType::AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS,
+        auth_data: b"made up".to_vec(),
+    }
+}
+
+/// Follows a session that Spotify tells this account type: at the sign-in, or `after` that
+/// long as Premium.
+async fn told_later(account: &str, after: Duration) -> (SessionEnd, Unproven, Duration) {
+    let dir = tempfile::tempdir().unwrap();
+    let bench = Bench::at(dir.path());
+    let session = Session::new(SessionConfig::default(), None);
+    session.set_username("made-up");
+    if !after.is_zero() {
+        session.set_user_attribute("type", "premium");
+    }
+    let changes = watch::Sender::new(SpircView::default());
+    let mut sign_in = Unproven::default();
+    let mut shutdown = Shutdown::never();
+    let began = tokio::time::Instant::now();
+    let tells = async {
+        tokio::time::sleep(after).await;
+        session.set_user_attribute("type", account);
+        std::future::pending::<()>().await;
+    };
+    let follow = bench.device.follow(
+        &session,
+        tells,
+        changes.subscribe(),
+        &mut sign_in,
+        &mut shutdown,
+    );
+    let end = while_premium(&session, follow).await;
+    let kept = plan::credentials_file(&bench.device.dir());
+    assert_eq!(kept.is_file(), sign_in.proven, "the sign-in stays");
+    (end, sign_in, began.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_ends_when_the_account_has_no_premium() {
+    let (end, sign_in, _) = told_later("free", Duration::ZERO).await;
+    assert!(matches!(end, SessionEnd::NoPremium));
+    assert!(!sign_in.proven, "nothing was stored");
+
+    let hour = Duration::from_secs(3_600);
+    let (end, sign_in, took) = told_later("free", hour).await;
+    assert!(matches!(end, SessionEnd::NoPremium));
+    assert!(sign_in.proven, "it was Premium for an hour");
+    assert!(took >= hour && took < hour + Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn a_refusal_counts_also_when_the_work_only_sees_the_end() {
+    crate::install_test_crypto();
+    let session = Session::new(SessionConfig::default(), None);
+    let work = async {
+        session.set_user_attribute("type", "free");
+        SessionEnd::Lost
+    };
+    let end = while_premium(&session, work).await;
+    assert!(matches!(end, SessionEnd::NoPremium));
+    let session = Session::new(SessionConfig::default(), None);
+    let end = while_premium(&session, async { SessionEnd::Lost }).await;
+    assert!(matches!(end, SessionEnd::Lost));
+}
+
+/// A device whose sessions end as the test says. Counts them.
+struct Loop {
+    device: Arc<ConnectDevice>,
+    bench: Bench,
+    tries: Arc<Mutex<Vec<String>>>,
+    stop: carlink_core::shutdown::ShutdownHandle,
+    task: tokio::task::JoinHandle<()>,
+    _dir: tempfile::TempDir,
+}
+
+/// Whether an account at this try has no Premium. Otherwise its session goes on.
+type Refuses = fn(&str, usize) -> bool;
+
+impl Loop {
+    fn new(stored: Option<&str>, refuses: Refuses) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("spotify");
+        std::fs::create_dir_all(&home).unwrap();
+        if let Some(name) = stored {
+            let bytes = serde_json::to_vec(&made_up(name)).unwrap();
+            std::fs::write(plan::credentials_file(&home), bytes).unwrap();
+        }
+        let mut bench = Bench::at(dir.path());
+        let spare = Bench::new().device;
+        let device = Arc::new(std::mem::replace(&mut bench.device, spare));
+        let tries = Arc::new(Mutex::new(Vec::new()));
+        let (stop, shutdown) = carlink_core::shutdown::ShutdownHandle::new();
+        let (runner, seen) = (Arc::clone(&device), Arc::clone(&tries));
+        let task = tokio::task::spawn_local(async move {
+            let session = async |who: Credentials, _: &mut Unproven, stop: &mut Shutdown| {
+                let who = who.username.unwrap_or_default();
+                lock(&seen).push(who.clone());
+                let number = lock(&seen).len();
+                // A moment on the network.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if refuses(&who, number) {
+                    return SessionEnd::NoPremium;
+                }
+                runner.premium(Premium::Fine);
+                stop.wait().await;
+                SessionEnd::Shutdown
+            };
+            runner.run_with(session, shutdown).await;
+        });
+        Self {
+            device,
+            bench,
+            tries,
+            stop,
+            task,
+            _dir: dir,
+        }
+    }
+
+    fn tries(&self) -> Vec<String> {
+        lock(&self.tries).clone()
+    }
+
+    async fn an_hour_later(&self) {
+        tokio::time::sleep(Duration::from_secs(3_600)).await;
+        assert!(!self.task.is_finished(), "the player goes on");
+    }
+
+    fn stored(&self) -> bool {
+        plan::credentials_file(&self.device.dir()).is_file()
+    }
+
+    async fn ends(self) {
+        self.stop.trigger();
+        let end = tokio::time::timeout(Duration::from_secs(5), self.task).await;
+        end.expect("it stops at once").unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_sign_in_without_premium_is_tried_once_and_kept() {
+    let work = async {
+        let mut l = Loop::new(Some("made-up"), |_, _| true);
+        l.an_hour_later().await;
+        assert_eq!(l.tries().len(), 1, "no row of tries");
+        assert!(l.stored(), "the subscription may come back");
+        assert!(l.device.no_premium().is_some());
+        assert!(!l.device.online() && l.device.now().is_none());
+        assert_eq!(l.bench.toasts(), [plan::NO_PREMIUM]);
+
+        // The internet comes back: that is no reason.
+        l.device.events.publish(CoreEvent::InternetBack);
+        l.an_hour_later().await;
+        assert_eq!(l.tries().len(), 1);
+
+        // Somebody taps play, and once more at once.
+        for _ in 0..3 {
+            let answer = l.device.look_again().await.unwrap_err();
+            assert_eq!(answer.message(), plan::NO_PREMIUM);
+        }
+        l.an_hour_later().await;
+        assert_eq!(l.tries().len(), 2, "one for all taps");
+        assert!(l.stored() && l.device.no_premium().is_some());
+        assert!(l.bench.toasts().is_empty(), "the tap had its answer");
+        l.ends().await;
+    };
+    tokio::task::LocalSet::new().run_until(work).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_plays_again_when_premium_is_back() {
+    let work = async {
+        let l = Loop::new(Some("made-up"), |_, number| number == 1);
+        l.an_hour_later().await;
+        assert!(l.device.no_premium().is_some());
+        l.device.look_again().await.unwrap();
+        assert_eq!(l.device.no_premium(), None);
+        l.an_hour_later().await;
+        assert_eq!(l.tries().len(), 2);
+        l.ends().await;
+    };
+    tokio::task::LocalSet::new().run_until(work).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_sign_in_without_premium_takes_nothing_away() {
+    let work = async {
+        // The one that is stored works.
+        let mut l = Loop::new(Some("stored"), |who, _| who == "guest");
+        l.device.picked(made_up("guest"));
+        l.an_hour_later().await;
+        assert_eq!(l.tries(), ["guest", "stored"]);
+        assert!(l.stored());
+        assert_eq!(l.device.no_premium(), None);
+        assert_eq!(l.bench.toasts(), [plan::NOT_PREMIUM_TOAST]);
+        l.ends().await;
+
+        // Nothing is stored: it waits for the next sign-in.
+        let mut l = Loop::new(None, |who, _| who == "guest");
+        l.device.picked(made_up("guest"));
+        l.an_hour_later().await;
+        assert!(!l.stored());
+        assert!(l.device.no_premium().is_some());
+        assert_eq!(l.bench.toasts(), [plan::NOT_PREMIUM_TOAST]);
+        let answer = l.device.look_again().await.unwrap_err();
+        assert_eq!(answer.message(), plan::NO_PREMIUM);
+        assert_eq!(l.tries(), ["guest"]);
+        l.device.picked(made_up("other"));
+        l.an_hour_later().await;
+        assert_eq!(l.tries(), ["guest", "other"]);
+        assert_eq!(l.device.no_premium(), None);
+        l.ends().await;
+    };
+    tokio::task::LocalSet::new().run_until(work).await;
+}
+
+#[tokio::test]
+async fn the_music_of_an_account_that_lost_premium_stops() {
+    let mut bench = Bench::new();
+    bench.plays(1);
+    bench.told(view(1, TrackOrigin::List, &[(2, TrackOrigin::List)]));
+    // As after any end that is not just the connection.
+    bench.device.session_over(false);
+    assert!(bench.device.now().is_none());
+    assert!(bench.next().is_empty());
+    assert!(lock(&bench.device.coast).is_none(), "nothing goes on");
+    assert!(!*bench.device.playing.borrow());
 }

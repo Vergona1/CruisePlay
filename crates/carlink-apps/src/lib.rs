@@ -545,7 +545,7 @@ pub async fn start(
         );
     }
     #[cfg(feature = "librespot")]
-    let mut device_stored = None;
+    let mut device_standing = None;
     #[cfg_attr(not(feature = "librespot"), allow(unused_mut))]
     let mut player: Option<Arc<dyn spotify_local::LocalPlayer>> = None;
     #[cfg(feature = "librespot")]
@@ -557,7 +557,7 @@ pub async fn start(
             device_client,
             shutdown.clone(),
         );
-        device_stored = Some(device.stored());
+        device_standing = Some(device.standing());
         let playing = spotify_local::LocalPlayer::playing(device.as_ref());
         let video = youtube.clone() as Arc<dyn VideoPlayer>;
         let noted = wishes.clone();
@@ -627,12 +627,12 @@ pub async fn start(
     ));
 
     #[cfg(feature = "librespot")]
-    if let Some(stored) = device_stored {
+    if let Some(standing) = device_standing {
         let (accounts, stop) = (accounts.clone(), shutdown.clone());
         tokio::spawn(keep_running(
             "Spotify player",
             shutdown.clone(),
-            move || watch_device(stored.clone(), accounts.clone(), stop.clone()),
+            move || watch_device(standing.clone(), accounts.clone(), stop.clone()),
         ));
     }
 
@@ -774,19 +774,19 @@ fn return_ports(cfg: &Config) -> Vec<u16> {
 /// a refusal by Spotify.
 #[cfg(feature = "librespot")]
 async fn watch_device(
-    mut stored: watch::Receiver<bool>,
+    mut standing: watch::Receiver<spotify_device::Standing>,
     accounts: SpotifyAccounts,
     mut stop: Shutdown,
 ) {
     loop {
         tokio::select! {
             _ = stop.wait() => return,
-            changed = stored.changed() => {
+            changed = standing.changed() => {
                 if changed.is_err() {
                     return;
                 }
-                let signed_in = *stored.borrow_and_update();
-                accounts.device_changed(signed_in).await;
+                let now = *standing.borrow_and_update();
+                accounts.device_changed(now).await;
             }
         }
     }

@@ -69,12 +69,20 @@ impl SpotifyPlayer {
         if self.connecting().await {
             return ServiceError::unavailable(CONNECTING);
         }
-        ServiceError::unavailable(NOT_CONNECTED)
+        self.offline()
     }
 
-    /// The player is signed in and has no connection yet.
+    /// The same for a player that is not about to connect.
+    pub(super) fn offline(&self) -> ServiceError {
+        match self.local.get().and_then(|player| player.no_premium()) {
+            Some(why) => ServiceError::denied(why),
+            None => ServiceError::unavailable(NOT_CONNECTED),
+        }
+    }
+
+    /// The player is signed in and has no connection yet, but tries to get one.
     pub(super) async fn connecting(&self) -> bool {
-        let Some(player) = self.local.get() else {
+        let Some(player) = self.local.get().filter(|p| p.no_premium().is_none()) else {
             return false;
         };
         let dir = crate::spotify_device::state_dir(&self.root);
@@ -89,6 +97,10 @@ impl SpotifyPlayer {
         let uri = request.uri.as_str();
         if !pages::has_page(uri) {
             return Err(ServiceError::invalid("There is no page for this"));
+        }
+        if self.local.get().is_some_and(|p| p.no_premium().is_some()) {
+            // Nothing on it could be played: the page says that.
+            return Err(self.offline());
         }
         let Some(catalog) = self.catalog() else {
             if !self.web_usable().await {
@@ -125,7 +137,7 @@ impl SpotifyPlayer {
     async fn read_web_page(&self, request: &PageRequest) -> ServiceResult<MusicPage> {
         let uri = request.uri.as_str();
         if !request.sort.is_own() || !request.find.is_empty() {
-            return Err(ServiceError::unavailable(NOT_CONNECTED));
+            return Err(self.offline());
         }
         // The pages of the player's own connection are fuller: they are not replaced.
         let keeps = self.catalog().is_none();

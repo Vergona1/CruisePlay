@@ -117,7 +117,7 @@ const NOT_CONNECTED: &str =
     "Spotify is not connected: pick the car in the Spotify app on your phone";
 
 /// The same, when it is signed in and only needs a moment.
-const CONNECTING: &str = "Spotify is still connecting: try again in a moment";
+pub(crate) const CONNECTING: &str = "Spotify is still connecting: try again in a moment";
 
 /// Stands for the account of the Web API among the kept pages. No Spotify
 /// account has a space in its name.
@@ -845,6 +845,14 @@ impl SpotifyPlayer {
         }
     }
 
+    /// Before music that the driver wants: an account without Premium may have it by now.
+    async fn premium_again(&self) -> ServiceResult<()> {
+        match self.local.get() {
+            Some(player) if player.no_premium().is_some() => player.look_again().await,
+            _ => Ok(()),
+        }
+    }
+
     /// Looks things up through the player in this process.
     fn catalog(&self) -> Option<Arc<dyn Catalog>> {
         self.local.get()?.catalog()
@@ -954,7 +962,7 @@ impl SpotifyPlayer {
             }
             // These are only known to the player's own connection.
             None if uri == MusicPage::RECENTS || uri == MusicPage::ADD_TO => {
-                return Err(ServiceError::unavailable(NOT_CONNECTED));
+                return Err(self.offline());
             }
             None => {
                 let lists = get("/me/playlists".into(), many()).await?;
@@ -1619,6 +1627,7 @@ impl MusicPlayer for SpotifyPlayer {
     }
 
     async fn play(&self, target: MusicTarget) -> ServiceResult<MusicItem> {
+        self.premium_again().await?;
         let player = self.local.get().map(Arc::as_ref);
         if let Some(player) = player.filter(|p| p.online() || p.now().is_some()) {
             let target = self.meant(target).await?;
@@ -1701,6 +1710,7 @@ impl MusicPlayer for SpotifyPlayer {
     }
 
     async fn resume(&self) -> ServiceResult<()> {
+        self.premium_again().await?;
         if let Some(player) = self.local().await {
             return local::resume(player).await;
         }
@@ -2046,6 +2056,7 @@ impl MusicPlayer for SpotifyPlayer {
     }
 
     async fn radio(&self, uri: &str) -> ServiceResult<()> {
+        self.premium_again().await?;
         let (Some(player), Some(catalog)) = (self.local.get(), self.catalog()) else {
             return Err(self.not_connected().await);
         };
@@ -2400,6 +2411,53 @@ mod tests {
         again.set_client_id(None).await.unwrap();
         assert!(!again.configured());
         assert!(!new().configured());
+    }
+
+    #[tokio::test]
+    async fn an_account_without_premium_is_asked_again_only_for_music() {
+        use crate::spotify_device::{NO_PREMIUM, Premium, Standing};
+        use crate::spotify_local::fake::FakeLocal;
+        use std::sync::atomic::Ordering;
+        let missing = Standing {
+            stored: true,
+            premium: Premium::Missing,
+        };
+        let help = missing.no_premium().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (player, _port, _events) = login_player(dir.path(), "http://127.0.0.1:1".into()).await;
+        let fake = Arc::new(FakeLocal::new(false));
+        fake.offline.store(true, Ordering::SeqCst);
+        *fake.no_premium.lock().unwrap() = Some(help);
+        player.attach_local(fake.clone());
+
+        // Pages, and the music of the last drive that starts by itself, ask nobody.
+        let page = player.browse(MusicPage::HOME).await.unwrap_err();
+        assert_eq!((page.kind(), page.message()), ("denied", help));
+        assert_eq!(player.devices().await.unwrap_err().message(), help);
+        assert!(player.pick_up(PickUp::default()).await.is_err());
+        assert!(!player.is_connected());
+
+        let refused = || Err(ServiceError::denied(NO_PREMIUM));
+        let uri = || "spotify:playlist:0000000000000000000009".to_string();
+        let shuffled = PlayOptions {
+            shuffle: Some(true),
+            ..PlayOptions::default()
+        };
+        *fake.looks.lock().unwrap() = vec![Ok(()), refused(), refused(), refused()];
+        for tap in [
+            player.resume().await,
+            player.play(MusicTarget::Uri { uri: uri() }).await.map(drop),
+            player
+                .play_with(MusicTarget::Uri { uri: uri() }, shuffled)
+                .await
+                .map(drop),
+        ] {
+            assert_eq!(tap.unwrap_err().message(), NO_PREMIUM);
+        }
+        assert!(fake.sent.lock().unwrap().is_empty());
+        // The subscription is back: the same tap plays.
+        player.play(MusicTarget::Uri { uri: uri() }).await.unwrap();
+        assert!(player.now_playing().await.unwrap().unwrap().playing);
     }
 
     #[tokio::test]

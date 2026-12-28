@@ -18,6 +18,9 @@ use carlink_core::{ServiceError, ServiceResult};
 use tokio::sync::{Mutex, oneshot, watch};
 use tokio::task::JoinHandle;
 
+#[cfg(any(test, feature = "librespot"))]
+use crate::spotify_device::{Premium, Standing};
+
 /// How a started sign-in ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginEnd {
@@ -326,7 +329,13 @@ impl SpotifyAccounts {
 
     /// The player on the Pi was signed in from a phone, or Spotify refused it.
     #[cfg(any(test, feature = "librespot"))]
-    pub(crate) async fn device_changed(&self, signed_in: bool) {
+    pub(crate) async fn device_changed(&self, standing: Standing) {
+        if standing.premium == Premium::Asked {
+            // The answer comes in a moment.
+            return;
+        }
+        let no_premium = standing.no_premium();
+        let signed_in = standing.stored && no_premium.is_none();
         let account = SpotifyAccount::ConnectDevice;
         let mut current = self.inner.current.lock().await;
         if self.status().connect_device == SignInState::InProgress {
@@ -341,7 +350,7 @@ impl SpotifyAccounts {
         if signed_in {
             self.set(account, SignInState::SignedIn, None);
         } else {
-            let why = "Spotify did not accept the sign-in of the player";
+            let why = no_premium.unwrap_or("Spotify did not accept the sign-in of the player");
             self.settle(account, Some(why.into())).await;
         }
     }
@@ -672,18 +681,55 @@ mod tests {
         let rig = rig(false).await;
         let device = SpotifyAccount::ConnectDevice;
         rig.accounts.sign_in(device).await.unwrap();
-        rig.accounts.device_changed(false).await;
+        let gone = Standing::default();
+        rig.accounts.device_changed(gone).await;
         assert!(rig.device.is_waiting(), "an old refusal changes nothing");
         *rig.device.stored.lock().unwrap() = true;
-        rig.accounts.device_changed(true).await;
+        let there = Standing {
+            stored: true,
+            ..gone
+        };
+        rig.accounts.device_changed(there).await;
         assert!(!rig.device.is_waiting());
         assert!(!*rig.launcher.window.borrow());
         assert_eq!(rig.accounts.status().connect_device, SignInState::SignedIn);
         *rig.device.stored.lock().unwrap() = false;
-        rig.accounts.device_changed(false).await;
+        rig.accounts.device_changed(gone).await;
         let status = rig.accounts.status();
         assert_eq!(status.connect_device, SignInState::SignedOut);
         assert!(status.detail.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_account_without_premium_says_so_and_stays_signed_in() {
+        let rig = rig(false).await;
+        let standing = |stored, premium| Standing { stored, premium };
+        *rig.device.stored.lock().unwrap() = true;
+        rig.accounts
+            .device_changed(standing(true, Premium::Missing))
+            .await;
+        let status = rig.accounts.status();
+        assert_eq!(status.connect_device, SignInState::SignedIn);
+        let why = status.detail.clone().unwrap();
+        assert!(why.starts_with("This Spotify account has no Premium. Once it has, tap play"));
+        // It is asked again: nothing flickers until the answer is there.
+        rig.accounts
+            .device_changed(standing(true, Premium::Asked))
+            .await;
+        assert_eq!(rig.accounts.status(), status);
+        rig.accounts
+            .device_changed(standing(true, Premium::Fine))
+            .await;
+        assert_eq!(rig.accounts.status().detail, None);
+
+        // A new sign-in is not kept.
+        *rig.device.stored.lock().unwrap() = false;
+        rig.accounts
+            .device_changed(standing(false, Premium::Missing))
+            .await;
+        let status = rig.accounts.status();
+        assert_eq!(status.connect_device, SignInState::SignedOut);
+        assert!(status.detail.unwrap().contains("Sign in again once it has"));
     }
 
     #[tokio::test]

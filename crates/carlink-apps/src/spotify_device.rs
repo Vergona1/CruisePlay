@@ -35,8 +35,49 @@ pub fn not_signed_in_toast(device_name: &str) -> String {
     format!("Spotify: open the Spotify app on your phone and pick \"{device_name}\" as the device")
 }
 
-/// Toast shown after a sign-in that ended the daemon.
+/// Toast shown after a new sign-in with an account that is not Premium.
 pub const NOT_PREMIUM_TOAST: &str = "Spotify needs Premium. The sign-in was not kept";
+
+/// Why nothing plays, in few words.
+pub const NO_PREMIUM: &str = "This Spotify account has no Premium";
+
+/// The same with what helps, while the sign-in is kept.
+const NO_PREMIUM_KEPT: &str = "This Spotify account has no Premium. Once it has, tap play. Or sign in with another account in Settings";
+
+/// The same when nobody is signed in now.
+const NO_PREMIUM_GONE: &str = "This Spotify account has no Premium. Sign in again once it has, or with another account in Settings";
+
+/// Whether the account of the player is Premium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Premium {
+    /// It is, or nobody has said otherwise.
+    #[default]
+    Fine,
+    /// Spotify said that it is not. It is not asked again until somebody wants music.
+    Missing,
+    /// It was not, and Spotify is being asked again.
+    Asked,
+}
+
+/// What is known of the sign-in of the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Standing {
+    /// A sign-in is stored.
+    pub stored: bool,
+    /// Whether the account that was tried last is Premium.
+    pub premium: Premium,
+}
+
+impl Standing {
+    /// Why nothing plays and what helps, when that is the account.
+    pub fn no_premium(self) -> Option<&'static str> {
+        match (self.premium, self.stored) {
+            (Premium::Missing, true) => Some(NO_PREMIUM_KEPT),
+            (Premium::Missing, false) => Some(NO_PREMIUM_GONE),
+            _ => None,
+        }
+    }
+}
 
 /// A session that stayed up this long resets the reconnect schedule.
 pub const STABLE_SESSION: Duration = Duration::from_secs(60);
@@ -72,13 +113,6 @@ pub fn web_client_id_file(cfg: &Config) -> PathBuf {
 /// The recordings of the liked songs, inside [`state_dir`]: only their numbers.
 pub fn liked_recordings_file(cfg: &Config) -> PathBuf {
     state_dir(cfg).join("liked_recordings.json")
-}
-
-/// There while a new sign-in is tried and not known to work, inside
-/// [`state_dir`]. librespot ends the process for an account without Premium;
-/// the next start finds this file and can say what happened.
-pub fn trying_file(dir: &Path) -> PathBuf {
-    dir.join("trying_sign_in")
 }
 
 /// The bitrate librespot is asked for: one of 96, 160 or 320 kbit/s. Other

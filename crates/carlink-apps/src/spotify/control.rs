@@ -304,10 +304,11 @@ impl SpotifyPlayer {
         target: MusicTarget,
         options: PlayOptions,
     ) -> ServiceResult<MusicItem> {
+        self.premium_again().await?;
         let player = self.local.get().map(Arc::as_ref);
         let Some(player) = player.filter(|p| p.online() || p.now().is_some()) else {
             if !options.sort.is_own() {
-                return Err(ServiceError::unavailable(NOT_CONNECTED));
+                return Err(self.offline());
             }
             // The Web API has two commands for it.
             let item = self.play(target).await?;
@@ -397,7 +398,7 @@ impl SpotifyPlayer {
             return Err(ServiceError::not_supported(NO_MOVES));
         }
         if !self.here()?.online() {
-            return Err(ServiceError::unavailable(NOT_CONNECTED));
+            return Err(self.offline());
         }
         devices.sort_by_key(|device| !device.here);
         Ok(devices)
@@ -426,9 +427,10 @@ impl SpotifyPlayer {
     }
 
     pub(super) async fn bring_here(&self) -> ServiceResult<()> {
+        self.premium_again().await?;
         let player = self.here()?;
         if !player.online() && player.now().is_none() {
-            return Err(ServiceError::unavailable(NOT_CONNECTED));
+            return Err(self.offline());
         }
         local::take_over(player).await
     }

@@ -17,9 +17,10 @@
 //!   the refresh token of an earlier device sign-in, and without that it waits
 //!   for the Spotify app or for [`ConnectDevice::begin_login`] (browser on the
 //!   Pi, PKCE, loopback redirect). Credentials and tokens are never logged.
-//! - Keeps a new sign-in only after Spotify said that the account is Premium.
-//!   librespot ends the process for any other account; a stored one would
-//!   do that at every start.
+//! - Keeps a new sign-in only after Spotify said that the account is Premium: it would
+//!   take the place of one that works. Nothing plays from an account without Premium. A
+//!   stored one stays, because the subscription may come back, and is tried again at the next
+//!   start, or when somebody wants music or signs in.
 //! - Takes commands from the car screen directly ([`LocalPlayer`]).
 //! - Appears as a Connect device named `apps.spotify.device_name`, type
 //!   automobile, at the configured bitrate and always at full volume: the knob
@@ -35,9 +36,9 @@
 //! here needs the librespot futures to be `Send`.
 //!
 //! Known hazard (see the README): librespot 0.8.0 calls `std::process::exit`
-//! in a few places (a non-Premium account, internal player state errors, a
-//! sink whose `stop` fails). Inside the daemon that ends the whole process.
-//! The sink below therefore never reports a failed `stop`.
+//! in a few places (internal player state errors, a sink whose `start` or `stop` fails).
+//! Inside the daemon that ends the whole process. The sink below therefore never reports a
+//! failed `stop`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -88,7 +89,7 @@ use crate::spotify::{
     code_verifier, form_body, parse_token_reply, respond, wait_for_callback,
 };
 use crate::spotify_catalog::{Saved, SessionCatalog};
-use crate::spotify_device as plan;
+use crate::spotify_device::{self as plan, Premium, Standing};
 use crate::spotify_likes::Likes;
 use crate::spotify_local::{
     Coast, Elsewhere, Load, Loaded, LocalCommand, LocalPlayer, LocalState, NextSong, Place,
@@ -149,6 +150,12 @@ const TOKEN_BUDGET: Duration = Duration::from_secs(20);
 
 /// Longest wait for a connection to Spotify.
 const CONNECT_BUDGET: Duration = Duration::from_secs(40);
+
+/// How long somebody who wants music waits for what Spotify says of the account now.
+const LOOK_WAIT: Duration = Duration::from_secs(8);
+
+/// Right after the last answer it would be the same.
+const LOOK_PAUSE: Duration = Duration::from_secs(10);
 
 const NOT_NEXT: &str = "That song is not up next any more";
 
@@ -299,10 +306,21 @@ enum SessionEnd {
     Shutdown,
     /// Spotify refused the credentials.
     AuthFailed,
+    /// The account is not Premium. Another try would end the same way.
+    NoPremium,
     /// The session ended or could not be set up; try again later.
     Lost,
     /// Somebody signed in anew.
     Replaced,
+}
+
+/// The sign-in of a session, until Spotify has said that the account is Premium.
+#[derive(Default)]
+struct Unproven {
+    /// It is a new one, and came with this refresh token.
+    new: Option<Option<String>>,
+    /// Spotify said so, and the sign-in is stored.
+    proven: bool,
 }
 
 /// A sign-in that just happened and is not stored yet.
@@ -352,8 +370,12 @@ pub(crate) struct ConnectDevice {
     http: reqwest::Client,
     /// A sign-in that just completed, for the device thread.
     fresh: Mutex<Option<Fresh>>,
-    /// Whether a sign-in is stored. Sent for every sign-in and refusal.
-    stored: watch::Sender<bool>,
+    /// What is known of the sign-in. Sent for every sign-in and refusal.
+    standing: watch::Sender<Standing>,
+    /// When Spotify last said that the account is not Premium.
+    refused_at: Mutex<Option<tokio::time::Instant>>,
+    /// Somebody wants music from such an account.
+    look: Notify,
     /// The network may come long after the daemon.
     patience: Mutex<Patience>,
     /// The running Connect session.
@@ -459,7 +481,12 @@ impl ConnectDevice {
             ended: AtomicBool::new(false),
             over: AtomicU64::new(u64::MAX),
             request: AtomicU64::new(u64::MAX),
-            stored: watch::channel(stored).0,
+            standing: watch::Sender::new(Standing {
+                stored,
+                ..Standing::default()
+            }),
+            refused_at: Mutex::default(),
+            look: Notify::new(),
             patience: Mutex::new(Patience::new(NETWORK_PATIENCE)),
             spirc: Mutex::new(None),
             catalog: Mutex::new(None),
@@ -518,12 +545,32 @@ impl ConnectDevice {
 
     /// `true` when a sign-in is stored or was just completed.
     pub(crate) async fn signed_in(&self) -> bool {
-        *self.stored.borrow() || lock(&self.fresh).is_some()
+        self.standing.borrow().stored || lock(&self.fresh).is_some()
     }
 
-    /// Whether a sign-in is stored, sent again for every sign-in and refusal.
-    pub(crate) fn stored(&self) -> watch::Receiver<bool> {
-        self.stored.subscribe()
+    /// What is known of the sign-in, sent again for every sign-in and refusal.
+    pub(crate) fn standing(&self) -> watch::Receiver<Standing> {
+        self.standing.subscribe()
+    }
+
+    /// Spotify said this of the account, or is asked.
+    fn premium(&self, premium: Premium) {
+        self.standing.send_if_modified(|standing| {
+            let news = standing.premium != premium;
+            standing.premium = premium;
+            news
+        });
+    }
+
+    /// After a refusal the same account is asked for again only from here on.
+    fn asks_again(&self) -> bool {
+        self.standing.send_if_modified(|standing| {
+            let missing = standing.premium == Premium::Missing;
+            if missing {
+                standing.premium = Premium::Asked;
+            }
+            missing
+        })
     }
 
     /// The owner of a phone picked the car in the Spotify app.
@@ -677,6 +724,7 @@ impl ConnectDevice {
             auth_data: session.auth_data(),
         };
         if fresh.is_none() && self.load_credentials().await.as_ref() == Some(&credentials) {
+            self.premium(Premium::Fine);
             return;
         }
         let dir = self.dir();
@@ -698,10 +746,18 @@ impl ConnectDevice {
                     self.save_refresh(refresh).await;
                 }
                 tracing::info!("the Spotify sign-in of the player is stored");
-                self.stored.send_replace(true);
+                self.standing.send_replace(Standing {
+                    stored: true,
+                    premium: Premium::Fine,
+                });
             }
             Err(e) => {
                 tracing::warn!(error = %e, "could not store the Spotify sign-in of the player");
+                self.standing.send_if_modified(|standing| {
+                    standing.premium = Premium::Fine;
+                    // Without a stored one it would be told as signed out.
+                    standing.stored
+                });
                 self.events
                     .toast(ToastLevel::Warning, spotify::SAVE_FAILED_TOAST);
             }
@@ -773,29 +829,19 @@ impl ConnectDevice {
         }
     }
 
-    /// Marks that a new sign-in is being tried, or that this is over. Returns
-    /// whether the mark was there.
-    async fn mark_trying(&self, on: bool) -> bool {
-        let dir = self.dir();
-        tokio::task::spawn_blocking(move || {
-            let file = plan::trying_file(&dir);
-            if on {
-                fsutil::write_atomic_private(&file, b"").is_ok()
-            } else {
-                std::fs::remove_file(file).is_ok()
-            }
-        })
-        .await
-        .unwrap_or(false)
+    async fn run(self: Arc<Self>, shutdown: Shutdown) {
+        let session = async |credentials, sign_in: &mut Unproven, shutdown: &mut Shutdown| {
+            self.session(credentials, sign_in, shutdown).await
+        };
+        self.run_with(session, shutdown).await;
     }
 
     /// The device loop: find credentials, run a session, reconnect.
-    async fn run(self: Arc<Self>, mut shutdown: Shutdown) {
-        if self.mark_trying(false).await {
-            tracing::warn!("the last Spotify sign-in ended the daemon; it was not stored");
-            self.events
-                .toast(ToastLevel::Warning, plan::NOT_PREMIUM_TOAST);
-        }
+    async fn run_with(
+        &self,
+        session: impl AsyncFn(Credentials, &mut Unproven, &mut Shutdown) -> SessionEnd,
+        mut shutdown: Shutdown,
+    ) {
         let mut failures: u32 = 0;
         let mut told_owner = false;
         loop {
@@ -839,18 +885,21 @@ impl ConnectDevice {
             let new = refresh.is_some();
             let mut again = None;
             if let Some(refresh) = &refresh {
-                self.mark_trying(true).await;
                 again = Some(Fresh {
                     credentials: credentials.clone(),
                     refresh: refresh.clone(),
                 });
             }
-            let end = self.session(credentials, refresh, &mut shutdown).await;
+            let mut sign_in = Unproven {
+                new: refresh,
+                ..Unproven::default()
+            };
+            self.asks_again();
+            let end = session(credentials, &mut sign_in, &mut shutdown).await;
             *lock(&self.catalog) = None;
             *lock(&self.session) = None;
             self.session_over(matches!(end, SessionEnd::Lost));
-            // The mark is still there when the sign-in was not stored yet.
-            let unproven = new && self.mark_trying(false).await;
+            let unproven = new && !sign_in.proven;
             let lost = matches!(end, SessionEnd::Lost);
             match end {
                 SessionEnd::Shutdown => return,
@@ -861,9 +910,37 @@ impl ConnectDevice {
                 SessionEnd::AuthFailed if new => {
                     // Says nothing about the sign-in that is stored.
                     tracing::warn!("Spotify refused the new device sign-in");
-                    let stored = *self.stored.borrow();
-                    self.stored.send_replace(stored);
+                    self.standing.send_modify(|s| s.premium = Premium::Fine);
                     failures = failures.saturating_add(1);
+                }
+                SessionEnd::NoPremium => {
+                    failures = 0;
+                    tracing::warn!(
+                        new_sign_in = unproven,
+                        "the Spotify account has no Premium; nothing plays from it"
+                    );
+                    *lock(&self.refused_at) = Some(tokio::time::Instant::now());
+                    let Standing { stored, premium } = *self.standing.borrow();
+                    if unproven {
+                        self.events
+                            .toast(ToastLevel::Warning, plan::NOT_PREMIUM_TOAST);
+                        // What is stored may belong to somebody else, and work.
+                        self.premium(match stored {
+                            true => Premium::Asked,
+                            false => Premium::Missing,
+                        });
+                        told_owner = true;
+                        continue;
+                    }
+                    if premium == Premium::Fine {
+                        // Whoever asked again gets the answer there.
+                        self.events.toast(ToastLevel::Warning, plan::NO_PREMIUM);
+                    }
+                    self.premium(Premium::Missing);
+                    if !self.wanted_again(&mut shutdown).await {
+                        return;
+                    }
+                    continue;
                 }
                 SessionEnd::AuthFailed => {
                     // The stored credentials are dead: forget them, so the
@@ -880,7 +957,10 @@ impl ConnectDevice {
                     })
                     .await
                     .unwrap_or(false);
-                    self.stored.send_replace(left);
+                    self.standing.send_replace(Standing {
+                        stored: left,
+                        premium: Premium::Fine,
+                    });
                     failures = failures.saturating_add(1);
                 }
                 SessionEnd::Lost => {
@@ -912,12 +992,26 @@ impl ConnectDevice {
         }
     }
 
-    /// One Connect session, from sign-in to its end. `fresh` is there for a
-    /// sign-in that is not stored yet, with its refresh token.
+    /// Waits until somebody signs in, wants music or starts Spotify anew. Neither time nor
+    /// the internet makes an account Premium. `false`: the daemon stops.
+    async fn wanted_again(&self, shutdown: &mut Shutdown) -> bool {
+        while lock(&self.fresh).is_none() {
+            tokio::select! {
+                _ = shutdown.wait() => return false,
+                // It may be an old signal: only a sign-in that is there counts.
+                _ = self.signed_in.notified() => {}
+                _ = self.anew.notified() => break,
+                _ = self.look.notified() => break,
+            }
+        }
+        true
+    }
+
+    /// One Connect session, from sign-in to its end.
     async fn session(
         &self,
         credentials: Credentials,
-        fresh: Option<Option<String>>,
+        sign_in: &mut Unproven,
         shutdown: &mut Shutdown,
     ) -> SessionEnd {
         let spotify_cfg = &self.cfg.apps.spotify;
@@ -927,7 +1021,19 @@ impl ConnectDevice {
             ..SessionConfig::default()
         };
         let session = Session::new(session_config, None);
+        let work = self.connect(&session, credentials, sign_in, shutdown);
+        while_premium(&session, work).await
+    }
 
+    /// Connects a session and follows it to its end.
+    async fn connect(
+        &self,
+        session: &Session,
+        credentials: Credentials,
+        sign_in: &mut Unproven,
+        shutdown: &mut Shutdown,
+    ) -> SessionEnd {
+        let spotify_cfg = &self.cfg.apps.spotify;
         let mixer: Arc<dyn Mixer> = match SoftMixer::open(MixerConfig::default()) {
             Ok(mixer) => Arc::new(mixer),
             Err(e) => {
@@ -935,7 +1041,7 @@ impl ConnectDevice {
                 return SessionEnd::Lost;
             }
         };
-        let player = self.player_for(&session);
+        let player = self.player_for(session);
 
         let connect_config = ConnectConfig {
             name: spotify_cfg.device_name.clone(),
@@ -982,7 +1088,7 @@ impl ConnectDevice {
         };
         lock(&self.patience).over();
         tracing::info!(device = %spotify_cfg.device_name, "Spotify Connect device is online");
-        let mut changes = spirc.changes();
+        let changes = spirc.changes();
         self.prepare_session(&spirc);
         *lock(&self.spirc) = Some(spirc);
         *lock(&self.session) = Some((session.clone(), Handle::current()));
@@ -991,8 +1097,20 @@ impl ConnectDevice {
             Arc::clone(&self.saved),
         )));
 
+        self.follow(session, spirc_task, changes, sign_in, shutdown)
+            .await
+    }
+
+    /// Follows a session that is connected.
+    async fn follow(
+        &self,
+        session: &Session,
+        spirc_task: impl Future<Output = ()>,
+        mut changes: watch::Receiver<SpircView>,
+        sign_in: &mut Unproven,
+        shutdown: &mut Shutdown,
+    ) -> SessionEnd {
         tokio::pin!(spirc_task);
-        let mut to_keep = Some(fresh);
         let mut proof = tokio::time::interval(PROOF_POLL);
         let mut line = tokio::time::interval(LINE_POLL);
         line.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1022,16 +1140,11 @@ impl ConnectDevice {
                     session.shutdown();
                     return SessionEnd::Lost;
                 }
-                _ = proof.tick(), if to_keep.is_some() => {
+                _ = proof.tick(), if !sign_in.proven => {
                     // librespot sets this after it accepted the account.
-                    if session.get_user_attribute("type").as_deref() == Some("premium")
-                        && let Some(fresh) = to_keep.take()
-                    {
-                        let new = fresh.is_some();
-                        self.keep(&session, fresh).await;
-                        if new {
-                            self.mark_trying(false).await;
-                        }
+                    if session.get_user_attribute("type").as_deref() == Some("premium") {
+                        sign_in.proven = true;
+                        self.keep(session, sign_in.new.take()).await;
                     }
                 }
                 _ = self.signed_in.notified() => {
@@ -2139,6 +2252,30 @@ impl LocalPlayer for ConnectDevice {
         self.playing.subscribe()
     }
 
+    fn no_premium(&self) -> Option<&'static str> {
+        self.standing.borrow().no_premium()
+    }
+
+    async fn look_again(&self) -> ServiceResult<()> {
+        let no = || Err(ServiceError::denied(plan::NO_PREMIUM));
+        let last = *lock(&self.refused_at);
+        let just_now = last.is_some_and(|at| at.elapsed() < LOOK_PAUSE);
+        if just_now || !self.standing.borrow().stored {
+            return no();
+        }
+        let mut news = self.standing.subscribe();
+        if self.asks_again() {
+            tracing::info!("music is wanted: Spotify is asked again about the account");
+            self.look.notify_one();
+        }
+        let answer = news.wait_for(|standing| standing.premium != Premium::Asked);
+        match tokio::time::timeout(LOOK_WAIT, answer).await {
+            Ok(Ok(standing)) if standing.premium == Premium::Fine => Ok(()),
+            Ok(_) => no(),
+            Err(_) => Err(ServiceError::unavailable(spotify::CONNECTING)),
+        }
+    }
+
     fn restart(&self) {
         tracing::info!("the owner starts Spotify anew");
         self.say_goodbye();
@@ -2314,6 +2451,22 @@ impl LocalPlayer for ConnectDevice {
     fn learned(&self, track: &TrackRecord) {
         let news = lock(&self.playback).learned(track);
         self.tell(news);
+    }
+}
+
+/// Does this work with a session for as long as Spotify takes the account for Premium.
+async fn while_premium(session: &Session, work: impl Future<Output = SessionEnd>) -> SessionEnd {
+    let end = tokio::select! {
+        biased;
+        () = session.no_premium() => SessionEnd::NoPremium,
+        end = work => end,
+    };
+    match end {
+        // The session ends with the refusal, and the work may have seen only that.
+        SessionEnd::Lost | SessionEnd::AuthFailed if session.has_no_premium() => {
+            SessionEnd::NoPremium
+        }
+        end => end,
     }
 }
 
