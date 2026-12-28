@@ -81,6 +81,8 @@ pub(crate) fn special(name: &str) -> Option<PedalLockStatus> {
         },
         "lock-gave-up" => PedalLockStatus {
             unit: UnitLock::Unknown,
+            // It was told to work, and may have done so.
+            confirmed: false,
             trouble: Some(
                 "The unit did not confirm. Type the PIN again, or try the button on the unit"
                     .into(),
@@ -129,6 +131,11 @@ pub(crate) fn special(name: &str) -> Option<PedalLockStatus> {
         "pedal-lock-cut" => PedalLockStatus {
             note: Some(LockNote::TrialCurve),
             ..cannot(LockNote::TrialCurve.words(), LockAbility::Curve)
+        },
+        "pedal-lock-left" => PedalLockStatus {
+            note: Some(LockNote::NoThrottle),
+            curve_proven: true,
+            ..cannot(LockNote::NoThrottle.words(), LockAbility::Curve)
         },
         "pedal-lock-elsewhere" => PedalLockStatus {
             unit: UnitLock::Locked,

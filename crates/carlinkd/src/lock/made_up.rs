@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use carlink_core::{
-    LockAbility, LockUnit, LockUnitState, MayWrite, PedalCurve, ServiceError, ServiceResult,
-    UnitLock,
+    LockAbility, LockPlace, LockUnit, LockUnitState, MayWrite, PedalCurve, ServiceError,
+    ServiceResult, UnitLock,
 };
 use tokio::sync::watch;
 
@@ -45,6 +45,8 @@ impl MadeUpUnit {
                 lock: UnitLock::Enabled,
                 word: 1,
                 plain: ability == LockAbility::Curve,
+                by_mode: false,
+                mode: None,
                 made_up: true,
             }),
             curve: std::sync::Mutex::new(usual()),
@@ -116,7 +118,11 @@ impl LockUnit for MadeUpUnit {
         self.state.subscribe()
     }
 
-    async fn lock(&self, may: &MayWrite) -> ServiceResult<()> {
+    async fn keep(&self) -> ServiceResult<()> {
+        Ok(())
+    }
+
+    async fn lock(&self, _place: LockPlace, may: &MayWrite) -> ServiceResult<()> {
         self.reach().await?;
         may.now()?;
         self.note("lock");
@@ -127,7 +133,7 @@ impl LockUnit for MadeUpUnit {
         Ok(())
     }
 
-    async fn unlock(&self, curve: Option<&PedalCurve>) -> ServiceResult<()> {
+    async fn unlock(&self, _place: LockPlace, curve: Option<&PedalCurve>) -> ServiceResult<()> {
         self.reach().await?;
         self.note("unlock");
         let state = *self.state.borrow();
@@ -141,12 +147,17 @@ impl LockUnit for MadeUpUnit {
         Ok(())
     }
 
-    async fn read_curve(&self) -> ServiceResult<PedalCurve> {
+    async fn read_curve(&self, _place: LockPlace) -> ServiceResult<PedalCurve> {
         self.reach().await?;
         Ok(self.curve().clone())
     }
 
-    async fn write_curve(&self, curve: &PedalCurve, may: &MayWrite) -> ServiceResult<()> {
+    async fn write_curve(
+        &self,
+        _place: LockPlace,
+        curve: &PedalCurve,
+        may: &MayWrite,
+    ) -> ServiceResult<()> {
         self.reach().await?;
         may.now()?;
         self.note("curve");

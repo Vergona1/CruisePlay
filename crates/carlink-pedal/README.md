@@ -31,6 +31,9 @@ depend on another one, and so that the rules can be tested without Bluetooth.
     connection it is unknown.
 11. While CruisePlay is shut nothing but unlocking goes to the unit, and the locked unit is searched for by itself, also
     beside music.
+12. An order of the lock names its unit, and with curves for each mode its mode too. While another unit is in use it is
+    refused. No wish leads to a mode that still has the curve of the lock.
+13. Before a lock the list of units has to be on the card, else the unit could not be found again.
 
 ## Files
 
@@ -38,7 +41,7 @@ depend on another one, and so that the rules can be tested without Bluetooth.
 |---|---|
 | `keeper.rs` | The rules, without input or output: time and events in, acts out |
 | `wire.rs` | `Wire`: the open place for the bytes |
-| `made_up.rs` | A made-up unit with made-up bytes. Nothing in it says anything about a real one |
+| `made_up.rs` | A made-up unit with made-up bytes, with a theft protection, one curve, or one for each mode. Nothing in it says anything about a real one |
 | `lock.rs` | The unit as the pedal lock sees it (`LockUnit`) |
 | `units.rs` | The added units, kept in `pedal.units_path` and a `.copy.json` beside it with mode 0600 |
 | `calm.rs` | When the radio belongs to the phone |
@@ -47,8 +50,9 @@ depend on another one, and so that the rules can be tested without Bluetooth.
 | `linux/` | BlueZ as a GATT client, and the read-only look |
 | `capture.rs` | Reads recorded Bluetooth logs |
 
-The serial number and the address of a unit stand only in the 0600 files. They are never logged or sent to the
-screen, and removing the unit deletes them together with its name, favourites and names of modes.
+The serial number and the address of a unit stand only in the two 0600 files and in one good copy that the root helper
+keeps (`/var/lib/carlink-keep/own/pedal.json.db`, of the newest state only). They are never logged or sent to the
+screen, and removing the unit deletes them there too, together with its name, favourites and names of modes.
 
 ## Finding the commands
 
@@ -81,6 +85,7 @@ other devices: they stay outside of the repository.
 | `Wire::is_likely` | Which name does a unit send out? |
 | `Wire::abilities` | Can it set the brightness of its lights and lock its buttons? The page shows these only then |
 | `Wire::anti_theft`, `Wire::curves`, `Wire::ask_lock` | Can it be locked, how, and does it say whether it is? Empty: "not known", and nothing is locked. `has_no_lock` is for a unit that certainly cannot. A function that the maker sells is used only if the unit allows it by itself |
+| `Curves::by_mode` | Does each mode have a curve of its own? Then the button on the unit leaves the lock and its curve stays in the mode from before; the lock knows that and puts it right. Every packet has to name its mode. A unit that writes only into the mode that is on gets no curves here |
 | `linux/mod.rs` | Does it want a Bluetooth pairing? Nothing is paired now |
 | `linux/mod.rs` | ASSUMED: BlueZ gives up an order that hangs when the connection is ended. How long that takes was not measured |
 | `linux/mod.rs` | ASSUMED: BlueZ lets a new start of the daemon go on with a connection that the last one left |

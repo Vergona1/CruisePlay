@@ -99,8 +99,8 @@ pub use pedal::{
     PedalLevelWish, PedalLink, PedalMode, PedalProof, PedalSerial, PedalStatus, PedalUnit,
 };
 pub use pedal_lock::{
-    LockAbility, LockHold, LockNote, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve,
-    PedalLockCommand, PedalLockStatus, PedalPin, Shut, UnitLock,
+    LockAbility, LockHold, LockNote, LockPlace, LockStep, LockUnit, LockUnitState, MayWrite,
+    PedalCurve, PedalLockCommand, PedalLockStatus, PedalPin, Shut, UnitLock,
 };
 pub use secret::Secret;
 pub use services::{

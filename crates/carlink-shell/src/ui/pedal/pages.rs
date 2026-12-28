@@ -66,7 +66,7 @@ fn unit_words(status: &PedalStatus, lock: &PedalLockStatus, unit: &PedalUnit) ->
         return "Locked, or may be. It stays here";
     }
     if lock.trials.contains(&unit.id) {
-        return "May still have the trial curve";
+        return "May not have its own curve now";
     }
     if !unit.in_use {
         return "Tap to use it";

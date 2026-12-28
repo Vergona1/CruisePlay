@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use carlink_core::PedalCurve;
 use carlink_core::pair::{Paired, sum};
+use carlink_core::{PedalCurve, PedalMode};
 use serde::{Deserialize, Serialize};
 
 use super::pin::PinHash;
@@ -32,6 +32,9 @@ pub struct Held {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptCurve {
     pub curve: PedalCurve,
+    /// The mode that it belongs to, for a unit with one for each.
+    #[serde(default)]
+    pub mode: Option<PedalMode>,
     /// It was tried out that a curve can be put back.
     pub proven: bool,
     /// That trial began and has not ended: another curve may be in the unit.
@@ -49,6 +52,10 @@ pub struct Kept {
     /// The wait after so many of them has ended: a start does not begin it again.
     pub served: u32,
     pub held: Option<Held>,
+    /// The units that were sent the curve that gives nothing, with the mode it went to if
+    /// each has its own. It stays here until that curve is known to be another one, also when
+    /// the pedal works again, for it may only be another mode that is on.
+    pub zeros: BTreeMap<u32, Option<PedalMode>>,
     /// The owner opened CruisePlay without this unit. It was locked at that time.
     pub alone: Option<Held>,
     /// Both files were damaged, so there may have been a PIN.

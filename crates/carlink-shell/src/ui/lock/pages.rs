@@ -281,7 +281,16 @@ impl ShellApp {
         }
         if curve {
             let hint = "Its own curve is changed a little and put back";
-            if status.curve_proven {
+            if status.note == Some(LockNote::NoThrottle) {
+                let hint = Some("The lock changed it in one mode");
+                if status.step == LockStep::Restoring {
+                    let end = End::Value("Putting back…");
+                    group.row(pen, "Curve", hint, end, false);
+                } else if group.button(pen, None, "Curve", hint, Button::Does("Put back")) {
+                    let command = PedalLockCommand::RestoreCurve;
+                    a.push(UiAction::Send(ShellCommand::PedalLock(command)));
+                }
+            } else if status.curve_proven {
                 let end = End::Value("Passed");
                 group.row(pen, "Trial", Some(hint), end, false);
             } else if status.step == LockStep::Proving {

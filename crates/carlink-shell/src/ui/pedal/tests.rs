@@ -492,10 +492,10 @@ fn a_unit_that_is_or_may_be_locked_cannot_be_removed() {
     assert!(stage.target("(\"pedal-pill\", true, 1)").is_none());
     assert!(stage.target("(\"pedal-pill\", false, 1)").is_some());
     // The other one can, and it is said what comes with it.
-    assert!(stage.says("trial curve"));
+    assert!(stage.says("not have its own curve"));
     let remove = "(\"pedal-pill\", true, 2)";
     stage.tap(remove);
-    assert!(stage.asked().is_empty() && stage.says("trial curve"));
+    assert!(stage.asked().is_empty() && stage.says("not have its own curve"));
     for _ in 0..12 {
         stage.draw(vec![]);
     }

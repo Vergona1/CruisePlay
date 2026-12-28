@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use crate::calm::{Calm, PhoneNow};
 use crate::keeper::{Act, Ask, BEGIN, Event, Facts, Failure, Keeper, Listen, PROOF};
-use crate::lock::{LockOrder, state_of};
+use crate::lock::{LockOrder, OTHER_UNIT, is_by_mode, state_of};
 use crate::units::{Address, Units};
 use crate::wire::{Order, Packet, Places, Wire, looks_like_a_unit};
 use crate::writes::Write;
@@ -154,6 +154,8 @@ pub(crate) enum Request {
     Change(Ask, oneshot::Sender<ServiceResult<PedalStatus>>),
     /// The pedal lock wants something of the unit.
     Lock(LockOrder),
+    /// The list of units has to be on the card.
+    Keep(oneshot::Sender<ServiceResult<()>>),
 }
 
 /// The unit, for the daemon. Cheap to clone.
@@ -184,7 +186,7 @@ impl Pedal {
         self.status.clone()
     }
 
-    async fn request<T>(
+    pub(crate) async fn request<T>(
         &self,
         make: impl FnOnce(oneshot::Sender<ServiceResult<T>>) -> Request,
     ) -> ServiceResult<T> {
@@ -277,6 +279,7 @@ async fn run(
         abilities: wire.abilities(),
         needs_proof: wire.needs_proof(),
         made_up: wire.is_made_up(),
+        lock_by_mode: is_by_mode(wire.as_ref()),
     });
     let mut actor = Actor {
         keeper: Keeper::new(facts),
@@ -284,6 +287,7 @@ async fn run(
         bluetooth: false,
         units,
         lost,
+        unsaved: false,
         path,
         wire: deps.wire,
         jobs,
@@ -307,6 +311,8 @@ struct Actor {
     units: Units,
     /// There were some, and nobody can read them any more.
     lost: bool,
+    /// The card did not take the last change of the list.
+    unsaved: bool,
     path: PathBuf,
     wire: Option<Arc<dyn Wire>>,
     jobs: mpsc::UnboundedSender<Job>,
@@ -564,6 +570,7 @@ impl Actor {
         let now = LockUnitState {
             unit: self.units.in_use().filter(|_| ready),
             lock: self.keeper.unit_lock(),
+            mode: self.keeper.told_mode().filter(|_| ready && known.by_mode),
             ..known
         };
         self.lock.send_if_modified(|old| {
@@ -586,6 +593,17 @@ impl Actor {
         // As it is at this moment, and not when the request came into the queue.
         let hold = self.follow_hold(now);
         match request {
+            Request::Keep(reply) => {
+                let done = match self.unsaved {
+                    true => self.save().await,
+                    false => Ok(()),
+                };
+                let _ = reply.send(done);
+            }
+            // Asked here and not before: the unit may be another one since the wish began.
+            Request::Lock(order) if order.unit.is_some() && order.unit != self.units.in_use() => {
+                let _ = order.reply.send(Err(ServiceError::unavailable(OTHER_UNIT)));
+            }
             Request::Lock(order) => {
                 if self.order.as_ref().is_some_and(|old| old.reply.is_closed()) {
                     self.order = None;
@@ -602,6 +620,7 @@ impl Actor {
             Request::Change(ask, reply) => {
                 let ask = hold
                     .check()
+                    .and_then(|()| self.may_go(&hold, ask.mode))
                     .and_then(|()| self.keeper.ask(ask, now.into_std()));
                 match ask {
                     Ok(ticket) => {
@@ -622,6 +641,10 @@ impl Actor {
                 let _ = reply.send(done);
             }
         }
+    }
+
+    fn may_go(&self, hold: &LockHold, mode: Option<PedalMode>) -> ServiceResult<()> {
+        mode.map_or(Ok(()), |mode| hold.may_go(self.units.in_use(), mode))
     }
 
     async fn command(&mut self, command: PedalCommand, hold: &LockHold) -> ServiceResult<()> {
@@ -690,6 +713,7 @@ impl Actor {
                 return self.save().await;
             }
         }
+        self.may_go(hold, ask.mode)?;
         self.keeper.ask(ask, now).map(|_| ())
     }
 
@@ -706,6 +730,7 @@ impl Actor {
     async fn save(&mut self) -> ServiceResult<()> {
         let (mut units, path) = (self.units.clone(), self.path.clone());
         let saved = tokio::task::spawn_blocking(move || units.save(&path).map(|()| units)).await;
+        self.unsaved = !matches!(saved, Ok(Ok(_)));
         match saved {
             Ok(Ok(units)) => {
                 self.units = units;

@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use carlink_core::{
-    LockAbility, LockUnit, LockUnitState, MayWrite, PedalCurve, ServiceError, ServiceResult,
-    UnitLock,
+    LockAbility, LockPlace, LockUnit, LockUnitState, MayWrite, PedalCurve, ServiceError,
+    ServiceResult, UnitLock,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
@@ -26,7 +26,7 @@ use tokio::time::timeout;
 use crate::keeper::LockWish;
 use crate::service::{Pedal, Request, STOPPED};
 use crate::units::Units;
-use crate::wire::{Packet, Wire, lock_ability};
+use crate::wire::{Curves, Packet, Wire, lock_ability};
 
 /// So long one unlocking waits for a connection before it says that there is none. The
 /// caller is still there then; it is a new order and not one that lay around.
@@ -35,14 +35,23 @@ const REACH: Duration = Duration::from_secs(4);
 const NO_LOCK: &str = "it is not known how this pedal unit could be locked";
 const NO_CURVES: &str = "this unit has no curves";
 const NO_FIT: &str = "this curve does not fit the pedal unit";
+const NO_MODE: &str = "it is not known which mode of the pedal unit this is for";
+pub(crate) const OTHER_UNIT: &str = "another pedal unit is in use, and nothing was sent";
 
 /// One wish of the lock on its way to the unit.
 pub(crate) struct LockOrder {
+    /// The only unit that it is for.
+    pub(crate) unit: Option<u32>,
     pub(crate) wish: LockWish,
     pub(crate) packet: Packet,
     /// `None` for a question.
     pub(crate) may: Option<MayWrite>,
     pub(crate) reply: oneshot::Sender<ServiceResult<Option<PedalCurve>>>,
+}
+
+/// Whether the lock is a curve that belongs to a mode.
+pub(crate) fn is_by_mode(wire: &dyn Wire) -> bool {
+    lock_ability(wire) == LockAbility::Curve && wire.curves().is_some_and(|c| c.by_mode())
 }
 
 /// What is known of the unit in use before it tells anything.
@@ -57,6 +66,8 @@ pub(crate) fn state_of(wire: Option<&dyn Wire>, units: &Units) -> LockUnitState 
         lock: UnitLock::Unknown,
         word: 0,
         plain: ability == LockAbility::Curve && curves.is_some_and(|c| c.plain().is_some()),
+        by_mode: wire.is_some_and(is_by_mode),
+        mode: None,
         made_up: wire.is_some_and(|wire| wire.is_made_up()),
     }
 }
@@ -72,8 +83,19 @@ impl Pedal {
         Ok(lock_ability(self.wire()?))
     }
 
+    /// The curves of the unit, if `place` says which of them.
+    fn curves(&self, place: LockPlace) -> ServiceResult<&dyn Curves> {
+        let curves = self.wire()?.curves();
+        let curves = curves.ok_or_else(|| ServiceError::not_supported(NO_CURVES))?;
+        if curves.by_mode() != place.mode.is_some() {
+            return Err(ServiceError::unavailable(NO_MODE));
+        }
+        Ok(curves)
+    }
+
     async fn order(
         &self,
+        unit: Option<u32>,
         wish: LockWish,
         packet: Packet,
         may: Option<&MayWrite>,
@@ -99,6 +121,7 @@ impl Pedal {
         let stopped = || ServiceError::unavailable(STOPPED);
         let (reply, answer) = oneshot::channel();
         let order = LockOrder {
+            unit,
             wish,
             packet,
             may: gate,
@@ -115,20 +138,19 @@ impl Pedal {
         }
     }
 
-    async fn put(&self, curve: &PedalCurve, may: &MayWrite) -> ServiceResult<()> {
-        let curves = self.wire()?.curves();
-        let curves = curves.ok_or_else(|| ServiceError::not_supported(NO_CURVES))?;
-        let packet = curves.write(curve);
+    async fn put(&self, place: LockPlace, curve: &PedalCurve, may: &MayWrite) -> ServiceResult<()> {
+        let packet = self.curves(place)?.write(place.mode, curve);
         let packet = packet.ok_or_else(|| ServiceError::invalid(NO_FIT))?;
-        self.order(LockWish::Write, packet, Some(may)).await?;
+        self.order(place.unit, LockWish::Write, packet, Some(may))
+            .await?;
         Ok(())
     }
 
-    async fn let_work(&self, curve: Option<&PedalCurve>) -> ServiceResult<()> {
+    async fn let_work(&self, place: LockPlace, curve: Option<&PedalCurve>) -> ServiceResult<()> {
         // In any gear and at any time, as long as somebody waits for it.
         let may = MayWrite::new(|| Ok(()));
         match self.ability()? {
-            LockAbility::AntiTheft => self.bar(false, &may).await,
+            LockAbility::AntiTheft => self.bar(place.unit, false, &may).await,
             LockAbility::Curve => {
                 let plain = || self.wire.as_ref()?.curves()?.plain();
                 let curve = curve.cloned().or_else(plain);
@@ -136,17 +158,17 @@ impl Pedal {
                 let curve = curve.ok_or_else(|| {
                     ServiceError::invalid("there is no curve to go back to for this unit")
                 })?;
-                self.put(&curve, &may).await
+                self.put(place, &curve, &may).await
             }
             LockAbility::None | LockAbility::Unknown => Err(ServiceError::not_supported(NO_LOCK)),
         }
     }
 
-    async fn bar(&self, locked: bool, may: &MayWrite) -> ServiceResult<()> {
+    async fn bar(&self, unit: Option<u32>, locked: bool, may: &MayWrite) -> ServiceResult<()> {
         let bar = self.wire()?.anti_theft();
         let bar = bar.ok_or_else(|| ServiceError::not_supported(NO_LOCK))?;
         let packet = bar.set(locked);
-        self.order(LockWish::Write, packet, Some(may)).await?;
+        self.order(unit, LockWish::Write, packet, Some(may)).await?;
         Ok(())
     }
 }
@@ -157,21 +179,25 @@ impl LockUnit for Pedal {
         self.lock.clone()
     }
 
-    async fn lock(&self, may: &MayWrite) -> ServiceResult<()> {
+    async fn keep(&self) -> ServiceResult<()> {
+        self.request(Request::Keep).await
+    }
+
+    async fn lock(&self, place: LockPlace, may: &MayWrite) -> ServiceResult<()> {
         match self.ability()? {
-            LockAbility::AntiTheft => self.bar(true, may).await,
+            LockAbility::AntiTheft => self.bar(place.unit, true, may).await,
             LockAbility::Curve => {
                 let nothing = self.wire()?.curves().map(|curves| curves.nothing());
                 let nothing = nothing.filter(|curve| curve.gives_nothing);
                 let nothing = nothing.ok_or_else(|| ServiceError::not_supported(NO_LOCK))?;
-                self.put(&nothing, may).await
+                self.put(place, &nothing, may).await
             }
             LockAbility::None | LockAbility::Unknown => Err(ServiceError::not_supported(NO_LOCK)),
         }
     }
 
-    async fn unlock(&self, curve: Option<&PedalCurve>) -> ServiceResult<()> {
-        let done = self.let_work(curve).await;
+    async fn unlock(&self, place: LockPlace, curve: Option<&PedalCurve>) -> ServiceResult<()> {
+        let done = self.let_work(place, curve).await;
         let mut state = self.lock.clone();
         if done.is_ok() || state.borrow().unit.is_some() {
             return done;
@@ -181,22 +207,26 @@ impl LockUnit for Pedal {
         if !matches!(timeout(REACH, there).await, Ok(Ok(_))) {
             return done;
         }
-        self.let_work(curve).await
+        self.let_work(place, curve).await
     }
 
-    async fn read_curve(&self) -> ServiceResult<PedalCurve> {
-        let curves = self.wire()?.curves();
-        let packet = curves.ok_or_else(|| ServiceError::not_supported(NO_CURVES))?;
-        let packet = packet.read();
-        let curve = self.order(LockWish::Read, packet, None).await?;
+    async fn read_curve(&self, place: LockPlace) -> ServiceResult<PedalCurve> {
+        let packet = self.curves(place)?.read(place.mode);
+        let wish = LockWish::Read(place.mode);
+        let curve = self.order(place.unit, wish, packet, None).await?;
         curve.ok_or_else(|| ServiceError::backend("the pedal unit did not tell its curve"))
     }
 
-    async fn write_curve(&self, curve: &PedalCurve, may: &MayWrite) -> ServiceResult<()> {
+    async fn write_curve(
+        &self,
+        place: LockPlace,
+        curve: &PedalCurve,
+        may: &MayWrite,
+    ) -> ServiceResult<()> {
         if curve.gives_nothing {
             return Err(ServiceError::invalid("this curve gives no throttle"));
         }
-        self.put(curve, may).await
+        self.put(place, curve, may).await
     }
 
     fn softer(&self, curve: &PedalCurve) -> Option<PedalCurve> {

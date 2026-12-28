@@ -178,12 +178,18 @@ async fn locking_and_unlocking_with_each_kind_of_unit() {
     for ability in [LockAbility::AntiTheft, LockAbility::Curve] {
         let dir = tempfile::tempdir().unwrap();
         let s = ready(dir.path(), ability).await;
-        let usual = s.unit.read_curve().await.unwrap();
+        let usual = s.unit.read_curve(LockPlace::default()).await.unwrap();
         s.arm().await.unwrap();
         assert!(s.is_shut());
         let now = s.status();
         assert!(now.confirmed && now.unit == UnitLock::Locked && now.trouble.is_none());
-        assert!(s.unit.read_curve().await.unwrap().gives_nothing);
+        assert!(
+            s.unit
+                .read_curve(LockPlace::default())
+                .await
+                .unwrap()
+                .gives_nothing
+        );
         assert_eq!(s.told(), ["lock"]);
         // In any gear.
         gear(&s.truck, Gear::Drive);
@@ -193,7 +199,10 @@ async fn locking_and_unlocking_with_each_kind_of_unit() {
         a_moment().await;
         assert!(!s.is_shut());
         assert_eq!(s.told(), ["unlock"]);
-        assert_eq!(s.unit.read_curve().await.unwrap(), usual);
+        assert_eq!(
+            s.unit.read_curve(LockPlace::default()).await.unwrap(),
+            usual
+        );
         assert!(s.lock.live().kept.held.is_none());
     }
 }
@@ -402,14 +411,14 @@ async fn a_curve_has_to_come_back_once_before_it_is_taken_away() {
     assert!(s.told().is_empty(), "the trial wants P too");
     gear(&s.truck, Gear::Park);
     // It does not take curves as they are sent: that is no unit to lock.
-    let own = s.unit.read_curve().await.unwrap();
+    let own = s.unit.read_curve(LockPlace::default()).await.unwrap();
     s.unit.bends.store(true, SeqCst);
     assert!(s.lock.perform(PedalLockCommand::ProveCurve).await.is_err());
     assert!(!s.status().curve_proven && s.arm().await.is_err());
     s.unit.bends.store(false, SeqCst);
     s.lock.perform(PedalLockCommand::ProveCurve).await.unwrap();
     assert!(s.status().curve_proven);
-    assert_eq!(s.unit.read_curve().await.unwrap(), own);
+    assert_eq!(s.unit.read_curve(LockPlace::default()).await.unwrap(), own);
     // Another unit has to show it for itself.
     s.unit.say(|u| u.unit = Some(2));
     a_moment().await;
@@ -425,7 +434,7 @@ async fn a_trial_that_the_power_ends_gives_the_own_curve_back() {
     let s = start(dir.path(), &unit(LockAbility::Curve)).run();
     a_moment().await;
     s.set_pin().await;
-    let own = s.unit.read_curve().await.unwrap();
+    let own = s.unit.read_curve(LockPlace::default()).await.unwrap();
     let lock = s.lock.clone();
     tokio::spawn(async move { lock.prove().await });
     s.is_told().await;
@@ -436,12 +445,12 @@ async fn a_trial_that_the_power_ends_gives_the_own_curve_back() {
     let unit = s.unit.clone();
     s.cut().await;
     unit.gone.store(false, SeqCst);
-    assert_eq!(unit.read_curve().await.unwrap(), softer);
+    assert_eq!(unit.read_curve(LockPlace::default()).await.unwrap(), softer);
     let s = start(dir.path(), &unit).run();
     // Not on the road, and it says so meanwhile.
     gear(&s.truck, Gear::Drive);
     tokio::time::sleep(Duration::from_secs(600)).await;
-    assert_eq!(unit.read_curve().await.unwrap(), softer);
+    assert_eq!(unit.read_curve(LockPlace::default()).await.unwrap(), softer);
     assert_eq!(s.status().note, Some(LockNote::TrialCurve));
     assert!(s.arm().await.unwrap_err().message().contains("trial"));
     let restore = PedalLockCommand::RestoreCurve;
@@ -449,13 +458,17 @@ async fn a_trial_that_the_power_ends_gives_the_own_curve_back() {
     gear(&s.truck, Gear::Park);
     s.told();
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(unit.read_curve().await.unwrap(), own, "by itself");
+    assert_eq!(
+        unit.read_curve(LockPlace::default()).await.unwrap(),
+        own,
+        "by itself"
+    );
     assert_eq!((s.told().len(), s.status().note), (1, None));
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert!(s.told().is_empty(), "once");
     assert!(!s.status().curve_proven && s.arm().await.is_err());
     s.lock.perform(PedalLockCommand::ProveCurve).await.unwrap();
-    assert_eq!(unit.read_curve().await.unwrap(), own);
+    assert_eq!(unit.read_curve(LockPlace::default()).await.unwrap(), own);
     let curves = Files::<Curves>::new(dir.path()).read().0;
     assert_eq!(curves.of[&1].curve, own, "the softer one was never kept");
 }
@@ -667,7 +680,13 @@ async fn a_unit_that_locks_and_says_nothing_is_not_called_working() {
         s.unit.silent.store(true, SeqCst);
         let error = s.arm().await.unwrap_err();
         assert!(error.message().contains("may be off"), "{error}");
-        assert!(s.unit.read_curve().await.unwrap().gives_nothing);
+        assert!(
+            s.unit
+                .read_curve(LockPlace::default())
+                .await
+                .unwrap()
+                .gives_nothing
+        );
         let now = s.status();
         assert!(s.is_shut() && !now.confirmed && now.unit == UnitLock::Unknown);
         // Its old word is still "the pedal works". It does not open anything later either.
@@ -681,7 +700,13 @@ async fn a_unit_that_locks_and_says_nothing_is_not_called_working() {
         s.unit.silent.store(false, SeqCst);
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert!(!s.is_shut());
-        assert!(!s.unit.read_curve().await.unwrap().gives_nothing);
+        assert!(
+            !s.unit
+                .read_curve(LockPlace::default())
+                .await
+                .unwrap()
+                .gives_nothing
+        );
     }
 }
 
@@ -722,7 +747,7 @@ async fn cut_with_damage(s: Start, dir: &Path, names: &[&str]) -> Arc<MadeUpUnit
 async fn the_own_curve_outlives_the_loss_of_the_lock_files() {
     let dir = tempfile::tempdir().unwrap();
     let s = ready(dir.path(), LockAbility::Curve).await;
-    let own = s.unit.read_curve().await.unwrap();
+    let own = s.unit.read_curve(LockPlace::default()).await.unwrap();
     let curves = std::fs::read(dir.path().join("pedal_curves.json")).unwrap();
     s.arm().await.unwrap();
     s.disarm("0000").await.unwrap_err();
@@ -740,7 +765,7 @@ async fn the_own_curve_outlives_the_loss_of_the_lock_files() {
     s.lock.perform(disarm).await.unwrap();
     a_moment().await;
     assert!(!s.is_shut() && s.status().note.is_none());
-    assert_eq!(unit.read_curve().await.unwrap(), own);
+    assert_eq!(unit.read_curve(LockPlace::default()).await.unwrap(), own);
 }
 
 #[tokio::test(start_paused = true)]
@@ -755,7 +780,14 @@ async fn without_any_file_the_pedal_gets_a_plain_curve() {
     assert!(s.is_shut() && s.status().curve_lost, "the page says it");
     s.disarm(PIN).await.unwrap();
     a_moment().await;
-    assert!(!s.is_shut() && !unit.read_curve().await.unwrap().gives_nothing);
+    assert!(
+        !s.is_shut()
+            && !unit
+                .read_curve(LockPlace::default())
+                .await
+                .unwrap()
+                .gives_nothing
+    );
     assert_eq!(s.status().note, Some(LockNote::PlainCurve));
     assert!(s.arm().await.is_err(), "the trial counts no more");
     s.lock.perform(PedalLockCommand::ProveCurve).await.unwrap();
@@ -769,7 +801,14 @@ async fn without_any_file_the_pedal_gets_a_plain_curve() {
     let disarm = PedalLockCommand::Disarm { pin: None };
     s.lock.perform(disarm).await.unwrap();
     a_moment().await;
-    assert!(!s.is_shut() && !unit.read_curve().await.unwrap().gives_nothing);
+    assert!(
+        !s.is_shut()
+            && !unit
+                .read_curve(LockPlace::default())
+                .await
+                .unwrap()
+                .gives_nothing
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -886,7 +925,7 @@ async fn a_lock_of_somebody_else_does_not_shut_out_who_has_no_pin() {
 async fn a_curve_that_is_not_that_of_the_trial_is_replaced_only_by_hand() {
     let dir = tempfile::tempdir().unwrap();
     let s = ready(dir.path(), LockAbility::Curve).await;
-    let own = s.unit.read_curve().await.unwrap();
+    let own = s.unit.read_curve(LockPlace::default()).await.unwrap();
     let begun = |curves: &mut Curves| {
         let kept = curves.of.get_mut(&1).unwrap();
         (kept.open, kept.proven) = (true, false);
@@ -902,16 +941,22 @@ async fn a_curve_that_is_not_that_of_the_trial_is_replaced_only_by_hand() {
         gives_nothing: false,
     };
     let may = MayWrite::new(|| Ok(()));
-    s.unit.write_curve(&other, &may).await.unwrap();
+    s.unit
+        .write_curve(LockPlace::default(), &other, &may)
+        .await
+        .unwrap();
     s.lock.save_curves(begun).await.unwrap();
     s.told();
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert!(s.told().is_empty());
-    assert_eq!(s.unit.read_curve().await.unwrap(), other);
+    assert_eq!(
+        s.unit.read_curve(LockPlace::default()).await.unwrap(),
+        other
+    );
     assert_eq!(s.status().note, Some(LockNote::TrialCurve));
     let restore = PedalLockCommand::RestoreCurve;
     s.lock.perform(restore).await.unwrap();
-    assert_eq!(s.unit.read_curve().await.unwrap(), own);
+    assert_eq!(s.unit.read_curve(LockPlace::default()).await.unwrap(), own);
     assert_eq!(s.status().note, None);
 }
 

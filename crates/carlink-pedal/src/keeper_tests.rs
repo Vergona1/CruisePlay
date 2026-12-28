@@ -36,6 +36,7 @@ struct Bench {
 impl Bench {
     fn new(needs_proof: bool) -> Self {
         let facts = Facts {
+            lock_by_mode: false,
             abilities: PedalAbilities {
                 brightness_steps: 4,
                 control_lock: true,

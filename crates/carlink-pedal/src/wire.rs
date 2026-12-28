@@ -49,10 +49,10 @@ pub enum News {
     Serial(bool),
     /// Whether the pedal gives nothing at this moment, whatever does that: its theft
     /// protection, or a curve that stays at zero in the mode that is on. Only what the unit
-    /// itself says, never what was written to it.
+    /// itself says, never what was written to it. In one message it comes after the mode.
     Locked(bool),
-    /// The curve that it has.
-    Curve(PedalCurve),
+    /// A curve that it has, with its mode if each has one ([`Curves::by_mode`]).
+    Curve(Option<PedalMode>, PedalCurve),
 }
 
 /// Bytes for a characteristic.
@@ -104,11 +104,20 @@ pub trait AntiTheft: Send + Sync {
 /// **Not known** for a real unit, and the same holds as for [`AntiTheft`]: curves of one's
 /// own may be something that the maker sells. Every packet needs [`Packet::answered`].
 pub trait Curves: Send + Sync {
-    /// Asks for the curve that it has. It answers with [`News::Curve`].
-    fn read(&self) -> Packet;
+    /// Whether each mode has a curve of its own, or the unit one for all.
+    ///
+    /// If each has one, every packet has to **name its mode**, and `mode` below is always
+    /// `Some`. A unit that writes only into the mode that is on has no curves here: a press
+    /// of its button at the wrong moment would send the curve of the lock into another mode.
+    /// Such a unit also has to tell [`News::Locked`] with or after each new mode; until then
+    /// it is not known.
+    fn by_mode(&self) -> bool;
+
+    /// Asks for a curve that it has. It answers with [`News::Curve`].
+    fn read(&self, mode: Option<PedalMode>) -> Packet;
 
     /// Writes one. `None` when it does not fit this unit.
-    fn write(&self, curve: &PedalCurve) -> Option<Packet>;
+    fn write(&self, mode: Option<PedalMode>, curve: &PedalCurve) -> Option<Packet>;
 
     /// The curve that stays at zero, which is the lock.
     fn nothing(&self) -> PedalCurve;

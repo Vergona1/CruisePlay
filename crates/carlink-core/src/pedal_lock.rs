@@ -9,14 +9,14 @@
 //! The PIN goes one way, from the keypad to the daemon. No state, error or log can say it.
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::error::{ServiceError, ServiceResult};
+use crate::pedal::PedalMode;
 
 /// How this unit can be locked, if at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -64,8 +64,23 @@ pub struct LockUnitState {
     /// With [`LockAbility::Curve`]: [`LockUnit::unlock`] works without a saved curve too.
     /// Without this such a unit is never locked.
     pub plain: bool,
+    /// With [`LockAbility::Curve`]: each mode has a curve of its own. The one that locks then
+    /// stays behind in its mode when the button on the unit goes to the next one.
+    pub by_mode: bool,
+    /// The mode that is on, only with [`Self::by_mode`] and once the unit has told it.
+    pub mode: Option<PedalMode>,
     /// It is the made-up one of the tests and the simulator.
     pub made_up: bool,
+}
+
+/// Which unit an order of the lock is for, and which of its curves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LockPlace {
+    /// Our number of the unit. It is never sent to another one. `None` only when nobody
+    /// knows which one was locked: then it is the one that is there.
+    pub unit: Option<u32>,
+    /// The mode that the curve belongs to, with [`LockUnitState::by_mode`].
+    pub mode: Option<PedalMode>,
 }
 
 /// How the unit answers to the pedal, in its own bytes.
@@ -84,7 +99,8 @@ pub struct PedalCurve {
 #[derive(Clone)]
 pub struct MayWrite {
     check: Arc<dyn Fn() -> ServiceResult<()> + Send + Sync>,
-    given: Arc<AtomicBool>,
+    /// Held while it is asked, so that [`Self::was_given`] never says "no" too early.
+    given: Arc<Mutex<bool>>,
 }
 
 impl MayWrite {
@@ -98,8 +114,9 @@ impl MayWrite {
 
     /// Whether the write may go out at this very moment.
     pub fn now(&self) -> ServiceResult<()> {
+        let mut given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
         (self.check)()?;
-        self.given.store(true, Ordering::SeqCst);
+        *given = true;
         Ok(())
     }
 
@@ -115,7 +132,7 @@ impl MayWrite {
 
     /// Whether it was given at some time. While it was not, nothing has gone out.
     pub fn was_given(&self) -> bool {
-        self.given.load(Ordering::SeqCst)
+        *self.given.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -149,8 +166,11 @@ pub struct LockHold {
     /// The units that are locked, or may be. They cannot be removed. The one that keeps
     /// CruisePlay shut comes first.
     pub locked: Vec<u32>,
-    /// The units that may still have the curve of a trial.
+    /// The units that may still have a curve of ours: that of a trial, or that of the lock.
     pub trials: Vec<u32>,
+    /// The modes that may still have the curve of the lock. No wish leads there: the pedal
+    /// would give nothing. Without a mode it is the only curve of that unit.
+    pub zeros: Vec<(u32, Option<PedalMode>)>,
     /// The highest number that something is kept for. A new unit gets a higher one, so that
     /// it is never taken for one from before.
     pub last: u32,
@@ -170,6 +190,19 @@ impl LockHold {
         Ok(())
     }
 
+    /// Whether this unit may be told to go to this mode.
+    pub fn may_go(&self, unit: Option<u32>, mode: PedalMode) -> ServiceResult<()> {
+        let is_zero = |(of, at): &(u32, Option<PedalMode>)| {
+            Some(*of) == unit && at.is_none_or(|at| at == mode)
+        };
+        if self.zeros.iter().any(is_zero) {
+            return Err(ServiceError::denied(
+                "this mode still gives no throttle; it gets its own curve back first",
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether this unit may be taken out of the list.
     pub fn may_remove(&self, unit: u32, with_trial: bool) -> ServiceResult<()> {
         if self.locked.contains(&unit) {
@@ -179,7 +212,8 @@ impl LockHold {
         }
         if self.trials.contains(&unit) && !with_trial {
             return Err(ServiceError::denied(
-                "this pedal unit may still have the curve of the trial; put its own one back first",
+                "this pedal unit may still have the curve of a trial or of the lock; put its own \
+                 one back first",
             ));
         }
         Ok(())
@@ -195,21 +229,30 @@ pub trait LockUnit: Send + Sync {
     /// What is known of the unit in use, with every change.
     fn watch(&self) -> watch::Receiver<LockUnitState>;
 
+    /// Has everything on the card that it takes to find the unit in use again after a power
+    /// cut. An error: it is not there, and the unit must not be locked.
+    async fn keep(&self) -> ServiceResult<()>;
+
     /// Tells the unit to give no throttle. Asks `may` directly before each write.
-    async fn lock(&self, may: &MayWrite) -> ServiceResult<()>;
+    async fn lock(&self, place: LockPlace, may: &MayWrite) -> ServiceResult<()>;
 
     /// Tells it to work again. `curve` is the one to go back to with
     /// [`LockAbility::Curve`]. When that one is lost, `None` gives a plain curve or the
     /// unit's own normal mode, if it has one ([`LockUnitState::plain`]).
-    async fn unlock(&self, curve: Option<&PedalCurve>) -> ServiceResult<()>;
+    async fn unlock(&self, place: LockPlace, curve: Option<&PedalCurve>) -> ServiceResult<()>;
 
     /// The present curve, read from the unit and not from memory.
-    async fn read_curve(&self) -> ServiceResult<PedalCurve> {
+    async fn read_curve(&self, _place: LockPlace) -> ServiceResult<PedalCurve> {
         Err(ServiceError::not_supported("this unit has no curves"))
     }
 
     /// Writes a curve that gives throttle. Asks `may` directly before each write.
-    async fn write_curve(&self, _curve: &PedalCurve, _may: &MayWrite) -> ServiceResult<()> {
+    async fn write_curve(
+        &self,
+        _place: LockPlace,
+        _curve: &PedalCurve,
+        _may: &MayWrite,
+    ) -> ServiceResult<()> {
         Err(ServiceError::not_supported("this unit has no curves"))
     }
 
@@ -308,7 +351,8 @@ pub enum PedalLockCommand {
     /// Only with [`LockAbility::Curve`]: try out, in Park, that the present curve can be
     /// put back. The lock wants this once for each unit.
     ProveCurve,
-    /// After a trial that broke off: put the own curve back, in Park.
+    /// Put the own curve back: after a trial that broke off, in Park, and into a mode that
+    /// still has the curve of the lock ([`LockNote::NoThrottle`]), in any gear.
     RestoreCurve,
 }
 
@@ -327,7 +371,7 @@ pub enum LockStep {
     Unlocking,
     /// A curve is tried out.
     Proving,
-    /// The own curve is put back after a trial that broke off.
+    /// The own curve is put back after a trial that broke off, or after the lock.
     Restoring,
 }
 
@@ -343,6 +387,9 @@ pub enum LockNote {
     TrialCurve,
     /// The saved curve was lost, so the unit got a plain one.
     PlainCurve,
+    /// The lock was left with the button on the unit, which went to another mode. The one
+    /// from before still gives nothing.
+    NoThrottle,
 }
 
 impl LockNote {
@@ -358,6 +405,9 @@ impl LockNote {
             }
             Self::PlainCurve => {
                 "The saved curve was lost. The pedal has a plain one: choose yours again"
+            }
+            Self::NoThrottle => {
+                "One mode of the pedal unit still gives no throttle. Put its own curve back"
             }
         }
     }
@@ -499,6 +549,7 @@ mod tests {
 
     #[test]
     fn the_permission_remembers_that_it_was_given() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let open = Arc::new(AtomicBool::new(false));
         let look = open.clone();
         let may = MayWrite::new(move || {
@@ -529,6 +580,19 @@ mod tests {
         assert!(hold.may_remove(1, true).is_err());
         assert!(hold.may_remove(2, false).is_err());
         assert!(hold.may_remove(2, true).is_ok() && hold.may_remove(3, false).is_ok());
+    }
+
+    #[test]
+    fn no_wish_leads_to_a_mode_without_throttle() {
+        let hold = LockHold {
+            zeros: vec![(1, Some(PedalMode::City)), (3, None)],
+            ..LockHold::default()
+        };
+        assert!(hold.may_go(Some(1), PedalMode::City).is_err());
+        assert!(hold.may_go(Some(1), PedalMode::Eco).is_ok());
+        assert!(hold.may_go(Some(2), PedalMode::City).is_ok());
+        assert!(hold.may_go(Some(3), PedalMode::Eco).is_err());
+        assert!(hold.may_go(None, PedalMode::City).is_ok());
     }
 
     #[tokio::test]

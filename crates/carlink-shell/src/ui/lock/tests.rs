@@ -511,6 +511,7 @@ fn a_trial_does_not_look_like_locking() {
         for (name, says) in [
             ("pedal-lock-trial", "Trying"),
             ("pedal-lock-cut", "Put its own one back"),
+            ("pedal-lock-left", "still gives no throttle"),
             ("pedal-lock-elsewhere", "says that the pedal is disabled"),
         ] {
             let mut stage = Stage::new(size, |app| app.still_demo());
@@ -530,13 +531,24 @@ fn a_trial_does_not_look_like_locking() {
 }
 
 #[test]
+fn after_an_unlocking_that_nobody_confirmed_the_pedal_is_not_called_disabled() {
+    let mut stage = locked(SIZES[0]);
+    stage.app.show_lock_page("lock-gave-up");
+    let shapes = stage.draw(vec![]);
+    assert!(has(&shapes, "CruisePlay locked") && has(&shapes, "did not confirm"));
+    assert!(!has(&shapes, "Pedal disabled"));
+}
+
+#[test]
 fn a_trial_that_broke_off_has_a_button_for_just_that() {
-    let mut stage = settings();
-    stage.app.show_lock_page("pedal-lock-cut");
-    stage.app.sent.clear();
-    tap(&mut stage, "Trial");
-    let restore = ShellCommand::PedalLock(PedalLockCommand::RestoreCurve);
-    assert_eq!(stage.app.sent.first(), Some(&restore));
+    for (name, row) in [("pedal-lock-cut", "Trial"), ("pedal-lock-left", "Curve")] {
+        let mut stage = settings();
+        stage.app.show_lock_page(name);
+        stage.app.sent.clear();
+        tap(&mut stage, row);
+        let restore = ShellCommand::PedalLock(PedalLockCommand::RestoreCurve);
+        assert_eq!(stage.app.sent.first(), Some(&restore), "{name}");
+    }
 }
 
 #[test]
@@ -559,6 +571,7 @@ fn a_note_about_the_pedal_is_told_once_also_when_it_opens() {
         LockNote::LockedElsewhere,
         LockNote::TrialCurve,
         LockNote::PlainCurve,
+        LockNote::NoThrottle,
     ] {
         stage.app.state.toasts.clear();
         stage.app.state.pedal_lock.note = Some(note);

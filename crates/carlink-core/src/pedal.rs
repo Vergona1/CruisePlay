@@ -376,7 +376,7 @@ pub enum PedalCommand {
     Remove {
         /// Its [`PedalUnit::id`].
         id: u32,
-        /// It may still have the curve of a trial
+        /// It may still have the curve of a trial or of the lock
         /// ([`PedalLockStatus::trials`](crate::PedalLockStatus::trials)), and the screen has
         /// said so. Without this such a unit stays.
         #[serde(default)]

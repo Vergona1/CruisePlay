@@ -99,6 +99,8 @@ pub struct Facts {
     pub needs_proof: bool,
     /// It is the made-up one.
     pub made_up: bool,
+    /// Whether the pedal gives nothing is another question in each mode.
+    pub lock_by_mode: bool,
 }
 
 /// What somebody wants. Empty parts stay as they are.
@@ -209,8 +211,8 @@ pub enum Act {
 pub enum LockWish {
     /// Something that changes the lock or the curve. The unit is asked after it.
     Write,
-    /// The curve.
-    Read,
+    /// The curve, with its mode if each has one.
+    Read(Option<PedalMode>),
 }
 
 /// How far that is.
@@ -272,7 +274,7 @@ impl Told {
             News::Brightness(step) => self.brightness = Some(step),
             News::ControlLock(locked) => self.control_lock = Some(locked),
             News::Locked(locked) => self.locked = Some(locked),
-            News::Serial(_) | News::Curve(_) => {}
+            News::Serial(_) | News::Curve(..) => {}
         }
     }
 
@@ -569,6 +571,11 @@ impl Keeper {
         }
     }
 
+    /// The mode that is on, as the unit has told it.
+    pub fn told_mode(&self) -> Option<PedalMode> {
+        self.told.mode
+    }
+
     /// The unit in use is connected.
     pub fn is_ready(&self) -> bool {
         matches!(self.phase, Phase::Ready { .. })
@@ -594,8 +601,8 @@ impl Keeper {
         let Some(job) = &mut self.lock else { return };
         let failed = || Err(ServiceError::backend(NOT_TAKEN));
         match (&mut job.phase, job.wish) {
-            (LockPhase::Sent { written, .. }, LockWish::Read) if went => *written = true,
-            (LockPhase::Sent { .. }, LockWish::Read) => self.end_lock(failed().map(|()| None)),
+            (LockPhase::Sent { written, .. }, LockWish::Read(_)) if went => *written = true,
+            (LockPhase::Sent { .. }, LockWish::Read(_)) => self.end_lock(failed().map(|()| None)),
             // Also after a "no": the radio is not always sure of it.
             (LockPhase::Sent { .. }, LockWish::Write) => {
                 let done = if went { Ok(()) } else { failed() };
@@ -946,7 +953,15 @@ impl Keeper {
 
     fn hear(&mut self, news: &[News], now: Instant) {
         let before = self.told;
+        let by_mode = self.facts.is_some_and(|facts| facts.lock_by_mode);
         for news in news {
+            if let News::Mode(mode) = news
+                && by_mode
+                && self.told.mode != Some(*mode)
+            {
+                // That was said of another curve.
+                self.told.locked = None;
+            }
             match (&mut self.lock, news) {
                 // It may be older than what is on its way to the unit.
                 (
@@ -959,11 +974,11 @@ impl Keeper {
                 (_, News::Locked(_)) => self.lock_words += 1,
                 (
                     Some(LockJob {
-                        wish: LockWish::Read,
+                        wish: LockWish::Read(wanted),
                         phase: LockPhase::Sent { curve, .. },
                     }),
-                    News::Curve(told),
-                ) => *curve = Some(told.clone()),
+                    News::Curve(of, told),
+                ) if of == wanted => *curve = Some(told.clone()),
                 _ => {}
             }
             self.told.hear(news);

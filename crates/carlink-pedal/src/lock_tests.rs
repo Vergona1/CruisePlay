@@ -2,8 +2,14 @@
 
 use super::*;
 use crate::made_up::MadeUpLock;
-use carlink_core::{LockAbility, LockUnit, MayWrite, PedalCurve, UnitLock};
+use carlink_core::{LockAbility, LockPlace, LockUnit, MayWrite, PedalCurve, UnitLock};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+/// The first unit, with one curve for all modes.
+const HERE: LockPlace = LockPlace {
+    unit: Some(1),
+    mode: None,
+};
 
 fn allowed() -> MayWrite {
     MayWrite::new(|| Ok(()))
@@ -57,13 +63,13 @@ async fn it_locks_and_unlocks_and_believes_only_the_answer_after_that() {
         assert!(before.made_up);
         assert_eq!(before.plain, ability == LockAbility::Curve);
         let may = allowed();
-        b.pedal.lock(&may).await.unwrap();
+        b.pedal.lock(HERE, &may).await.unwrap();
         let locked = b.says(UnitLock::Locked).await;
         assert!(locked.word > before.word && may.was_given());
         assert!(b.unit.is_barred());
         // It tells nothing about that by itself: it was asked.
         assert_eq!(b.orders().last().unwrap(), b"?");
-        b.pedal.unlock(None).await.unwrap();
+        b.pedal.unlock(HERE, None).await.unwrap();
         let works = b.says(UnitLock::Enabled).await;
         assert!(works.word > locked.word && !b.unit.is_barred());
     }
@@ -76,9 +82,9 @@ async fn a_unit_nobody_knows_how_to_lock_gets_nothing() {
         b.add(SERIAL).await.unwrap();
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert_eq!(b.lock_state().ability, LockAbility::Unknown);
-        assert!(b.pedal.lock(&allowed()).await.is_err());
-        assert!(b.pedal.unlock(None).await.is_err());
-        assert!(b.pedal.read_curve().await.is_err());
+        assert!(b.pedal.lock(HERE, &allowed()).await.is_err());
+        assert!(b.pedal.unlock(HERE, None).await.is_err());
+        assert!(b.pedal.read_curve(HERE).await.is_err());
         assert!(b.orders().is_empty() && !b.unit.is_barred());
     }
 }
@@ -88,7 +94,7 @@ async fn the_permission_is_asked_at_the_write_and_its_no_is_told() {
     let b = Bench::lockable(MadeUpLock::AntiTheft).await;
     let before = b.lock_state().word;
     let may = MayWrite::new(|| Err(ServiceError::denied("not in Park")));
-    let e = b.pedal.lock(&may).await.unwrap_err();
+    let e = b.pedal.lock(HERE, &may).await.unwrap_err();
     assert_eq!(e.message(), "not in Park");
     assert!(!may.was_given() && b.lock_writes().is_empty());
     // It is asked all the same how it stands, so that this is known again.
@@ -104,7 +110,7 @@ async fn the_permission_is_asked_at_the_write_and_its_no_is_told() {
         let gone = ServiceError::denied("not in Park");
         parked.then_some(()).ok_or(gone)
     });
-    assert!(b.pedal.lock(&may).await.is_err());
+    assert!(b.pedal.lock(HERE, &may).await.is_err());
     assert_eq!(asked.load(SeqCst), 1, "not before its moment");
     assert!(b.lock_writes().is_empty() && !b.unit.is_barred());
 }
@@ -117,7 +123,7 @@ async fn an_order_of_the_lock_is_never_delivered_later() {
     ] {
         let b = Bench::lockable(MadeUpLock::AntiTheft).await;
         hold_up(&b.unit);
-        assert!(b.pedal.lock(&allowed()).await.is_err());
+        assert!(b.pedal.lock(HERE, &allowed()).await.is_err());
         assert_eq!(b.lock_state().lock, UnitLock::Unknown, "nobody knows");
         b.unit.set_air(Duration::from_millis(80));
         b.says(UnitLock::Enabled).await;
@@ -135,13 +141,13 @@ async fn who_goes_away_leaves_no_order_behind() {
         let b = Bench::lockable(MadeUpLock::AntiTheft).await;
         hold_up(&b.unit);
         let may = allowed();
-        let gone = tokio::time::timeout(Duration::from_millis(500), b.pedal.lock(&may));
+        let gone = tokio::time::timeout(Duration::from_millis(500), b.pedal.lock(HERE, &may));
         assert!(gone.await.is_err());
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert!(b.lock_writes().is_empty() && !b.unit.is_barred());
         b.unit.set_air(Duration::from_millis(80));
         b.says(UnitLock::Enabled).await;
-        b.pedal.lock(&allowed()).await.unwrap();
+        b.pedal.lock(HERE, &allowed()).await.unwrap();
         b.says(UnitLock::Locked).await;
     }
 }
@@ -149,14 +155,14 @@ async fn who_goes_away_leaves_no_order_behind() {
 #[tokio::test(start_paused = true)]
 async fn without_a_connection_nothing_is_known_and_the_words_go_on() {
     let b = Bench::lockable(MadeUpLock::AntiTheft).await;
-    b.pedal.lock(&allowed()).await.unwrap();
+    b.pedal.lock(HERE, &allowed()).await.unwrap();
     let locked = b.says(UnitLock::Locked).await;
     b.unit.set_awake(false);
     let gone = b.says(UnitLock::Unknown).await;
     assert_eq!((gone.unit, gone.word), (None, locked.word));
     assert_eq!(gone.ability, LockAbility::AntiTheft);
     // A lock is not kept for later.
-    assert!(b.pedal.lock(&allowed()).await.is_err());
+    assert!(b.pedal.lock(HERE, &allowed()).await.is_err());
     b.unit.set_awake(true);
     let again = b.says(UnitLock::Locked).await;
     assert!(again.word > gone.word);
@@ -168,16 +174,16 @@ async fn without_a_connection_nothing_is_known_and_the_words_go_on() {
 #[tokio::test(start_paused = true)]
 async fn an_unlocking_waits_a_moment_for_a_unit_that_wakes_up() {
     let b = Bench::lockable(MadeUpLock::AntiTheft).await;
-    b.pedal.lock(&allowed()).await.unwrap();
+    b.pedal.lock(HERE, &allowed()).await.unwrap();
     b.unit.set_awake(false);
     b.says(UnitLock::Unknown).await;
-    let e = b.pedal.unlock(None).await.unwrap_err();
+    let e = b.pedal.unlock(HERE, None).await.unwrap_err();
     assert!(e.message().contains("not connected"), "{e}");
     let wakes = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
         b.unit.set_awake(true);
     };
-    let (done, ()) = tokio::join!(b.pedal.unlock(None), wakes);
+    let (done, ()) = tokio::join!(b.pedal.unlock(HERE, None), wakes);
     done.unwrap();
     b.says(UnitLock::Enabled).await;
 }
@@ -185,26 +191,29 @@ async fn an_unlocking_waits_a_moment_for_a_unit_that_wakes_up() {
 #[tokio::test(start_paused = true)]
 async fn a_curve_is_read_changed_and_put_back() {
     let b = Bench::lockable(MadeUpLock::Curve).await;
-    let own = b.pedal.read_curve().await.unwrap();
+    let own = b.pedal.read_curve(HERE).await.unwrap();
     let softer = b.pedal.softer(&own).unwrap();
     assert!(softer != own && !softer.gives_nothing);
-    b.pedal.write_curve(&softer, &allowed()).await.unwrap();
-    assert_eq!(b.pedal.read_curve().await.unwrap(), softer);
-    b.pedal.lock(&allowed()).await.unwrap();
+    b.pedal
+        .write_curve(HERE, &softer, &allowed())
+        .await
+        .unwrap();
+    assert_eq!(b.pedal.read_curve(HERE).await.unwrap(), softer);
+    b.pedal.lock(HERE, &allowed()).await.unwrap();
     b.says(UnitLock::Locked).await;
-    assert!(b.pedal.read_curve().await.unwrap().gives_nothing);
-    let nothing = b.pedal.read_curve().await.unwrap();
-    let e = b.pedal.write_curve(&nothing, &allowed()).await;
+    assert!(b.pedal.read_curve(HERE).await.unwrap().gives_nothing);
+    let nothing = b.pedal.read_curve(HERE).await.unwrap();
+    let e = b.pedal.write_curve(HERE, &nothing, &allowed()).await;
     assert!(e.is_err(), "that is a lock, not a curve");
-    assert!(b.pedal.unlock(Some(&nothing)).await.is_err());
-    b.pedal.unlock(Some(&own)).await.unwrap();
+    assert!(b.pedal.unlock(HERE, Some(&nothing)).await.is_err());
+    b.pedal.unlock(HERE, Some(&own)).await.unwrap();
     b.says(UnitLock::Enabled).await;
-    assert_eq!(b.pedal.read_curve().await.unwrap(), own);
+    assert_eq!(b.pedal.read_curve(HERE).await.unwrap(), own);
     let odd = PedalCurve {
         bytes: vec![1],
         gives_nothing: false,
     };
-    assert!(b.pedal.write_curve(&odd, &allowed()).await.is_err());
+    assert!(b.pedal.write_curve(HERE, &odd, &allowed()).await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
@@ -216,12 +225,12 @@ async fn no_mode_and_no_level_comes_between_the_lock() {
         .perform(PedalCommand::SetMode { mode })
         .await
         .unwrap();
-    b.pedal.lock(&allowed()).await.unwrap();
+    b.pedal.lock(HERE, &allowed()).await.unwrap();
     b.says(UnitLock::Locked).await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(b.unit.state().0, City);
 
-    b.pedal.unlock(None).await.unwrap();
+    b.pedal.unlock(HERE, None).await.unwrap();
     // One that is on its way is waited for, and one from now on is refused.
     let change = b.pedal.change(Some(Sport), None);
     let lock = async {
@@ -229,7 +238,7 @@ async fn no_mode_and_no_level_comes_between_the_lock() {
         b.hold(|hold| hold.busy = true);
         let may = allowed();
         let (done, e) = tokio::join!(
-            b.pedal.lock(&may),
+            b.pedal.lock(HERE, &may),
             b.pedal.perform(PedalCommand::SetMode { mode: Eco })
         );
         assert!(e.unwrap_err().message().contains("at work"));
@@ -287,7 +296,7 @@ async fn while_it_is_shut_every_command_is_refused() {
 #[tokio::test(start_paused = true)]
 async fn the_locked_unit_is_searched_beside_music_and_with_the_switch_off() {
     let b = Bench::lockable(MadeUpLock::AntiTheft).await;
-    b.pedal.lock(&allowed()).await.unwrap();
+    b.pedal.lock(HERE, &allowed()).await.unwrap();
     b.hold(|hold| (hold.shut, hold.locked) = (true, vec![1]));
     b.phone.send_replace(PhoneNow {
         music: true,
@@ -315,7 +324,7 @@ async fn the_locked_unit_is_searched_beside_music_and_with_the_switch_off() {
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(b.unit.connections(), before);
     b.hold(|hold| hold.urgent = true);
-    b.pedal.unlock(None).await.unwrap();
+    b.pedal.unlock(HERE, None).await.unwrap();
     b.says(UnitLock::Enabled).await;
 }
 
@@ -356,4 +365,61 @@ async fn a_damaged_list_comes_from_its_copy_and_a_lost_one_is_said() {
     b.add(SERIAL).await.unwrap();
     let status = b.until(|s| s.link == PedalLink::Ready).await;
     assert_eq!(status.trouble, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_for_another_unit_is_not_sent() {
+    let b = Bench::lockable(MadeUpLock::Curve).await;
+    let other = LockPlace {
+        unit: Some(2),
+        mode: None,
+    };
+    let own = b.pedal.read_curve(HERE).await.unwrap();
+    assert!(b.pedal.lock(other, &allowed()).await.is_err());
+    assert!(b.pedal.unlock(other, Some(&own)).await.is_err());
+    let e = b.pedal.write_curve(other, &own, &allowed()).await;
+    assert!(e.unwrap_err().message().contains("another"));
+    assert!(b.pedal.read_curve(other).await.is_err());
+    assert!(b.lock_writes().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_curve_of_a_mode_goes_only_there_and_the_lock_is_told_for_the_mode_that_is_on() {
+    let b = Bench::lockable(MadeUpLock::CurveOfMode).await;
+    let state = b.lock_state();
+    assert!(state.by_mode && state.mode == Some(City));
+    // Without its mode nobody knows where it would go.
+    assert!(b.pedal.lock(HERE, &allowed()).await.is_err());
+    let city = LockPlace {
+        mode: Some(City),
+        ..HERE
+    };
+    let own = b.pedal.read_curve(city).await.unwrap();
+    b.pedal.lock(city, &allowed()).await.unwrap();
+    b.says(UnitLock::Locked).await;
+    b.unit.press(Sport, level(0));
+    assert_eq!(b.says(UnitLock::Enabled).await.mode, Some(Sport));
+    assert!(b.pedal.read_curve(city).await.unwrap().gives_nothing);
+    b.pedal.unlock(city, Some(&own)).await.unwrap();
+    assert_eq!(b.pedal.read_curve(city).await.unwrap(), own);
+    assert_eq!(b.unit.state().0, Sport);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_wish_leads_to_the_mode_that_gives_nothing() {
+    let b = Bench::lockable(MadeUpLock::CurveOfMode).await;
+    b.hold(|hold| hold.zeros = vec![(1, Some(Eco))]);
+    let favourite = PedalFavourite {
+        mode: Eco,
+        level: level(1),
+    };
+    for command in [
+        PedalCommand::SetMode { mode: Eco },
+        PedalCommand::Apply { favourite },
+    ] {
+        assert!(b.pedal.perform(command).await.is_err());
+    }
+    assert!(b.pedal.change(Some(Eco), None).await.is_err());
+    b.pedal.change(Some(Sport), None).await.unwrap();
+    assert_eq!(b.unit.state().0, Sport);
 }

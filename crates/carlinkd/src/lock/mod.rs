@@ -12,7 +12,10 @@
 //! - **unlocking** is always possible, in any gear. After the right PIN the unit is told
 //!   again and again while the page is open, and only its own word opens the screen;
 //! - the unit's word goes before our file, also when its own button was pressed. After a
-//!   write only a word counts that came after it: until then the pedal may be off.
+//!   write only a word counts that came after it: until then the pedal may be off;
+//! - when each mode has a curve of its own, the button on the unit leaves the curve of the
+//!   lock behind in the mode from before. That is noted ([`Kept::zeros`]) and put right,
+//!   so that no later tap and no press of the button takes the throttle away in traffic.
 //!
 //! [`people`] keeps everything else of the daemon shut meanwhile.
 
@@ -34,9 +37,9 @@ use std::time::Duration;
 use carlink_core::pair::{Files, Paired};
 use carlink_core::vehicle::{DataSource, Gear};
 use carlink_core::{
-    LockAbility, LockHold, LockNote, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve,
-    PedalLockCommand, PedalLockStatus, PedalPin, ServiceError, ServiceResult, ShellEvent, Shut,
-    Shutdown, Stamp, UnitLock, VehicleBus, VehicleState,
+    LockAbility, LockHold, LockNote, LockPlace, LockStep, LockUnit, LockUnitState, MayWrite,
+    PedalCurve, PedalLockCommand, PedalLockStatus, PedalPin, ServiceError, ServiceResult,
+    ShellEvent, Shut, Shutdown, Stamp, UnitLock, VehicleBus, VehicleState,
 };
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
@@ -69,6 +72,8 @@ const TRY_FOR: Duration = Duration::from_secs(120);
 const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// Everything that gets old is looked at this often, and the reset file less often.
 const LOOK: Duration = Duration::from_secs(1);
+/// While something is on its way that is only allowed in P, the gear is looked at this often.
+const LOOK_AT_GEAR: Duration = Duration::from_millis(50);
 const LOOK_AT_CARD: Duration = Duration::from_secs(10);
 /// While the card takes nothing, each wrong try costs at least this.
 const NO_CARD: Duration = Duration::from_secs(30);
@@ -86,6 +91,10 @@ const OTHER_UNIT: &str = "Another pedal unit is connected. The locked one is not
 const NO_CURVE: &str = "The saved curve was lost, and this unit has no other way back";
 const NOT_WORKS: &str = "The pedal unit has not said that the pedal works now";
 const NOT_SAVED: &str = "The Pi could not save that";
+const OTHER_MODE: &str = "The mode was changed on the pedal unit. Try again";
+const LEFT_PARK: &str = "The gear left Park, so the pedal is not locked: the unit is told to work";
+const NOT_BACK: &str = "The pedal has not got its own curve back yet. Try this again";
+const TRIAL_LEFT: &str = "The gear left Park. The pedal gets its own curve back in Park";
 
 /// Why it is not certain that the truck stands in P at this moment.
 fn in_park(state: &VehicleState, now: Stamp) -> ServiceResult<()> {
@@ -135,6 +144,16 @@ impl Wait {
         let seconds = left.as_millis().div_ceil(1_000) as u32;
         (seconds > 0).then_some(seconds)
     }
+}
+
+/// A unit that has a curve of ours and not its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Open {
+    /// The lock was left with its button, and the curve that gives nothing is still in the
+    /// mode from before.
+    Zero(u32),
+    /// A trial broke off.
+    Trial(u32),
 }
 
 /// What is known at this moment.
@@ -228,10 +247,55 @@ impl Live {
         self.told.unit.filter(|_| there)
     }
 
+    /// The unit with a mode that gives nothing, while the lock is over. In that mode itself
+    /// its own word says all.
+    fn open_zero(&self) -> Option<u32> {
+        let unit = self.told.unit?;
+        let mode = *self.kept.zeros.get(&unit)?;
+        let works = self.told.lock == UnitLock::Enabled && mode != self.told.mode;
+        // Locked and not shut: there is no PIN any more, so nobody wants that lock.
+        let left = works || self.told.lock == UnitLock::Locked;
+        (left && !self.shut()).then_some(unit)
+    }
+
+    /// That is being put right, and the unit has not answered yet.
+    fn lifts(&self) -> bool {
+        let unit = self.told.unit;
+        self.step == LockStep::Restoring
+            && self.told.lock == UnitLock::Unknown
+            && unit.is_some_and(|unit| self.kept.zeros.contains_key(&unit))
+    }
+
+    /// What has to be put right in the unit that is there.
+    fn open_curve(&self) -> Option<Open> {
+        let zero = self.open_zero().map(Open::Zero);
+        zero.or_else(|| self.open_trial().map(Open::Trial))
+    }
+
     /// The unit that is locked, as far as we know.
     fn locked_unit(&self) -> Option<u32> {
         let held = self.kept.held.and_then(|h| h.unit);
         held.or(self.told.unit)
+    }
+
+    /// Where the pedal has to get a curve back so that it works again.
+    fn way_back(&self) -> LockPlace {
+        let unit = self.locked_unit();
+        let there = unit.is_some() && unit == self.told.unit;
+        let says = self.told.mode.filter(|_| there);
+        let sent = unit.and_then(|unit| *self.kept.zeros.get(&unit)?);
+        let mode = match self.told.lock {
+            // It gives nothing in this very mode, whoever did that.
+            UnitLock::Locked if there => says.or(sent),
+            _ => sent.or(says),
+        };
+        LockPlace { unit, mode }
+    }
+
+    /// The saved curve for this place.
+    fn own_curve(&self, place: LockPlace) -> Option<PedalCurve> {
+        let kept = self.curves.of.get(&place.unit?)?;
+        (kept.mode == place.mode).then(|| kept.curve.clone())
     }
 
     /// For whoever holds the connection to the unit.
@@ -242,24 +306,33 @@ impl Live {
             locked.extend(self.told.unit.filter(|unit| !locked.contains(unit)));
         }
         let curves = &self.curves.of;
+        let zeros = &self.kept.zeros;
         let trials = curves.iter().filter(|(_, kept)| kept.open);
-        let trials: Vec<u32> = trials.map(|(unit, _)| *unit).collect();
-        let last = curves.keys().chain(&locked).copied().max().unwrap_or(0);
+        let mut trials: Vec<u32> = trials.map(|(unit, _)| *unit).collect();
+        trials.extend(
+            zeros
+                .keys()
+                .filter(|unit| !curves.get(unit).is_some_and(|c| c.open)),
+        );
+        let last = curves.keys().chain(zeros.keys()).chain(&locked);
+        let last = last.copied().max().unwrap_or(0);
         LockHold {
             shut: self.shut(),
             busy: self.step != LockStep::Idle,
             urgent: self.trying(),
             locked,
             trials,
+            zeros: zeros.iter().map(|(unit, mode)| (*unit, *mode)).collect(),
             last,
         }
     }
 
     /// The curve to go back to is not there any more.
     fn curve_lost(&self) -> bool {
-        let of = self.locked_unit();
-        self.told.ability == LockAbility::Curve
-            && of.is_some_and(|unit| !self.curves.of.contains_key(&unit))
+        let place = self.way_back();
+        // Which one is meant shows when the unit is there.
+        let known = place.unit.is_some() && self.told.by_mode == place.mode.is_some();
+        self.told.ability == LockAbility::Curve && known && self.own_curve(place).is_none()
     }
 
     /// The PIN was right a moment ago, and the locked unit is not here.
@@ -275,6 +348,8 @@ impl Live {
         let trial = matches!(self.step, LockStep::Proving | LockStep::Restoring);
         if self.kept.alone.is_some() {
             Some(LockNote::OpenedAlone)
+        } else if self.open_zero().is_some() || self.lifts() {
+            Some(LockNote::NoThrottle)
         } else if self.told.lock == UnitLock::Locked {
             Some(LockNote::LockedElsewhere)
         } else if self.open_trial().is_some() && !trial {
@@ -306,6 +381,17 @@ impl Live {
         if self.told.ability == LockAbility::Curve && !self.told.plain {
             // Losing one file would be enough to have no way back.
             return no("This pedal unit has no way back without its saved curve: it is not locked");
+        }
+        if self.told.by_mode && self.told.mode.is_none() {
+            return no("The pedal unit has not told its mode yet");
+        }
+        // The saved curve is the only way back for that mode: no other may replace it.
+        if self
+            .told
+            .unit
+            .is_some_and(|u| self.kept.zeros.contains_key(&u))
+        {
+            return no(LockNote::NoThrottle.words());
         }
         if self.open_trial().is_some() {
             return no(LockNote::TrialCurve.words());
@@ -423,6 +509,9 @@ impl PedalLock {
     pub async fn forget_unit(&self, unit: u32) {
         let gone = |curves: &mut Curves| drop(curves.of.remove(&unit));
         let _ = self.save_curves(gone).await;
+        let _ = self
+            .save(|kept| kept.zeros.retain(|of, _| *of != unit))
+            .await;
         self.publish();
     }
 
@@ -620,9 +709,11 @@ impl PedalLock {
             PedalLockCommand::Arm { pin } => self.arm(&pin).await,
             PedalLockCommand::ProveCurve => self.prove().await,
             PedalLockCommand::RestoreCurve => {
-                let id = self.live().open_trial();
-                let id = id.ok_or_else(|| ServiceError::unavailable(NOT_WORKS))?;
-                self.mend(id, true).await
+                let open = self.live().open_curve();
+                match open.ok_or_else(|| ServiceError::unavailable(NOT_WORKS))? {
+                    Open::Zero(id) => self.lift(id).await,
+                    Open::Trial(id) => self.mend(id, true).await,
+                }
             }
             PedalLockCommand::Disarm { .. }
             | PedalLockCommand::OpenAlone
@@ -745,6 +836,24 @@ impl PedalLock {
         (may, end)
     }
 
+    /// Does `work` as long as it is certain that the truck stands in P. Else it is dropped,
+    /// at once: the unit then takes back what may still be on its way.
+    async fn while_in_park<T>(&self, work: impl Future<Output = T>) -> ServiceResult<T> {
+        let left = async {
+            loop {
+                if let Err(error) = self.vehicle.read(|v| in_park(v, Stamp::now())) {
+                    return error;
+                }
+                tokio::time::sleep(LOOK_AT_GEAR).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            error = left => Err(error),
+            done = work => Ok(done),
+        }
+    }
+
     /// Whether it may be locked now. The live state is asked, not the last picture of it.
     fn check_arm(&self) -> ServiceResult<()> {
         let told = *self.unit()?.watch().borrow();
@@ -768,12 +877,24 @@ impl PedalLock {
         }
         self.check_arm()?;
         self.verify(pin).await?;
+        // After a cut the PIN helps only when the unit is still in the list.
+        unit.keep()
+            .await
+            .map_err(|_| ServiceError::unavailable(NOT_SAVED))?;
         // That took a moment.
         self.check_arm()?;
         let told = self.live().told;
-        if told.ability == LockAbility::Curve {
-            self.keep_curve(unit.as_ref(), told.unit).await?;
+        let place = LockPlace {
+            unit: told.unit,
+            mode: told.mode,
+        };
+        let by_curve = told.ability == LockAbility::Curve;
+        if by_curve {
+            self.keep_curve(unit.as_ref(), place).await?;
             self.check_arm()?;
+            if self.live().told.mode != place.mode {
+                return Err(ServiceError::unavailable(OTHER_MODE));
+            }
         }
         self.live().step = LockStep::Locking;
         // First on the card: after a cut in the next moment the screen is shut until the
@@ -782,24 +903,35 @@ impl PedalLock {
             unit: told.unit,
             confirmed: false,
         };
-        self.save(|kept| kept.held = Some(held)).await?;
+        let zero = place.unit.filter(|_| by_curve);
+        let begin = |kept: &mut Kept| {
+            kept.held = Some(held);
+            if let Some(unit) = zero {
+                kept.zeros.insert(unit, place.mode);
+            }
+        };
+        self.save(begin).await?;
         self.publish();
         let (may, over) = self.may_write();
         let before = unit.watch().borrow().word;
         self.live().stale = Some(before);
-        let sent = timeout(ORDER, unit.lock(&may)).await;
+        let sent = timeout(ORDER, self.while_in_park(unit.lock(place, &may))).await;
         over();
-        let sent = sent.unwrap_or_else(|_| Err(ServiceError::timeout("The unit was too slow")));
+        let slow = || Err(ServiceError::timeout("The unit was too slow"));
+        let sent = sent.map_or_else(|_| slow(), |sent| sent.and_then(|sent| sent));
         if let Err(error) = &sent
             && !may.was_given()
         {
             // Nothing has gone out, so its last word still holds.
             self.live().stale = None;
-            self.let_go().await;
+            self.let_go(zero).await;
             return Err(error.clone());
         }
         let wanted = (told.unit, UnitLock::Locked);
-        let lock = said(unit.as_ref(), wanted, before, ANSWER).await;
+        let answer = said(unit.as_ref(), wanted, before, ANSWER);
+        let Ok(lock) = self.while_in_park(answer).await else {
+            return Err(self.take_back(unit.as_ref()));
+        };
         match lock {
             UnitLock::Locked => {
                 let confirmed = Held {
@@ -812,8 +944,9 @@ impl PedalLock {
             }
             // That could be older than the message, or it locks a moment later. So it is
             // told to work once, and its answer to that counts.
-            UnitLock::Enabled if self.make_work(unit.as_ref(), told.unit).await => {
-                self.let_go().await;
+            UnitLock::Enabled if self.make_work(unit.as_ref(), place).await => {
+                // Whether that mode has its own curve again is looked at later.
+                self.let_go(None).await;
                 Err(ServiceError::unavailable(
                     "The unit did not lock. It says that the pedal works",
                 ))
@@ -823,19 +956,43 @@ impl PedalLock {
         }
     }
 
-    /// The pedal is not locked.
-    async fn let_go(&self) {
-        let done = |kept: &mut Kept| (kept.held, kept.reset) = (None, false);
+    /// The gear left Park while the lock was on its way. It may have arrived, or do so in a
+    /// moment. The PIN was right just now, so the unit is told to work as after a PIN: again
+    /// and again, until it says that it does.
+    fn take_back(&self, unit: &dyn LockUnit) -> ServiceError {
+        tracing::warn!("the gear left Park while the pedal was being locked");
+        let told = *unit.watch().borrow();
+        {
+            let mut live = self.live();
+            live.hear(told);
+            live.step = LockStep::Idle;
+            (live.trying, live.missed) = (Some(Instant::now() + TRY_FOR), false);
+        }
+        self.publish();
+        self.tries.notify_one();
+        ServiceError::denied(LEFT_PARK)
+    }
+
+    /// The pedal is not locked. `unsent`: this unit was not sent the curve of the lock.
+    async fn let_go(&self, unsent: Option<u32>) {
+        let done = |kept: &mut Kept| {
+            (kept.held, kept.reset) = (None, false);
+            if let Some(unit) = unsent {
+                kept.zeros.remove(&unit);
+            }
+        };
         let _ = self.save(done).await;
     }
 
     /// Has the curve of today on the card, both copies, before another one replaces it.
-    async fn keep_curve(&self, unit: &dyn LockUnit, id: Option<u32>) -> ServiceResult<()> {
-        let id = id.ok_or_else(|| ServiceError::unavailable(NO_WORD))?;
-        let curve = read_curve(unit).await?;
+    async fn keep_curve(&self, unit: &dyn LockUnit, place: LockPlace) -> ServiceResult<()> {
+        let id = place
+            .unit
+            .ok_or_else(|| ServiceError::unavailable(NO_WORD))?;
+        let curve = read_curve(unit, place).await?;
         let keep = move |curves: &mut Curves| {
             if let Some(old) = curves.of.get_mut(&id) {
-                old.curve = curve;
+                (old.curve, old.mode) = (curve, place.mode);
             }
         };
         self.save_curves(keep).await
@@ -854,13 +1011,24 @@ impl PedalLock {
             }
             _ => return Err(ServiceError::not_supported("This unit needs no such trial")),
         };
+        if told.by_mode && told.mode.is_none() {
+            return Err(ServiceError::unavailable(NOT_WORKS));
+        }
+        if self.live().kept.zeros.contains_key(&id) {
+            // The curve that is saved is still needed.
+            return Err(ServiceError::denied(LockNote::NoThrottle.words()));
+        }
+        let place = LockPlace {
+            unit: Some(id),
+            mode: told.mode,
+        };
         self.vehicle.read(|v| in_park(v, Stamp::now()))?;
         self.step(LockStep::Proving);
         let unit = unit.as_ref();
         if self.live().curves.of.get(&id).is_some_and(|c| c.open) {
             self.mend(id, true).await?;
         }
-        let own = read_curve(unit).await?;
+        let own = read_curve(unit, place).await?;
         let softer = unit.softer(&own).filter(|s| *s != own && !s.gives_nothing);
         let softer = softer.ok_or_else(|| {
             ServiceError::not_supported("The curve of this unit cannot be tried out")
@@ -868,29 +1036,23 @@ impl PedalLock {
         let mark = |proven, open| {
             let kept = KeptCurve {
                 curve: own.clone(),
+                mode: place.mode,
                 proven,
                 open,
             };
             move |all: &mut Curves| drop(all.of.insert(id, kept))
         };
         self.save_curves(mark(false, true)).await?;
-        let (may, over) = self.may_write();
-        let wrote = timeout(ORDER, unit.write_curve(&softer, &may)).await;
-        over();
-        if !may.was_given() {
+        let (sent, wrote) = self.write_in_park(unit, place, &softer).await;
+        if !sent {
             // Nothing has gone out, so there is nothing to put back.
             let _ = self.save_curves(mark(false, false)).await;
-            return wrote.unwrap_or_else(|_| Err(ServiceError::timeout("The unit was too slow")));
+            return wrote;
         }
-        let took = read_curve(unit).await.is_ok_and(|now| now == softer);
-        // In any gear: it is what the pedal always did, and it was changed a moment ago.
-        let until = Instant::now() + ORDER;
-        let may = MayWrite::new(move || {
-            let late = Instant::now() >= until;
-            let too_late = ServiceError::timeout("The unit was too slow");
-            if late { Err(too_late) } else { Ok(()) }
-        });
-        put_back(unit, &own, &may).await?;
+        let took = read_curve(unit, place).await.is_ok_and(|now| now == softer);
+        // Also this only in P: the answer of the pedal does not change under the foot. After
+        // P was left the trial stays open, and [`Self::mend_trials`] ends it.
+        self.put_back(unit, place, &own).await?;
         self.save_curves(mark(took, false)).await?;
         if !took {
             return Err(ServiceError::unavailable(
@@ -901,6 +1063,78 @@ impl PedalLock {
         Ok(())
     }
 
+    /// Writes a curve that gives throttle, only in P. The first answer: whether something may
+    /// have gone out.
+    async fn write_in_park(
+        &self,
+        unit: &dyn LockUnit,
+        place: LockPlace,
+        curve: &PedalCurve,
+    ) -> (bool, ServiceResult<()>) {
+        let (may, over) = self.may_write();
+        let write = self.while_in_park(unit.write_curve(place, curve, &may));
+        let wrote = timeout(ORDER, write).await;
+        over();
+        let slow = || Err(ServiceError::timeout("The unit was too slow"));
+        let wrote = wrote.map_or_else(|_| slow(), |wrote| wrote.and_then(|wrote| wrote));
+        (may.was_given(), wrote)
+    }
+
+    /// Writes the own curve in P and reads whether it is there.
+    async fn put_back(
+        &self,
+        unit: &dyn LockUnit,
+        place: LockPlace,
+        own: &PedalCurve,
+    ) -> ServiceResult<()> {
+        let _ = self.write_in_park(unit, place, own).await;
+        if self.vehicle.read(|v| in_park(v, Stamp::now())).is_err() {
+            return Err(ServiceError::unavailable(TRIAL_LEFT));
+        }
+        if read_curve(unit, place).await.is_ok_and(|now| now == *own) {
+            return Ok(());
+        }
+        Err(ServiceError::unavailable(NOT_BACK))
+    }
+
+    /// Puts the own curve back into the mode that was left with the button on the unit while
+    /// it gave nothing. In any gear and by itself, as that is an unlocking and not the mode
+    /// that is on: until then one more press of the button takes the throttle away.
+    async fn lift(&self, id: u32) -> ServiceResult<()> {
+        let unit = self.unit()?.clone();
+        let unit = unit.as_ref();
+        let (place, own) = {
+            let live = self.live();
+            let mode = live.kept.zeros.get(&id).copied();
+            let mode = mode.ok_or_else(|| ServiceError::unavailable(NOT_WORKS))?;
+            let place = LockPlace {
+                unit: Some(id),
+                mode,
+            };
+            (place, live.own_curve(place))
+        };
+        self.step(LockStep::Restoring);
+        let slow = |_| ServiceError::timeout("The unit was too slow");
+        let now = timeout(ORDER, unit.read_curve(place)).await;
+        let now = now.map_err(slow)??;
+        if now.bytes.is_empty() {
+            return Err(ServiceError::unavailable(NOT_BACK));
+        }
+        // Another one that gives throttle was chosen since, or it never got there.
+        if now.gives_nothing {
+            let wrote = timeout(ORDER, unit.unlock(place, own.as_ref())).await;
+            wrote.map_err(slow)??;
+            let now = read_curve(unit, place).await?;
+            if own.as_ref().is_some_and(|own| *own != now) {
+                return Err(ServiceError::unavailable(NOT_BACK));
+            }
+            if own.is_none() {
+                self.live().plain_given = true;
+            }
+        }
+        self.save(|kept| kept.zeros.retain(|of, _| *of != id)).await
+    }
+
     /// Puts the own curve back after a trial that broke off, in Park. By itself only when
     /// the curve of that trial is what is in the unit: somebody may have chosen another
     /// one since. With `wished` in any case.
@@ -908,22 +1142,24 @@ impl PedalLock {
         let unit = self.unit()?.clone();
         let unit = unit.as_ref();
         self.vehicle.read(|v| in_park(v, Stamp::now()))?;
-        let own = self.live().curves.of.get(&id).map(|c| c.curve.clone());
+        let own = self.live().curves.of.get(&id).cloned();
         let own = own.ok_or_else(|| ServiceError::unavailable(NO_CURVE))?;
+        let (own, mode) = (own.curve, own.mode);
+        let place = LockPlace {
+            unit: Some(id),
+            mode,
+        };
         if self.live().step != LockStep::Proving {
             self.step(LockStep::Restoring);
         }
-        let now = read_curve(unit).await?;
+        let now = read_curve(unit, place).await?;
         if now != own {
             if !wished && unit.softer(&own).as_ref() != Some(&now) {
                 return Err(ServiceError::unavailable(
                     "The unit has another curve than that of the trial",
                 ));
             }
-            let (may, over) = self.may_write();
-            let put = put_back(unit, &own, &may).await;
-            over();
-            put?;
+            self.put_back(unit, place, &own).await?;
         }
         let closed = |all: &mut Curves| {
             if let Some(kept) = all.of.get_mut(&id) {
@@ -933,31 +1169,35 @@ impl PedalLock {
         self.save_curves(closed).await
     }
 
-    /// Looks after a trial that broke off, as soon as its unit is there and the truck
-    /// stands in P.
+    /// Looks after a curve of ours that was left in a unit, as soon as that is there. After a
+    /// trial only in P, after the lock at once.
     async fn mend_trials(&self) {
         let mut tries = 0;
         loop {
             tokio::time::sleep(LOOK).await;
-            let id = self.live().open_trial();
-            let Some(id) = id else {
+            let open = self.live().open_curve();
+            let Some(open) = open else {
                 tries = 0;
                 continue;
             };
-            let parked = self.vehicle.read(|v| in_park(v, Stamp::now())).is_ok();
-            let Some(turn) = self.one.try_lock().ok().filter(|_| parked && tries < MENDS) else {
+            let parked = || self.vehicle.read(|v| in_park(v, Stamp::now())).is_ok();
+            let may = tries < MENDS && (matches!(open, Open::Zero(_)) || parked());
+            let Some(turn) = self.one.try_lock().ok().filter(|_| may) else {
                 continue;
             };
             // It may be done since.
-            if self.live().open_trial() != Some(id) {
+            if self.live().open_curve() != Some(open) {
                 continue;
             }
             tries += 1;
-            let done = self.mend(id, false).await;
+            let done = match open {
+                Open::Zero(id) => self.lift(id).await,
+                Open::Trial(id) => self.mend(id, false).await,
+            };
             self.step(LockStep::Idle);
             drop(turn);
             match done {
-                Ok(()) => tracing::info!("the pedal has its own curve again after a trial"),
+                Ok(()) => tracing::info!("the pedal has its own curve again"),
                 Err(error) => {
                     tracing::warn!(kind = error.kind(), "the own curve was not put back");
                     tokio::time::sleep(MEND_AGAIN).await;
@@ -1046,15 +1286,19 @@ impl PedalLock {
             }
         };
         let told = *unit.watch().borrow();
-        let id = self.live().locked_unit().or(told.unit);
-        if told.unit.is_some() && id != told.unit {
+        let place = {
+            let mut live = self.live();
+            live.hear(told);
+            live.way_back()
+        };
+        if told.unit.is_some() && place.unit != told.unit {
             self.live().missed = true;
             return self.say(OTHER_UNIT);
         }
         if told.ability == LockAbility::Curve && !told.plain && self.live().curve_lost() {
             return self.say(NO_CURVE);
         }
-        if self.make_work(unit.as_ref(), id).await {
+        if self.make_work(unit.as_ref(), place).await {
             self.live().hear(*unit.watch().borrow());
             self.agree().await;
             return self.publish();
@@ -1065,7 +1309,7 @@ impl PedalLock {
 
     /// Tells the unit once to work, and whether it says after that that it does. Without
     /// a saved curve it gets a plain one.
-    async fn make_work(&self, unit: &dyn LockUnit, id: Option<u32>) -> bool {
+    async fn make_work(&self, unit: &dyn LockUnit, place: LockPlace) -> bool {
         let (before, ability) = {
             let told = *unit.watch().borrow();
             (told.word, told.ability)
@@ -1073,15 +1317,26 @@ impl PedalLock {
         let curve = {
             let mut live = self.live();
             live.stale = Some(before);
-            let kept = id.and_then(|id| live.curves.of.get(&id));
-            kept.map(|c| c.curve.clone())
+            live.own_curve(place)
         };
-        let sent = timeout(ORDER, unit.unlock(curve.as_ref())).await;
+        // From here on the pedal may work, also when nobody hears of it any more: only a new
+        // word makes the lock certain again.
+        let doubt = |kept: &mut Kept| {
+            if let Some(held) = &mut kept.held {
+                held.confirmed = false;
+            }
+        };
+        if self.save(doubt).await.is_err() {
+            doubt(&mut self.live().kept);
+        }
+        self.publish();
+        let sent = timeout(ORDER, unit.unlock(place, curve.as_ref())).await;
         if let Ok(Err(error)) = &sent {
             tracing::info!(kind = error.kind(), "the pedal unit was not reached");
         }
         let works = matches!(sent, Ok(Ok(())))
-            && said(unit, (id, UnitLock::Enabled), before, ANSWER).await == UnitLock::Enabled;
+            && said(unit, (place.unit, UnitLock::Enabled), before, ANSWER).await
+                == UnitLock::Enabled;
         if works && curve.is_none() && ability == LockAbility::Curve {
             tracing::warn!("the curve of the pedal was lost: it has a plain one now");
             self.live().plain_given = true;
@@ -1102,7 +1357,8 @@ impl PedalLock {
             if live.told.lock == UnitLock::Enabled && !live.is_same_unit() {
                 return;
             }
-            if live.told.lock == UnitLock::Locked && !live.is_ours() {
+            let old = live.stale.is_some_and(|word| live.told.word <= word);
+            if live.told.lock == UnitLock::Locked && (old || !live.is_ours()) {
                 return;
             }
             (live.kept.held, live.told)
@@ -1128,6 +1384,13 @@ impl PedalLock {
                 kept.reset = false;
             }
             kept.held = new;
+            // It says so of the very mode that was sent the curve of the lock.
+            if let Some(unit) = told.unit
+                && new.is_none()
+                && kept.zeros.get(&unit) == Some(&told.mode)
+            {
+                kept.zeros.remove(&unit);
+            }
             // The unit that was not reached has told how it stands with it.
             if kept
                 .alone
@@ -1230,20 +1493,9 @@ async fn said(
     }
 }
 
-/// Writes the own curve and reads whether it is there.
-async fn put_back(unit: &dyn LockUnit, own: &PedalCurve, may: &MayWrite) -> ServiceResult<()> {
-    let _ = timeout(ORDER, unit.write_curve(own, may)).await;
-    if read_curve(unit).await.is_ok_and(|now| now == *own) {
-        return Ok(());
-    }
-    Err(ServiceError::unavailable(
-        "The pedal has not got its own curve back yet. Try this again",
-    ))
-}
-
 /// The present curve, unless it is the lock itself.
-async fn read_curve(unit: &dyn LockUnit) -> ServiceResult<PedalCurve> {
-    let read = timeout(ORDER, unit.read_curve()).await;
+async fn read_curve(unit: &dyn LockUnit, place: LockPlace) -> ServiceResult<PedalCurve> {
+    let read = timeout(ORDER, unit.read_curve(place)).await;
     let curve = read.unwrap_or_else(|_| Err(ServiceError::timeout("The unit was too slow")))?;
     if curve.gives_nothing || curve.bytes.is_empty() {
         return Err(ServiceError::unavailable(

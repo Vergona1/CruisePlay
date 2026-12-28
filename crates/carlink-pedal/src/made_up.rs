@@ -37,8 +37,10 @@ pub enum MadeUpLock {
     /// With a theft protection.
     #[default]
     AntiTheft,
-    /// With a curve that stays at zero.
+    /// With a curve that stays at zero. It has one for all modes.
     Curve,
+    /// The same, and each mode has a curve of its own.
+    CurveOfMode,
     /// Nothing is known about it, as with a real unit.
     Unknown,
 }
@@ -62,13 +64,17 @@ impl AntiTheft for MadeUpWire {
 }
 
 impl Curves for MadeUpWire {
-    fn read(&self) -> Packet {
-        packet(vec![b'r'])
+    fn by_mode(&self) -> bool {
+        self.lock == MadeUpLock::CurveOfMode
     }
 
-    fn write(&self, curve: &PedalCurve) -> Option<Packet> {
+    fn read(&self, mode: Option<PedalMode>) -> Packet {
+        packet([b"r".to_vec(), place(mode)].concat())
+    }
+
+    fn write(&self, mode: Option<PedalMode>, curve: &PedalCurve) -> Option<Packet> {
         let fits = curve.bytes.len() == POINTS;
-        fits.then(|| packet([b"c", curve.bytes.as_slice()].concat()))
+        fits.then(|| packet([b"c".to_vec(), place(mode), curve.bytes.clone()].concat()))
     }
 
     fn nothing(&self) -> PedalCurve {
@@ -87,6 +93,11 @@ impl Curves for MadeUpWire {
 
 fn mode_of(number: u8) -> Option<PedalMode> {
     PedalMode::ALL.get(usize::from(number)).copied()
+}
+
+/// The mode of a curve in a packet: nothing for a unit that has one for all.
+fn place(mode: Option<PedalMode>) -> Vec<u8> {
+    mode.map(number_of).into_iter().collect()
 }
 
 fn number_of(mode: PedalMode) -> u8 {
@@ -143,7 +154,8 @@ impl Wire for MadeUpWire {
     }
 
     fn curves(&self) -> Option<&dyn Curves> {
-        (self.lock == MadeUpLock::Curve).then_some(self)
+        let has = matches!(self.lock, MadeUpLock::Curve | MadeUpLock::CurveOfMode);
+        has.then_some(self)
     }
 
     fn ask_lock(&self) -> Option<Packet> {
@@ -154,10 +166,17 @@ impl Wire for MadeUpWire {
         if from != NEWS {
             return Vec::new();
         }
-        if let [b'c', points @ ..] = bytes
-            && points.len() == POINTS
+        if let [b'c', told @ ..] = bytes
+            && let Some((mode, points)) = told.split_last_chunk::<POINTS>()
         {
-            return vec![News::Curve(curve(points))];
+            return match *mode {
+                [] => vec![News::Curve(None, curve(points))],
+                [mode] => {
+                    let mode = mode_of(mode).into_iter();
+                    mode.map(|m| News::Curve(Some(m), curve(points))).collect()
+                }
+                _ => Vec::new(),
+            };
         }
         let (pairs, _) = bytes.as_chunks::<2>();
         let news = pairs.iter().filter_map(|[what, value]| match what {
@@ -191,7 +210,8 @@ struct Body {
     locked: bool,
     /// Its theft protection is on. It outlives the power, like the curve.
     barred: bool,
-    curve: [u8; POINTS],
+    /// One for each mode. A unit with one for all has it in each of them.
+    curves: [[u8; POINTS]; 4],
     trusted: bool,
     /// Everything that was written to it.
     written: Vec<Vec<u8>>,
@@ -209,7 +229,7 @@ struct Body {
 impl Body {
     /// The pedal gives nothing.
     fn gives_nothing(&self) -> bool {
-        self.barred || self.curve == [0; POINTS]
+        self.barred || self.curves[usize::from(number_of(self.mode))] == [0; POINTS]
     }
 }
 
@@ -236,7 +256,7 @@ impl Default for MadeUpUnit {
                 brightness: 3,
                 locked: false,
                 barred: false,
-                curve: USUAL,
+                curves: [USUAL; 4],
                 trusted: false,
                 written: Vec::new(),
                 connections: 0,
@@ -320,9 +340,22 @@ impl MadeUpUnit {
         self.body().gives_nothing()
     }
 
-    /// The curve that it has.
+    /// The curve of the mode that is on.
     pub fn curve(&self) -> [u8; POINTS] {
-        self.body().curve
+        self.curve_of(self.state().0)
+    }
+
+    /// The curve of this mode.
+    pub fn curve_of(&self, mode: PedalMode) -> [u8; POINTS] {
+        self.body().curves[usize::from(number_of(mode))]
+    }
+
+    /// Somebody else gives this mode another curve.
+    pub fn set_curve(&self, mode: PedalMode, points: [u8; POINTS]) {
+        self.change(|body| {
+            body.curves[usize::from(number_of(mode))] = points;
+            body.untold = true;
+        });
     }
 
     /// Its mode and level.
@@ -387,8 +420,13 @@ impl MadeUpUnit {
                 body.barred = barred != 0;
                 return None;
             }
-            [b'c', ref points @ ..] => {
-                body.curve = points.try_into().ok()?;
+            [b'c', ref told @ ..] => {
+                let (mode, points) = told.split_last_chunk::<POINTS>()?;
+                match *mode {
+                    [] => body.curves = [*points; 4],
+                    [mode] => *body.curves.get_mut(usize::from(mode))? = *points,
+                    _ => {}
+                }
                 return None;
             }
             [b'?'] => {
@@ -396,8 +434,10 @@ impl MadeUpUnit {
                 let from = NEWS.to_owned();
                 return Some(Heard::Message { from, bytes });
             }
-            [b'r'] => {
-                let bytes = [b"c", body.curve.as_slice()].concat();
+            [b'r', ref mode @ ..] => {
+                let at = mode.first().copied().unwrap_or(number_of(body.mode));
+                let points = body.curves.get(usize::from(at))?;
+                let bytes = [b"c", mode, points.as_slice()].concat();
                 let from = NEWS.to_owned();
                 return Some(Heard::Message { from, bytes });
             }
