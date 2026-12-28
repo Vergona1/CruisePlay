@@ -16,6 +16,7 @@ pub(crate) mod music;
 pub mod opening;
 pub mod overlay;
 mod pages;
+pub(crate) mod pedal;
 pub(crate) mod people;
 pub mod phone;
 pub(crate) mod places;
@@ -55,7 +56,7 @@ impl ShellApp {
         match screen {
             Screen::Home => self.home.wallpaper.paint(painter, l.screen(), p),
             Screen::NowPlaying => self.draw_backdrop(painter, l, p),
-            Screen::Starlink => ink::ground(painter, l.screen(), p),
+            Screen::Starlink | Screen::Pedal => ink::ground(painter, l.screen(), p),
             Screen::Phone if self.call_fills_phone() => {
                 let quiet = background::quiet(p, background::CALL);
                 self.home.behind_call.paint(painter, l.screen(), &quiet);
@@ -112,6 +113,7 @@ impl ShellApp {
             Screen::Pairing => self.draw_pairing(ui, layout, palette, actions),
             Screen::Wifi => self.draw_wifi(ui, layout, palette, actions, now_ms),
             Screen::Starlink => self.draw_starlink(ui, layout, palette, actions),
+            Screen::Pedal => self.draw_pedal(ui, layout, palette, actions, now_ms),
         }
         // What lies below the setup sheet stays, and the sheet comes in.
         if self.setup.is_none() {

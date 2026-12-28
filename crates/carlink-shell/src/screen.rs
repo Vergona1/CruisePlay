@@ -38,6 +38,8 @@ pub enum Screen {
     Wifi,
     /// The state of the Starlink dish, and the way to the account.
     Starlink,
+    /// The throttle controller at the gas pedal.
+    Pedal,
 }
 
 impl Screen {
@@ -58,6 +60,7 @@ impl Screen {
             Self::Pairing => "Pairing",
             Self::Wifi => "Wi-Fi",
             Self::Starlink => "Starlink",
+            Self::Pedal => "Pedal Commander",
         }
     }
 
@@ -73,6 +76,7 @@ impl Screen {
             Self::Video => return None,
             Self::Phone => AppId::Phone,
             Self::Starlink => AppId::Starlink,
+            Self::Pedal => AppId::Pedal,
             Self::Settings
             | Self::Display
             | Self::SideBar
@@ -93,6 +97,7 @@ impl Screen {
             AppId::Phone => Self::Phone,
             AppId::Settings => Self::Settings,
             AppId::Starlink => Self::Starlink,
+            AppId::Pedal => Self::Pedal,
             _ => return None,
         })
     }

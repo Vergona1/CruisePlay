@@ -42,7 +42,7 @@ pub const MAX_ANDROID_TILES: usize = 40;
 /// Usual order of the grid. The daemon may disable these through [`AppInfo`] and
 /// add Android apps by package (see [`launcher_tiles`]); the shell never invents
 /// an app the daemon did not list.
-const CATALOGUE: [(AppId, &str, IconKind); 9] = [
+const CATALOGUE: [(AppId, &str, IconKind); 10] = [
     (AppId::Search, "Destination", IconKind::Flag),
     (AppId::Waze, "Waze", IconKind::Waze),
     (AppId::GoogleMaps, "Google Maps", IconKind::Maps),
@@ -51,8 +51,10 @@ const CATALOGUE: [(AppId, &str, IconKind); 9] = [
     (AppId::Phone, "Phone", IconKind::Phone),
     (AppId::Assistant, "Assistant", IconKind::Assistant),
     (AppId::Settings, "Settings", IconKind::Settings),
-    // The last one, so that no other icon moved when it came.
+    // Behind the others, so that no other icon moved when it came.
     (AppId::Starlink, "Starlink", IconKind::Dish),
+    // Only for who has one: see `fixed_tiles`.
+    (AppId::Pedal, "Pedal", IconKind::Pedal),
 ];
 
 /// What a tap on an app's icon does.
@@ -92,6 +94,7 @@ pub fn look_for(app: &AppId, icon: IconKind, own: Option<Color32>) -> TileLook {
                 | AppId::Spotify
                 | AppId::Starlink
                 | AppId::StarlinkAccount
+                | AppId::Pedal
         ),
     }
 }
@@ -134,8 +137,11 @@ pub fn launcher_tiles(apps: &[AppInfo]) -> Vec<Tile> {
 }
 
 fn fixed_tiles(apps: &[AppInfo]) -> Vec<Tile> {
+    // Few cars have a throttle controller. Without one nothing speaks of it.
+    let pedal = apps.iter().any(|a| a.id == AppId::Pedal);
     CATALOGUE
         .into_iter()
+        .filter(|(id, ..)| pedal || *id != AppId::Pedal)
         .map(|(id, default_title, icon)| {
             let info = apps.iter().find(|a| a.id == id);
             let (title, available, running) = match info {
@@ -222,6 +228,24 @@ mod tests {
             apps.push(android(&format!("com.example.app{i}"), "App"));
         }
         assert_eq!(launcher_tiles(&apps).len(), 9 + MAX_ANDROID_TILES);
+    }
+
+    #[test]
+    fn the_pedal_has_a_tile_only_when_the_daemon_lists_it() {
+        let pedal = |apps: &[AppInfo]| {
+            let tiles = launcher_tiles(apps);
+            tiles.into_iter().find(|t| t.id == AppId::Pedal)
+        };
+        assert_eq!(pedal(&[]), None);
+        let listed = AppInfo {
+            id: AppId::Pedal,
+            title: "Pedal".into(),
+            available: true,
+            running: false,
+        };
+        let tile = pedal(&[listed]).expect("a tile");
+        assert_eq!(tile.action, TileAction::Open(Screen::Pedal));
+        assert!(tile.available);
     }
 
     #[test]

@@ -332,6 +332,47 @@ mod screens {
                 assert!(app.show_page("starlink-asking-details"))
             }),
             ("starlink off", |app| assert!(app.show_page("starlink-off"))),
+            ("pedal", |app| assert!(app.show_page("pedal"))),
+            ("pedal with names", |app| {
+                assert!(app.show_page("pedal-names"))
+            }),
+            ("pedal favourites", |app| {
+                assert!(app.show_page("pedal-full"))
+            }),
+            ("pedal without favourites", |app| {
+                assert!(app.show_page("pedal-bare"))
+            }),
+            ("pedal asked", |app| assert!(app.show_page("pedal-asked"))),
+            ("pedal unconfirmed", |app| {
+                assert!(app.show_page("pedal-unconfirmed"))
+            }),
+            ("pedal gone", |app| assert!(app.show_page("pedal-gone"))),
+            ("pedal refused", |app| {
+                assert!(app.show_page("pedal-refused"))
+            }),
+            ("pedal new", |app| assert!(app.show_page("pedal-new"))),
+            ("pedal options", |app| {
+                assert!(app.show_page("pedal-options"))
+            }),
+            ("pedal devices", |app| {
+                assert!(app.show_page("pedal-devices"))
+            }),
+            ("pedal modes", |app| assert!(app.show_page("pedal-modes"))),
+            ("pedal mode name", |app| {
+                assert!(app.show_page("pedal-mode-name"))
+            }),
+            ("pedal rename", |app| assert!(app.show_page("pedal-rename"))),
+            ("pedal about", |app| assert!(app.show_page("pedal-about"))),
+            ("pedal help", |app| assert!(app.show_page("pedal-help"))),
+            ("pedal find", |app| assert!(app.show_page("pedal-find"))),
+            ("pedal find ended", |app| {
+                assert!(app.show_page("pedal-find-ended"))
+            }),
+            ("pedal find first", |app| {
+                assert!(app.show_page("pedal-find-first"))
+            }),
+            ("pedal digits", |app| assert!(app.show_page("pedal-digits"))),
+            ("pedal name", |app| assert!(app.show_page("pedal-name"))),
             ("wi-fi off", |app| assert!(app.show_page("wifi-off"))),
             ("network", |app| assert!(app.show_page("wifi-network"))),
             ("network in use", |app| {
@@ -428,6 +469,16 @@ mod screens {
         for (n, network) in state.wifi.networks.iter_mut().enumerate() {
             network.name = format!("{n}{}", "W".repeat(31));
         }
+        // As long as the daemon takes a name.
+        let wide = "W".repeat(30);
+        for unit in &mut state.pedal.units {
+            unit.name.clone_from(&wide);
+            let modes = unit.mode_names.values_mut();
+            modes.for_each(|name| name.clone_from(&wide));
+        }
+        for unit in &mut state.pedal.found {
+            unit.name = LONG.into();
+        }
         state.wifi.joined = Some("M".repeat(32));
         state.spotify.detail = Some(LONG.into());
     }
@@ -510,7 +561,7 @@ mod screens {
             let app = &self.app;
             let field = (&app.music_query, &app.video_query, &app.contact_filter);
             format!(
-                "{} {:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?} {:?}",
+                "{} {:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?} {:?} {:?}",
                 app.state.toasts.len(),
                 app.sent.len(),
                 app.stack,
@@ -531,6 +582,7 @@ mod screens {
                     let view = &app.starlink_view;
                     (view.details, view.warnings_from, view.more_lines)
                 },
+                app.pedal_view.seen(),
             )
         }
     }
@@ -606,7 +658,9 @@ mod screens {
                     }
                     assert_eq!(behind_bar, beside, "{size:?} {name}");
                     // The player has a colour of its cover instead, and the dish its own ground.
-                    let plain = name.starts_with("player") || name.starts_with("starlink");
+                    let plain = ["player", "starlink", "pedal"]
+                        .iter()
+                        .any(|page| name.starts_with(page));
                     let curves = if plain { 0 } else { 4 };
                     assert_eq!(beside.len(), curves, "{size:?} {name}");
                     let share = match name {
@@ -751,7 +805,8 @@ mod screens {
                     assert!(
                         all.len() >= 2
                             || ["vehicle", "about"].contains(&name)
-                            || name.starts_with("starlink"),
+                            || name.starts_with("starlink")
+                            || name.starts_with("pedal"),
                         "{name}"
                     );
                     for (i, (r, what)) in all.iter().enumerate() {

@@ -518,6 +518,50 @@ fn situations() -> Vec<Situation> {
             assert!(b.app.show_page("starlink-trouble-details"));
         }),
         ("starlink off", |b| assert!(b.app.show_page("starlink-off"))),
+        ("pedal", |b| assert!(b.app.show_page("pedal"))),
+        ("pedal with names", |b| {
+            assert!(b.app.show_page("pedal-names"))
+        }),
+        ("pedal favourites", |b| {
+            assert!(b.app.show_page("pedal-full"))
+        }),
+        ("pedal without favourites", |b| {
+            assert!(b.app.show_page("pedal-bare"))
+        }),
+        ("pedal asked", |b| assert!(b.app.show_page("pedal-asked"))),
+        ("pedal unconfirmed", |b| {
+            assert!(b.app.show_page("pedal-unconfirmed"))
+        }),
+        ("pedal gone", |b| assert!(b.app.show_page("pedal-gone"))),
+        ("pedal refused", |b| {
+            assert!(b.app.show_page("pedal-refused"))
+        }),
+        ("pedal new", |b| assert!(b.app.show_page("pedal-new"))),
+        ("pedal options", |b| {
+            assert!(b.app.show_page("pedal-options"))
+        }),
+        ("pedal devices", |b| {
+            assert!(b.app.show_page("pedal-remove"))
+        }),
+        ("pedal modes", |b| assert!(b.app.show_page("pedal-modes"))),
+        ("pedal mode name", |b| {
+            assert!(b.app.show_page("pedal-mode-name"))
+        }),
+        ("pedal rename", |b| assert!(b.app.show_page("pedal-rename"))),
+        ("pedal about", |b| assert!(b.app.show_page("pedal-about"))),
+        ("pedal help", |b| assert!(b.app.show_page("pedal-help"))),
+        ("pedal find", |b| assert!(b.app.show_page("pedal-find"))),
+        ("pedal find ended", |b| {
+            assert!(b.app.show_page("pedal-find-ended"))
+        }),
+        ("pedal find first", |b| {
+            assert!(b.app.show_page("pedal-find-first"))
+        }),
+        ("pedal digits", |b| assert!(b.app.show_page("pedal-digits"))),
+        ("pedal digits short", |b| {
+            assert!(b.app.show_page("pedal-digits-short"))
+        }),
+        ("pedal name", |b| assert!(b.app.show_page("pedal-name"))),
         ("password", |b| assert!(b.app.show_page("wifi-typed"))),
         ("other network", |b| assert!(b.app.show_page("wifi-other"))),
         ("pairing", |b| b.app.open(Screen::Pairing)),

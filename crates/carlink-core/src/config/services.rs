@@ -981,8 +981,8 @@ pub enum TelephonyBackend {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PedalConfig {
-    /// Connect to the unit in use. Adding a unit on the car screen switches it on, and
-    /// removing the last one off.
+    /// Its app on the home screen, and the connection to the unit in use. Settings >
+    /// Vehicle has a switch for it.
     pub enabled: bool,
     /// The units that were added, with their serial numbers. Only the daemon can read it.
     pub units_path: PathBuf,

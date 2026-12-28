@@ -147,6 +147,8 @@ pub enum IconKind {
     Star,
     /// A dish that hears a satellite (Starlink launcher tile).
     Dish,
+    /// A gas pedal and the curve of its answer.
+    Pedal,
     /// Three dots: what else can be done with it.
     More,
     /// An arrow that goes round to the left, with 15 in it: seconds back.
@@ -251,6 +253,7 @@ impl IconKind {
         Self::CallOut,
         Self::Star,
         Self::Dish,
+        Self::Pedal,
         Self::More,
         Self::Back15,
         Self::Forward15,
@@ -337,6 +340,7 @@ impl IconKind {
             Self::CallOut => "outgoing call",
             Self::Star => "favourites",
             Self::Dish => "satellite dish",
+            Self::Pedal => "gas pedal",
             Self::More => "more",
             Self::Back15 => "15 seconds back",
             Self::Forward15 => "15 seconds on",
@@ -1112,6 +1116,14 @@ fn sign(kind: IconKind) -> Drawing {
                 .disc(13.6, 9.6, 1.7)
                 .arc(13.6, 9.6, 7.2, -84.0, -6.0)
         }
+        IconKind::Pedal => {
+            let foot = d.block(-3.0, -7.4, 3.0, 7.4, 2.2).turned(0.0, 0.0, 20.0);
+            foot.each(|(x, y)| (x + 7.0, y + 14.0)).line(&bow(
+                (12.6, 20.4),
+                (13.2, 5.0),
+                (21.6, 3.8),
+            ))
+        }
         IconKind::Star => {
             let point = |n: u8| {
                 let turn = (f32::from(n) * 36.0 - 90.0).to_radians();
@@ -1534,6 +1546,32 @@ fn satellite() -> Vec<(Drawing, Ink)> {
     ]
 }
 
+/// A gas pedal and the light of the curve that says how the engine answers it.
+fn pedal() -> Vec<(Drawing, Ink)> {
+    let d = Drawing::default;
+    let line = |points: &[Point], wide: f32| d().part(Form::line(points), wide / 2.0).on_tile();
+    let curve = bow((23.5, 76.5), (29.0, 28.5), (76.5, 23.5));
+    let light = Color32::from_rgb(0x8F, 0xA8, 0xFF);
+    // Upright around (0, 0), then it leans like a real one.
+    let place = |drawing: Drawing| {
+        let turned = drawing.turned(0.0, 0.0, 16.0);
+        turned.each(|(x, y)| (x + 60.0, y + 61.0)).on_tile()
+    };
+    let plate = d().block(-12.5, -20.0, 12.5, 20.0, 5.5);
+    let mut treads = d();
+    for y in [-10.5, -3.5, 3.5, 10.5] {
+        treads = treads.part(Form::line(&[(-5.6, y), (5.6, y)]), 1.45);
+    }
+    let dark = Color32::from_rgb(0x12, 0x16, 0x30);
+    vec![
+        (line(&curve, 15.0), Ink::Faint(light, 0.10)),
+        (line(&curve, 9.0), Ink::Faint(light, 0.20)),
+        (line(&curve, 4.4), Ink::Own(light)),
+        (place(plate), Ink::Own(Color32::WHITE)),
+        (place(treads), Ink::Own(dark)),
+    ]
+}
+
 /// The drawing on a tile, from back to front: filled forms that lie over each other.
 fn glyph(kind: IconKind) -> Vec<(Drawing, Ink)> {
     let full = Ink::Glyph(1.0);
@@ -1550,6 +1588,7 @@ fn glyph(kind: IconKind) -> Vec<(Drawing, Ink)> {
         ],
         IconKind::Settings => vec![(gear().cut().disc(MID, MID, 3.5), full)],
         IconKind::Dish => satellite(),
+        IconKind::Pedal => pedal(),
         IconKind::App => {
             let two = |a: Point, b: Point| {
                 Drawing::default()
@@ -2029,11 +2068,11 @@ mod tests {
         labels.sort_unstable();
         labels.dedup();
         assert_eq!(labels.len(), total);
-        assert_eq!(total, 81);
+        assert_eq!(total, 82);
     }
 
     /// The apps with a tile of our own drawing.
-    fn apps() -> [AppId; 10] {
+    fn apps() -> [AppId; 11] {
         [
             AppId::Search,
             AppId::Waze,
@@ -2042,6 +2081,7 @@ mod tests {
             AppId::YouTube,
             AppId::Phone,
             AppId::Starlink,
+            AppId::Pedal,
             AppId::Assistant,
             AppId::Settings,
             AppId::Android("com.example.app".into()),
@@ -2075,7 +2115,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         for (name, p) in [("night", Palette::DARK), ("day", Palette::LIGHT)] {
             // Tiles of 170 and 87 px, on the page and on the brightest curve.
-            let mut sheet = image::RgbImage::new(10 * 200 + 20, 660);
+            let mut sheet = image::RgbImage::new(11 * 200 + 20, 660);
             for (_, y, pixel) in sheet.enumerate_pixels_mut() {
                 let ground = if y < 330 { p.background } else { p.curves[1] };
                 pixel.0 = [ground.r(), ground.g(), ground.b()];

@@ -37,6 +37,9 @@ pub enum AppId {
     Browser,
     /// The Starlink page of the shell: the state of the dish, and the way to the account.
     Starlink,
+    /// The page of the shell for the throttle controller at the gas pedal. In the list of
+    /// apps only while `pedal.enabled` is on.
+    Pedal,
     /// The Starlink account website in a browser window of its own. Opened from the
     /// Starlink page, never a launcher entry.
     StarlinkAccount,
@@ -81,6 +84,7 @@ impl AppId {
                 | Self::NowPlaying
                 | Self::Settings
                 | Self::Starlink
+                | Self::Pedal
         )
     }
 
@@ -109,6 +113,7 @@ impl AppId {
             "nowplaying" => Self::NowPlaying,
             "settings" => Self::Settings,
             "starlink" | "dish" => Self::Starlink,
+            "pedal" | "pedal commander" | "pedalcommander" => Self::Pedal,
             _ => return None,
         })
     }
@@ -1061,6 +1066,9 @@ mod tests {
         assert!(AppId::Starlink.is_shell_screen() && !AppId::Starlink.is_web_page());
         assert!(HomeLayout::can_place(&AppId::Starlink) && HomeLayout::can_hide(&AppId::Starlink));
         assert_eq!(AppId::parse_loose("Starlink"), Some(AppId::Starlink));
+        assert!(AppId::Pedal.is_shell_screen() && !AppId::Pedal.is_web_page());
+        assert!(HomeLayout::can_place(&AppId::Pedal) && HomeLayout::can_hide(&AppId::Pedal));
+        assert_eq!(AppId::parse_loose("Pedal Commander"), Some(AppId::Pedal));
         assert_eq!(AppId::parse_loose("browser"), None);
         let json = serde_json::to_string(&AppId::Android("com.example".into())).unwrap();
         assert_eq!(json, r#"{"app":"android","arg":"com.example"}"#);

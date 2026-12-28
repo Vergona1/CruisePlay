@@ -644,6 +644,8 @@ pub struct SettingsSnapshot {
     pub look: ShellLook,
     /// How fine Android draws at the moment, per cent; `None` before it has a size.
     pub map_scale_pct: Option<u16>,
+    /// `pedal.enabled`: the tile of the throttle controller is there.
+    pub pedal: bool,
 }
 
 /// Daemon -> shell.

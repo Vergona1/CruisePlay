@@ -296,6 +296,8 @@ pub struct ShellApp {
     pub(crate) typed_name: String,
     /// The page of the Starlink dish.
     pub(crate) starlink_view: crate::ui::starlink::StarlinkView,
+    /// The pages of the throttle controller, and what is typed there.
+    pub(crate) pedal_view: crate::ui::pedal::PedalView,
     /// The device whose button was tapped once to forget it, and when, ms.
     pub(crate) forgets: Option<(String, u64)>,
     /// The finger on Home.
@@ -414,6 +416,7 @@ impl ShellApp {
             places: crate::ui::places::PlacesView::default(),
             typed_name: String::new(),
             starlink_view: crate::ui::starlink::StarlinkView::default(),
+            pedal_view: crate::ui::pedal::PedalView::default(),
             forgets: None,
             home_press: HomePress::Up,
             turn: crate::ui::turn::TurnWatch::default(),
@@ -486,6 +489,14 @@ impl ShellApp {
         if let Transport::Demo { last_tick, .. } = &mut self.transport {
             *last_tick = Instant::now() + Duration::from_secs(86_400);
         }
+    }
+
+    /// Shows a state of the pedal unit, from which that of the demo goes on.
+    pub(crate) fn show_pedal(&mut self, status: carlink_core::PedalStatus) {
+        if let Transport::Demo { daemon, .. } = &mut self.transport {
+            daemon.set_pedal(status.clone());
+        }
+        self.show_event(carlink_core::ShellEvent::Pedal(status));
     }
 
     /// No daemon is behind it: everything is made up.
@@ -650,6 +661,10 @@ impl ShellApp {
             Screen::NowPlaying => self.music.place(),
             Screen::Wifi => {
                 let (steps, part) = self.wifi.place();
+                (steps, part, false)
+            }
+            Screen::Pedal => {
+                let (steps, part) = self.pedal_view.place();
                 (steps, part, false)
             }
             Screen::Phone => {
@@ -1065,6 +1080,9 @@ impl ShellApp {
         if screen == Screen::Starlink && self.stack.current() != screen {
             self.starlink_view.begin();
         }
+        if screen == Screen::Pedal && self.stack.current() != screen {
+            self.pedal_begin();
+        }
         self.contact_shown = None;
         self.adding_call = false;
         self.list = List::default();
@@ -1112,7 +1130,8 @@ impl ShellApp {
             | Screen::SideBar
             | Screen::BluetoothSwitches
             | Screen::Pairing
-            | Screen::Starlink => {}
+            | Screen::Starlink
+            | Screen::Pedal => {}
         }
     }
 
@@ -1166,6 +1185,7 @@ impl ShellApp {
                         Screen::NowPlaying => self.music.back(),
                         Screen::Phone => self.phone_back(),
                         Screen::Wifi => self.wifi_back(),
+                        Screen::Pedal => self.pedal_back(),
                         _ => false,
                     };
                     self.list = List::default();
@@ -1445,7 +1465,7 @@ impl ShellApp {
         let over = |since: u64| now_ms >= since + crate::ui::settings::FORGET_ASKS_MS;
         let asks = matches!(
             self.stack.current(),
-            Screen::Bluetooth | Screen::Pairing | Screen::Settings | Screen::Wifi
+            Screen::Bluetooth | Screen::Pairing | Screen::Pedal | Screen::Settings | Screen::Wifi
         );
         if !asks || self.forgets.as_ref().is_some_and(|(_, s)| over(*s)) {
             self.forgets = None;
@@ -1453,6 +1473,7 @@ impl ShellApp {
         self.watch_arranging(now_ms);
         self.watch_page_field();
         self.watch_wifi(now_ms);
+        self.watch_pedal(now_ms);
         self.watch_dictation(now_ms);
         self.watch_intro(now_ms);
         self.report_screen(now_ms);
@@ -1853,6 +1874,9 @@ impl ShellApp {
             let more = name.ends_with("-more");
             self.starlink_view.details = more || name.ends_with("-details");
             self.starlink_view.more_lines = more;
+            return true;
+        }
+        if self.show_pedal_page(name) {
             return true;
         }
         let settings = match name {
@@ -2877,6 +2901,7 @@ mod tests {
                 Screen::Pairing,
                 Screen::Wifi,
                 Screen::Starlink,
+                Screen::Pedal,
             ] {
                 for busy in [false, true] {
                     let mut app = demo();
@@ -3664,6 +3689,7 @@ mod tests {
             (Screen::Pairing, AppId::Settings),
             (Screen::Wifi, AppId::Settings),
             (Screen::Starlink, AppId::Starlink),
+            (Screen::Pedal, AppId::Pedal),
         ] {
             app.open(screen);
             app.pump(0);

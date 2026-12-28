@@ -1,7 +1,7 @@
-//! What the Starlink page draws with: its own ground, colours and letters, and forms that
+//! What the pages of Starlink and of the pedal draw with: their own ground, colours and letters, and forms that
 //! are worked out once and kept.
 //!
-//! The page looks like the screen of a control room: thin numbers, scales and light on a
+//! They look like the screen of a control room: thin numbers, scales and light on a
 //! black ground, without cards. Places are design pixels as everywhere, and `y` of a text
 //! is the line that its letters stand on.
 
@@ -185,6 +185,9 @@ pub(super) const READING: Font = font(92.0, Weight::Light, 2.5);
 pub(super) const SHARE: Font = font(92.0, Weight::Light, 3.0);
 /// The number in a round gauge.
 pub(super) const GAUGE: Font = font(76.0, Weight::Light, 2.0);
+/// The mode of the pedal, and the same on a wide screen.
+pub(super) const MODE: Font = font(92.0, Weight::Light, 2.0);
+pub(super) const MODE_WIDE: Font = font(120.0, Weight::Light, 3.0);
 /// A direction or a height.
 pub(super) const DEGREES: Font = font(58.0, Weight::Light, 1.5);
 /// What the page has to say, in words.
@@ -620,6 +623,29 @@ impl Form {
             }
         }
         self.weave(first, along.len() as u32, 4);
+    }
+
+    /// Light along a line that fades to both sides, and grows from nothing at its begin.
+    /// `share` is its strength at the middle.
+    pub(super) fn halo(&mut self, along: &[[f32; 2]], reach: f32, rgb: Rgb, share: f32) {
+        const SIDE: usize = 6;
+        let points: Vec<Pos2> = along.iter().map(|at| self.at(*at)).collect();
+        let first = self.mesh.vertices.len() as u32;
+        let (last, reach) = (points.len().saturating_sub(1), self.g.px(reach));
+        let mut gone = 0.0;
+        for (n, at) in points.iter().enumerate() {
+            let before = points[n.saturating_sub(1)];
+            let way = (points[(n + 1).min(last)] - before).normalized();
+            gone += at.distance(before);
+            let share = share * (gone / reach).min(1.0);
+            for k in 0..=SIDE * 2 {
+                let off = k as f32 / SIDE as f32 - 1.0;
+                let ink = part(rgb, share * falloff(off.abs()));
+                self.mesh
+                    .colored_vertex(*at + way.rot90() * (off * reach), ink);
+            }
+        }
+        self.weave(first, points.len() as u32, SIDE as u32 * 2 + 1);
     }
 
     /// Joins `rows` rows of `each` points that were added from `first` on.

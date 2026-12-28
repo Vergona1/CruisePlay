@@ -92,6 +92,7 @@ pub fn app_tile(app: &AppId) -> [Color32; 2] {
         AppId::Spotify | AppId::NowPlaying => [rgb(0x23, 0x26, 0x2B), rgb(0x0C, 0x0D, 0x10)],
         AppId::Phone => [rgb(0x27, 0xB2, 0x5C), rgb(0x0B, 0x6E, 0x34)],
         AppId::Starlink | AppId::StarlinkAccount => [rgb(0x1B, 0x1C, 0x22), Color32::BLACK],
+        AppId::Pedal => [rgb(0x24, 0x2A, 0x52), rgb(0x0B, 0x0E, 0x22)],
         AppId::Assistant => [rgb(0x94, 0x78, 0xF8), rgb(0x46, 0x32, 0xC8)],
         AppId::Settings => [rgb(0x7F, 0x86, 0xB4), rgb(0x43, 0x48, 0x71)],
         AppId::Home | AppId::Browser | AppId::Android(_) => {
@@ -128,6 +129,7 @@ pub(crate) fn app_light(app: &AppId) -> Option<Color32> {
         AppId::Spotify => Some(rgb(0x1E, 0xD7, 0x60)),
         // Its tile is black and white.
         AppId::Starlink | AppId::StarlinkAccount => Some(rgb(0xD5, 0xDD, 0xF2)),
+        AppId::Pedal => Some(rgb(0x8F, 0xA8, 0xFF)),
         _ => None,
     }
 }
@@ -486,6 +488,7 @@ mod tests {
             AppId::YouTube,
             AppId::Phone,
             AppId::Starlink,
+            AppId::Pedal,
             AppId::Assistant,
             AppId::Settings,
             AppId::Browser,

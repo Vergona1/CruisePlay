@@ -188,7 +188,7 @@ pub(super) fn key_ground(pen: &Pen<'_>, r: Rect, response: Option<&Response>) {
 }
 
 /// A round key: the digit, and its letters below it.
-fn key(pen: &Pen<'_>, [cx, cy]: [f32; 2], digit: &str, letters: &str) -> Response {
+pub(super) fn key(pen: &Pen<'_>, [cx, cy]: [f32; 2], digit: &str, letters: &str) -> Response {
     let p = &pen.p;
     let r = around(cx, cy, PAD_KEY, PAD_KEY);
     let response = pen.hit(r, ("dial-key", digit));

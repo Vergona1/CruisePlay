@@ -936,7 +936,10 @@ async fn perform(
             if typed {
                 gate(&to.hub, |g| g.0, "The keyboard")?;
             }
-            return crate::pedal::perform(&to.pedal, &to.settings, command).await;
+            let done = crate::pedal::perform(&to.pedal, &to.settings, command).await;
+            // The first unit switches `pedal.enabled` on.
+            to.refresh.notify_one();
+            return done;
         }
         ShellCommand::Routine(command) => {
             // The card asks for no list, and the settings for one after each change.

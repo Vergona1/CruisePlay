@@ -1276,7 +1276,7 @@ impl Saved {
             // Cards and pages over what is really in front.
             AppId::Assistant | AppId::Browser | AppId::StarlinkAccount => return,
             // Nobody wants to begin a drive there.
-            AppId::Search | AppId::Settings | AppId::Starlink => AppId::Home,
+            AppId::Search | AppId::Settings | AppId::Starlink | AppId::Pedal => AppId::Home,
             app => app.clone(),
         };
     }

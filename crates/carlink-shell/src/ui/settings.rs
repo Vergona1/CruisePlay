@@ -495,7 +495,12 @@ impl ShellApp {
         let restarts = |app: &AppId| {
             !matches!(
                 app,
-                AppId::Phone | AppId::Settings | AppId::Assistant | AppId::Home | AppId::Search
+                AppId::Phone
+                    | AppId::Settings
+                    | AppId::Assistant
+                    | AppId::Home
+                    | AppId::Search
+                    | AppId::Pedal
             )
         };
         let apps = tiles::launcher_tiles(&self.state.apps).into_iter();
@@ -682,7 +687,7 @@ impl ShellApp {
             ("Range", range.map(|r| format::range(r, imperial))),
             ("Fuel", fuel.map(format::percent)),
         ];
-        let mut group = Group::new(pen, FIRST, rows.len() + 1);
+        let mut group = Group::new(pen, FIRST, rows.len() + 2);
         for (name, value) in rows {
             let value = value.unwrap_or_else(unknown);
             group.row(pen, name, None, End::Value(&value), false);
@@ -699,6 +704,10 @@ impl ShellApp {
         let end = End::Switch(s.car_directions);
         if group.row(pen, name, Some(hint), end, true) {
             a.push(set("iap2.guidance", json!(!s.car_directions)));
+        }
+        let hint = Some("The unit at the gas pedal, as an app on the home screen");
+        if group.row(pen, "Pedal Commander", hint, End::Switch(s.pedal), true) {
+            a.push(set("pedal.enabled", json!(!s.pedal)));
         }
     }
 

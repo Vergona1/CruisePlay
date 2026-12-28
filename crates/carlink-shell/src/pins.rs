@@ -6,10 +6,12 @@
 
 use carlink_core::{AppId, AppInfo, HomeLayout};
 
-/// Whether an app of the bar can be shown. Our own ones always are; before the
-/// daemon has told its apps every one counts as there.
+/// Whether an app of the bar can be shown. Our own ones are, except for that of the
+/// pedal while it is switched off; before the daemon has told its apps every one counts as there.
 pub fn is_there(apps: &[AppInfo], app: &AppId) -> bool {
-    !matches!(app, AppId::Android(_)) || apps.is_empty() || apps.iter().any(|a| a.id == *app)
+    !matches!(app, AppId::Android(_) | AppId::Pedal)
+        || apps.is_empty()
+        || apps.iter().any(|a| a.id == *app)
 }
 
 /// Puts `app` in place `slot`, as when it is let go there. An app of the bar moves

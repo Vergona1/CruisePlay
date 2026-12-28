@@ -109,20 +109,18 @@ pub async fn show(hub: Arc<Hub>, pedal: Pedal, mut stop: Shutdown) {
     }
 }
 
-/// Does what the page asks for. The first unit switches `pedal.enabled` on, and the last
-/// one that is removed switches it off.
+/// Does what the page asks for. A unit that is added switches `pedal.enabled` on. Off again
+/// it goes only in the settings: the page must not vanish under the finger that removed the
+/// last unit.
 pub async fn perform(
     pedal: &Pedal,
     settings: &Settings,
     command: PedalCommand,
 ) -> ServiceResult<()> {
     let adds = matches!(command, PedalCommand::Add { .. });
-    let removes = matches!(command, PedalCommand::Remove { .. });
     let done = pedal.perform(command).await;
-    let units = !pedal.watch().borrow().units.is_empty();
-    let enabled = settings.current().pedal.enabled;
-    if (adds && done.is_ok() && !enabled) || (removes && !units && enabled) {
-        settings.set(PEDAL_ENABLED, Value::Bool(units)).await?;
+    if adds && done.is_ok() && !settings.current().pedal.enabled {
+        settings.set(PEDAL_ENABLED, Value::Bool(true)).await?;
     }
     done
 }
@@ -203,7 +201,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_unit_switches_the_service_on_and_the_last_one_off() {
+    async fn a_unit_that_is_added_switches_the_service_on() {
         let dir = tempfile::tempdir().unwrap();
         let (to, _stop) = crate::ipc::tests::services(dir.path()).await;
         let (pedal, settings) = (&to.pedal, &to.settings);
@@ -226,7 +224,7 @@ mod tests {
         assert!(status.made_up);
         let id = status.units[0].id;
         ask(PedalCommand::Remove { id }).await.unwrap();
-        assert!(!settings.current().pedal.enabled);
+        assert!(settings.current().pedal.enabled, "its page stays");
         assert!(!dir.path().join("pedal.json").exists());
     }
 }

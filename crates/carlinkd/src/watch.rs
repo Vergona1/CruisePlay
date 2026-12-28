@@ -11,9 +11,10 @@ use carlink_core::ipc::{PairingState, SettingsSnapshot};
 use carlink_core::nav::Guidance;
 use carlink_core::wifi::WifiState;
 use carlink_core::{
-    AppId, AppLauncher, Config, CoreEvent, DishContact, DisplayInfo, EventBus, MotionState,
-    Navigator, PhoneLists, ServiceResult, ShellEvent, Shutdown, SignInState, SpotifyStatus, Stamp,
-    StarlinkHistory, StarlinkMap, StarlinkStatus, Telephony, ToastLevel, VehicleBus, VideoPlayer,
+    AppId, AppInfo, AppLauncher, Config, CoreEvent, DishContact, DisplayInfo, EventBus,
+    MotionState, Navigator, PhoneLists, ServiceResult, ShellEvent, Shutdown, SignInState,
+    SpotifyStatus, Stamp, StarlinkHistory, StarlinkMap, StarlinkStatus, Telephony, ToastLevel,
+    VehicleBus, VideoPlayer,
 };
 use carlink_phone::{PhoneMusic, PhoneMusicState};
 use tokio::sync::broadcast::Receiver;
@@ -131,7 +132,16 @@ pub async fn events(src: Arc<Sources>, mut rx: Receiver<CoreEvent>, mut shutdown
 }
 
 async fn list_apps(src: &Sources) {
-    if let Ok(apps) = src.launcher.list().await {
+    if let Ok(mut apps) = src.launcher.list().await {
+        // Unlike the others it comes and goes with its switch.
+        if src.settings.current().pedal.enabled {
+            apps.push(AppInfo {
+                id: AppId::Pedal,
+                title: "Pedal".to_owned(),
+                available: true,
+                running: false,
+            });
+        }
         src.hub.show(ShellEvent::Apps { apps });
     }
 }
@@ -464,6 +474,7 @@ pub async fn settings(src: Arc<Sources>, mut shutdown: Shutdown) {
     let mut clock_unsure = unsure();
     let mut phone = src.phone_music.watch();
     let mut phone_there = true;
+    let mut pedal = src.settings.current().pedal.enabled;
     loop {
         // Everything but the network is there at once: the first screen must
         // not wait for it.
@@ -473,6 +484,10 @@ pub async fn settings(src: Arc<Sources>, mut shutdown: Shutdown) {
             clock_unsure,
             ..summary(&src, &net).await
         }));
+        let now = src.settings.current().pedal.enabled;
+        if std::mem::replace(&mut pedal, now) != now {
+            list_apps(&src).await;
+        }
         tokio::select! {
             () = shutdown.wait() => return,
             () = src.refresh.notified() => {}
@@ -577,6 +592,7 @@ async fn summary(src: &Sources, net: &WifiState) -> SettingsSnapshot {
         reads_turns: cfg.nav.control.enabled && cfg.nav.control.turns,
         look: cfg.shell.look(),
         map_scale_pct: src.android.map_scale(),
+        pedal: cfg.pedal.enabled,
     }
 }
 

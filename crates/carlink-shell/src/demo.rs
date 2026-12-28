@@ -36,6 +36,7 @@ use carlink_core::{DictationPhase, DictationState};
 
 pub(crate) mod dish;
 mod music;
+pub(crate) mod pedal;
 pub mod photos;
 
 use self::music::Music;
@@ -282,6 +283,7 @@ pub struct FakeDaemon {
     pairings: u32,
     recents: Vec<Destination>,
     music: Music,
+    pedal: pedal::Unit,
     video: VideoStatus,
     video_index: usize,
     call: CallState,
@@ -394,6 +396,12 @@ pub fn place_card() -> PlaceCard {
     }
 }
 
+/// What the unit of the film `pedal-film` says before one of its pictures, 30 of which are a
+/// second: from the softest mode to the sharpest, and then through the levels.
+pub fn pedal_film(picture: u64) -> Option<carlink_core::PedalStatus> {
+    pedal::film(picture)
+}
+
 /// What the daemon can say of the next turn, for the demo and for pictures: `turn`,
 /// `maps` (as Google Maps tells it), `unknown`, `no-distance`, `rest`, `long`,
 /// `roundabout`, `enter` (one without a number), `time` and `clock` (only what is
@@ -501,6 +509,8 @@ impl FakeDaemon {
                 reads_turns: true,
                 look: Default::default(),
                 map_scale_pct: Some(70),
+                // As in a car without such a unit.
+                pedal: false,
             },
             places: places(),
             pairing: PairingState::default(),
@@ -511,6 +521,7 @@ impl FakeDaemon {
                 DestinationSource::Favourite,
             )],
             music: Music::new(),
+            pedal: pedal::Unit::default(),
             video: VideoStatus::default(),
             video_index: 0,
             call: CallState {
@@ -565,7 +576,9 @@ impl FakeDaemon {
             keyboard_allowed: true,
             video_allowed: true,
         });
-        daemon.push(ShellEvent::Apps { apps: demo_apps() });
+        let apps = demo_apps(daemon.settings.pedal);
+        daemon.push(ShellEvent::Apps { apps });
+        daemon.push(ShellEvent::Pedal(daemon.pedal.status.clone()));
         daemon.push(ShellEvent::Foreground { app: AppId::Home });
         daemon.push(ShellEvent::Settings(daemon.settings.clone()));
         daemon.push(ShellEvent::StarlinkMap(dish::map()));
@@ -671,6 +684,12 @@ impl FakeDaemon {
         });
     }
 
+    /// The made-up pedal unit goes on from this state.
+    pub(crate) fn set_pedal(&mut self, status: carlink_core::PedalStatus) {
+        self.pedal.status = status.clone();
+        self.push(ShellEvent::Pedal(status));
+    }
+
     /// Answers one command from the shell.
     pub fn handle(&mut self, cmd: ShellCommand) {
         match cmd {
@@ -766,8 +785,10 @@ impl FakeDaemon {
             ShellCommand::Pairing(cmd) => self.pairing_cmd(cmd),
             ShellCommand::Wifi(cmd) => self.wifi_cmd(cmd),
             ShellCommand::Routine(cmd) => self.routine_cmd(cmd),
-            // The demo has no unit; the simulator of the daemon has a made-up one.
-            ShellCommand::Pedal(_) => {}
+            ShellCommand::Pedal(command) => {
+                self.pedal.handle(command);
+                self.push(ShellEvent::Pedal(self.pedal.status.clone()));
+            }
             ShellCommand::Assistant { start } => {
                 if start {
                     self.assistant_active = true;
@@ -1282,6 +1303,12 @@ impl FakeDaemon {
                 done
             }
             "iap2.guidance" => put(&mut self.settings.car_directions, value),
+            "pedal.enabled" => {
+                let done = put(&mut self.settings.pedal, value);
+                let apps = demo_apps(self.settings.pedal);
+                self.push(ShellEvent::Apps { apps });
+                done
+            }
             "phone.play_audio" => put(&mut self.settings.phone_audio, value),
             "phone.to_spotify" => put(&mut self.settings.phone_to_spotify, value),
             "shell.theme" => put(&mut self.settings.look.theme, value),
@@ -1375,6 +1402,9 @@ impl FakeDaemon {
             MotionState::Parked
         };
         self.push(ShellEvent::Vehicle { state, motion });
+        if self.pedal.tick() {
+            self.push(ShellEvent::Pedal(self.pedal.status.clone()));
+        }
         let signal = (!moving).then_some(SIGNAL);
         if self.call.signal != signal {
             self.call.signal = signal;
@@ -1514,8 +1544,8 @@ impl FakeDaemon {
     }
 }
 
-fn demo_apps() -> Vec<AppInfo> {
-    let entries = [
+fn demo_apps(pedal: bool) -> Vec<AppInfo> {
+    let mut entries = vec![
         (AppId::Search, "Destination"),
         (AppId::Waze, "Waze"),
         (AppId::GoogleMaps, "Google Maps"),
@@ -1526,6 +1556,9 @@ fn demo_apps() -> Vec<AppInfo> {
         (AppId::Settings, "Settings"),
         (AppId::Starlink, "Starlink"),
     ];
+    if pedal {
+        entries.push((AppId::Pedal, "Pedal"));
+    }
     entries
         .into_iter()
         .map(|(id, title)| AppInfo {

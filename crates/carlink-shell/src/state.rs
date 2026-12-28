@@ -251,6 +251,8 @@ pub struct ShellState {
     pub dial_failures: u64,
     /// The same for the other call commands, such as an answer.
     pub call_failures: u64,
+    /// The same for what was asked of the pedal unit.
+    pub pedal_failures: u64,
     /// How often the list of the contacts became another one.
     pub contacts_changed: u64,
     /// The daemon sent a `Foreground` on this connection (its replay after `Hello`).
@@ -391,6 +393,7 @@ impl Default for ShellState {
             launch_failed: None,
             dial_failures: 0,
             call_failures: 0,
+            pedal_failures: 0,
             contacts_changed: 0,
             foreground_known: false,
             intro: Vec::new(),
@@ -684,6 +687,7 @@ impl ShellState {
                     self.launch_failed = Some((error.clone(), crate::words::failure(&error)));
                 }
                 self.dial_failures += u64::from(command == "call.dial" || command == "call");
+                self.pedal_failures += u64::from(command == "pedal");
                 self.call_failures +=
                     u64::from(command.starts_with("call") && command != "call.read_lists");
                 if command == "call.read_lists" {

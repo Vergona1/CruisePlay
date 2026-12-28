@@ -474,6 +474,7 @@ impl ShellApp {
                     Screen::NowPlaying => self.music.typing(),
                     Screen::Phone => self.contact_filter_open,
                     Screen::Wifi => self.wifi.typing(),
+                    Screen::Pedal => self.pedal_view.typing(),
                     Screen::Settings => matches!(
                         self.stack.page(),
                         SettingsPage::PlaceName | SettingsPage::GreetName
