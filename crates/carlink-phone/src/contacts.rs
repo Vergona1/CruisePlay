@@ -137,6 +137,11 @@ impl ContactBook {
             .collect()
     }
 
+    /// Everybody, in the order of the phone.
+    pub(crate) fn contacts(&self) -> &[Contact] {
+        &self.contacts
+    }
+
     /// Number of contacts.
     pub fn len(&self) -> usize {
         self.contacts.len()

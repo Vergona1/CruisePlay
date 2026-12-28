@@ -36,6 +36,7 @@ pub mod number;
 pub mod once;
 pub mod pairing;
 pub mod pbap;
+pub mod phones;
 pub mod photo_read;
 pub mod photos;
 pub mod reconnect;
@@ -60,6 +61,7 @@ pub use codec::PhoneCodec;
 pub use contacts::ContactBook;
 pub use error::PhoneError;
 pub use music::{PhoneKey, PhoneMusic, PhoneMusicState, PhoneTrack};
+pub use phones::Phones;
 pub use photos::PhotoStore;
 pub use service::{CallBackend, PhoneTelephony};
 

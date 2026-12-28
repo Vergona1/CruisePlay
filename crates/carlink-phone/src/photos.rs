@@ -1,5 +1,5 @@
-//! The photos of the contacts, kept beside the phone book cache, and how far the phone
-//! was asked for them.
+//! The photos of the contacts of one phone, kept beside its contacts, and how far the phone
+//! was asked for them. [`crate::phones`] has one store for each phone.
 //!
 //! Photos are personal data like the contacts: they stay on the device, the folder has mode
 //! 0700 and its files 0600, and nothing here logs whose they are. A file is named by the
@@ -28,8 +28,8 @@ use crate::error::PhoneError;
 use crate::number;
 use crate::vcard::{CardPhoto, MAX_CONTACTS, PhotoCard};
 
-/// Most bytes of all photos together. 800 contacts of an iPhone had about 5 MB.
-const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+/// Most bytes of all photos of one phone. 800 contacts of an iPhone had about 5 MB.
+pub(crate) const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 /// A photo that was changed on the phone changes nothing in its lists, so all of them are
 /// looked at again after this time.
 const AGAIN_AFTER_S: u64 = 7 * 24 * 60 * 60;
@@ -178,6 +178,8 @@ struct State {
     empty: Option<(Place, u32)>,
     /// Counts the times when photos were new, changed or gone.
     changes: u64,
+    /// The folder is no longer ours: see [`PhotoStore::close`].
+    closed: bool,
 }
 
 impl State {
@@ -312,6 +314,16 @@ impl PhotoStore {
         }
     }
 
+    /// Nothing is read or written here any more, because the folder is removed next. Waits
+    /// for a slice that is being written: it would bring the folder back. Blocks.
+    pub(crate) fn close(&self) {
+        let _one = locked(&self.writing);
+        *locked(&self.state) = State {
+            closed: true,
+            ..State::default()
+        };
+    }
+
     /// What can be shown while `phone` is connected (by its address; `None` when it is not
     /// known, or before the first one). Another phone than the one they are from has none.
     pub fn known(&self, phone: Option<&str>) -> Known {
@@ -341,7 +353,10 @@ impl PhotoStore {
             .ok()?
     }
 
-    fn load(&self, address: &str) -> Option<Vec<u8>> {
+    pub(crate) fn load(&self, address: &str) -> Option<Vec<u8>> {
+        if locked(&self.state).closed {
+            return None;
+        }
         let file = file_of(self.dir.as_ref()?, address)?;
         let bytes = fsutil::read_optional(&file).ok()??;
         if address_of(&bytes) == address {
@@ -366,6 +381,9 @@ impl PhotoStore {
     pub fn next(&self, phone: &str, favourites: bool, now_s: u64) -> Option<Place> {
         self.dir.as_ref()?;
         let mut state = locked(&self.state);
+        if state.closed {
+            return None;
+        }
         let State {
             index,
             guest,
@@ -671,6 +689,33 @@ fn file_of(dir: &Path, address: &str) -> Option<PathBuf> {
     Some(dir.join(contact_photo::hash_of(address)?))
 }
 
+/// The address of the phone that the photos in `dir` are from. Blocks.
+pub(crate) fn owner(dir: &Path) -> Option<String> {
+    let phone = load_index(&dir.join(INDEX)).phone.to_ascii_uppercase();
+    crate::is_bluetooth_address(&phone).then_some(phone)
+}
+
+/// Whether these contacts are of the phone that the photos in `dir` are from: the photos
+/// were read for this very book, or at least half of them are of somebody in it. Blocks.
+pub(crate) fn fit(dir: &Path, contacts: &[Contact]) -> bool {
+    let index = load_index(&dir.join(INDEX));
+    if index.book == book_print(contacts) {
+        return true;
+    }
+    let there: BTreeSet<String> = contacts.iter().map(card_key).collect();
+    let known = index.cards.keys().filter(|card| there.contains(*card));
+    let known = known.count();
+    known > 0 && known * 2 >= index.cards.len()
+}
+
+/// How many bytes the photos in `dir` take. Blocks.
+pub(crate) fn stored_bytes(dir: &Path) -> u64 {
+    let index = load_index(&dir.join(INDEX));
+    let photos = index.cards.into_values();
+    let files: BTreeMap<String, u64> = photos.map(|kept| (kept.photo, kept.bytes)).collect();
+    files.values().sum()
+}
+
 /// Writes one photo. A failure is no reason to stop: that photo is not shown.
 fn store_file(dir: &Path, address: &str, file: &[u8]) -> bool {
     let Some(path) = file_of(dir, address) else {
@@ -692,7 +737,7 @@ fn store_file(dir: &Path, address: &str, file: &[u8]) -> bool {
 }
 
 /// Makes the folder, which only our user can look into.
-fn make_folder(dir: &Path) -> Result<(), PhoneError> {
+pub(crate) fn make_folder(dir: &Path) -> Result<(), PhoneError> {
     if dir.is_dir() {
         return Ok(());
     }
@@ -707,7 +752,7 @@ fn make_folder(dir: &Path) -> Result<(), PhoneError> {
 }
 
 /// The same for a folder that is there, whoever made it.
-fn only_for_us(dir: &Path) {
+pub(crate) fn only_for_us(dir: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

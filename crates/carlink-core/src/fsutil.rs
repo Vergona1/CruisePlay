@@ -69,24 +69,42 @@ fn write_atomic_impl(path: &Path, data: &[u8], private: bool) -> Result<(), Core
             let _ = fs::remove_dir(path);
         }
         fs::rename(&tmp, path)?;
-        // Persist the rename itself. Directory fsync is not available on Windows.
-        #[cfg(unix)]
-        if let Some(parent) = path.parent() {
-            let dir = if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            };
-            if let Ok(d) = fs::File::open(dir) {
-                let _ = d.sync_all();
-            }
-        }
+        sync_folder_of(path);
         Ok(())
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
         return Err(io_err(path, e));
     }
+    Ok(())
+}
+
+/// Persists what was renamed in the folder of `path`. Directory fsync is not available on
+/// Windows.
+fn sync_folder_of(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Moves a file or a whole folder to another place on the same card, in one step: after a
+/// power cut it is at one of the two places, never at both or at none. A file at `to` is
+/// replaced; the folder that `to` is in must exist.
+pub fn rename(from: &Path, to: &Path) -> Result<(), CoreError> {
+    fs::rename(from, to).map_err(|e| io_err(from, e))?;
+    // The new place first.
+    sync_folder_of(to);
+    sync_folder_of(from);
     Ok(())
 }
 
@@ -245,5 +263,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_out(dir.path()).unwrap();
         assert!(write_out(&dir.path().join("none")).is_err());
+    }
+
+    #[test]
+    fn a_rename_replaces_a_file_and_moves_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::create_dir(at("there")).unwrap();
+        fs::write(at("a"), "new").unwrap();
+        fs::write(at("there/a"), "old").unwrap();
+        rename(&at("a"), &at("there/a")).unwrap();
+        assert!(!at("a").exists());
+        assert_eq!(fs::read(at("there/a")).unwrap(), b"new");
+        fs::create_dir(at("folder")).unwrap();
+        fs::write(at("folder/b"), "b").unwrap();
+        rename(&at("folder"), &at("there/folder")).unwrap();
+        assert!(at("there/folder/b").is_file() && !at("folder").exists());
+        assert!(rename(&at("nothing"), &at("there/c")).is_err());
     }
 }
