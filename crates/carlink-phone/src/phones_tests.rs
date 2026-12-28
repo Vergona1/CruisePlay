@@ -68,6 +68,10 @@ impl Bench {
         phones
     }
 
+    fn index(&self) -> String {
+        std::fs::read_to_string(self.at("phones/index.json")).unwrap_or_default()
+    }
+
     fn last_is(&self, phone: &str) {
         reconnect::save_last(&self.at("last-phone"), Some(phone));
     }
@@ -313,10 +317,116 @@ fn what_comes_late_does_not_bring_a_removed_phone_back() {
     assert!(!late.take(at, 1, vec![card], Cost::default(), NOW));
     late.skip(at, NOW);
     phones.save(A, &ContactBook::from_contacts(book.clone()));
+    // Nor a read that only begins now.
+    assert!(phones.photos_to_read(A).next(A, false, NOW).is_none());
+    phones.photos_of(A).book_is(&book);
+    assert!(!bench.index().contains(A));
     assert!(bench.folders().is_empty());
     // Paired again it is a new one.
     sends(&phones, A, "Ana", 1);
     assert_eq!(shows(&bench.start(), A), everything("Ana", 1));
+}
+
+/// The card takes nothing from now on, or everything again.
+fn card_works(phones: &Phones, works: bool) {
+    locked(&phones.disk).power = if works { None } else { Some(0) };
+}
+
+#[test]
+fn a_write_that_failed_once_loses_nothing_when_the_program_goes_on() {
+    let bench = Bench::new();
+    let phones = bench.start_for(0);
+    phones.meet(A);
+    // Still not: the next start would not find them.
+    phones.save(A, &ContactBook::from_contacts(people("Ana")));
+    assert!(bench.folders().is_empty());
+    card_works(&phones, true);
+    phones.save(A, &ContactBook::from_contacts(people("Ana")));
+    fill(&phones.photos_to_read(A), A, &people("Ana"), 1);
+    assert_eq!(shows(&phones, A), everything("Ana", 1));
+    assert_eq!(shows(&bench.start(), A), everything("Ana", 1));
+
+    // Also when only photos come.
+    let bench = Bench::new();
+    let phones = bench.start_for(0);
+    phones.meet(A);
+    card_works(&phones, true);
+    phones.photos_to_read(A);
+    assert!(bench.index().contains(A));
+}
+
+#[test]
+fn a_take_over_that_failed_once_goes_on_in_the_same_run() {
+    // At each step, and then the phone comes, or another one sends its contacts.
+    for steps in 0..3 {
+        for first in [A, B] {
+            let bench = Bench::new();
+            bench.old_files(A, A);
+            let phones = bench.start_for(steps);
+            drop(phones.ready());
+            phones.save(A, &ContactBook::from_contacts(people("New")));
+            card_works(&phones, true);
+            if first == B {
+                sends(&phones, B, "Bo", 2);
+            }
+            assert_eq!(shows(&phones, A), everything("Ana", 1), "{steps} steps");
+            sends(&phones, A, "Ann", 3);
+            assert_eq!(names(&bench.start().meet(A).book)[0], "Ann");
+            assert!(!bench.at("contacts.json").exists());
+        }
+    }
+}
+
+#[test]
+fn a_phone_paired_again_after_a_removal_that_the_card_refused_is_a_new_one() {
+    let removed = || {
+        let bench = Bench::new();
+        let phones = bench.start();
+        sends(&phones, A, "Ana", 1);
+        phones.begin_forget(A);
+        card_works(&phones, false);
+        phones.forget(A);
+        assert!(bench.index().contains(A));
+        // bluetoothd starts anew: a pairing that is there now is a new one.
+        assert!(phones.deleting().is_empty());
+        (bench, phones)
+    };
+    // The card works again when it is paired.
+    let (bench, phones) = removed();
+    card_works(&phones, true);
+    phones.paired();
+    assert!(!bench.index().contains(A) && bench.folders().is_empty());
+    assert!(bench.start().deleting().is_empty());
+
+    // Or only when it has sent its contacts.
+    let (bench, phones) = removed();
+    phones.paired();
+    assert_eq!(shows(&phones, A), nothing());
+    card_works(&phones, true);
+    phones.save(A, &ContactBook::from_contacts(people("New")));
+    fill(&phones.photos_to_read(A), A, &people("New"), 2);
+    assert_eq!(shows(&phones, A), everything("New", 2));
+    let phones = bench.start();
+    assert!(phones.deleting().is_empty());
+    assert_eq!(shows(&phones, A), everything("New", 2));
+    assert_eq!(bench.folders().len(), 1);
+}
+
+#[test]
+fn a_removed_phone_does_not_get_the_files_of_the_version_before_again() {
+    let bench = Bench::new();
+    bench.old_files(A, A);
+    let phones = bench.start_for(1);
+    assert!(
+        phones.last().is_some(),
+        "known, but its files are not there"
+    );
+    card_works(&phones, false);
+    phones.begin_forget(A);
+    card_works(&phones, true);
+    phones.forget(A);
+    assert!(!bench.at("contact-photos").exists() && !bench.at("contacts.json").exists());
+    assert_eq!(shows(&bench.start(), A), nothing());
 }
 
 #[test]

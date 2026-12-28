@@ -17,6 +17,9 @@
 //! before anything that depends on it, and a folder that it does not name is removed at the
 //! next start. That is all it takes to survive a power cut at any point.
 //!
+//! The card can also refuse one write while the program goes on. What was left undone is
+//! remembered then and done before the next work on the card ([`Phones::catch_up`]).
+//!
 //! There is no good copy of the index, like of the lists themselves: when it is damaged, the
 //! phones bring everything again.
 //!
@@ -65,6 +68,21 @@ struct Entry {
     /// that a start after a power cut can finish that.
     #[serde(default)]
     deleting: bool,
+    /// Its pairing was removed in this run. Only the card is behind, and a pairing that is
+    /// there now is a new one.
+    #[serde(skip)]
+    unpaired: bool,
+}
+
+impl Entry {
+    fn new(phone: &str) -> Self {
+        Self {
+            id: new_id(),
+            phone: phone.to_owned(),
+            deleting: false,
+            unpaired: false,
+        }
+    }
 }
 
 /// `index.json`: the phone that was here last comes first.
@@ -115,6 +133,11 @@ struct Disk {
     /// The index can be used. If the card did not give it, nothing is changed there.
     usable: bool,
     index: Index,
+    /// The index on the card is older than `index`. A folder that is only in `index` is lost
+    /// at the next start.
+    behind: bool,
+    /// The files of the version before are not all with their phone yet.
+    taking_over: bool,
     /// There is a list from before the phones had folders, and nobody knows whose it is.
     hidden: bool,
     /// After so many steps the power goes.
@@ -276,6 +299,7 @@ impl Phones {
             photos::only_for_us(base);
         }
         let taken = self.take_over(disk, base);
+        disk.taking_over = taken.is_err();
         note("contacts of an earlier version not taken over yet", taken);
         let finished = self.finish(disk, base);
         note("contacts of a removed phone not all deleted yet", finished);
@@ -309,11 +333,7 @@ impl Phones {
             && was_last
             && photos::fit(&old_photos, ContactBook::load(&self.old).contacts());
         if disk.index.place(&owner).is_none() {
-            let entry = Entry {
-                id: new_id(),
-                phone: owner.clone(),
-                deleting: false,
-            };
+            let entry = Entry::new(&owner);
             let place = if was_last { 0 } else { disk.index.phones.len() };
             disk.index.phones.insert(place, entry);
             self.write(disk, base)?;
@@ -369,10 +389,42 @@ impl Phones {
     fn write(&self, disk: &mut Disk, base: &Path) -> Done {
         let bytes = serde_json::to_vec(&disk.index)
             .map_err(|e| PhoneError::Start(format!("list of the phones: {e}")))?;
+        disk.behind = true;
         disk.step()?;
         photos::make_folder(base)?;
         fsutil::write_atomic_private(&base.join(INDEX), &bytes)?;
+        disk.behind = false;
         Ok(())
+    }
+
+    /// Does what the card refused earlier in this run. Each part is tried, whatever became of
+    /// the others.
+    fn catch_up(&self, disk: &mut Disk) {
+        let Some(base) = self.base.as_ref().filter(|_| disk.usable) else {
+            return;
+        };
+        let removed = disk.index.phones.iter().filter(|e| e.unpaired);
+        let removed: Vec<String> = removed.map(|e| e.phone.clone()).collect();
+        for phone in removed {
+            let done = self.delete(disk, base, &phone);
+            note("contacts of a removed phone not all deleted yet", done);
+        }
+        if disk.taking_over {
+            let taken = self.take_over(disk, base);
+            disk.taking_over = taken.is_err();
+            note("contacts of an earlier version not taken over yet", taken);
+        }
+        if disk.behind {
+            let written = self.write(disk, base);
+            note("the list of the phones could not be written", written);
+        }
+    }
+
+    /// A phone was paired just now. A removal that the card refused is finished before
+    /// anybody can take the new pairing for the old one.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn paired(&self) {
+        self.catch_up(&mut self.ready());
     }
 
     /// The old list of nobody knows whom is no longer needed.
@@ -438,6 +490,7 @@ impl Phones {
     /// This phone is here. It gets a folder if it is new, and moves to the top.
     pub(crate) fn meet(&self, phone: &str) -> Met {
         let mut disk = self.ready();
+        self.catch_up(&mut disk);
         if let Some(base) = self.base.as_ref().filter(|_| disk.usable) {
             note(
                 "the phone could not be noted",
@@ -450,15 +503,17 @@ impl Phones {
     fn move_to_top(&self, disk: &mut Disk, base: &Path, phone: &str) -> Done {
         let phones = &mut disk.index.phones;
         let place = phones.iter().position(|e| e.phone == phone);
+        let mut removed = None;
         let entry = match place {
-            Some(0) => return Ok(()),
+            // Paired again, while the card still refuses to forget the old pairing.
+            Some(place) if phones[place].unpaired => {
+                removed = Some(phones.remove(place).id);
+                Entry::new(phone)
+            }
             Some(place) if phones[place].deleting => return Ok(()),
+            Some(0) => return Ok(()),
             Some(place) => phones.remove(place),
-            None => Entry {
-                id: new_id(),
-                phone: phone.to_owned(),
-                deleting: false,
-            },
+            None => Entry::new(phone),
         };
         phones.insert(0, entry);
         let mut left = Vec::new();
@@ -470,6 +525,9 @@ impl Phones {
         }
         // Without its entry a folder is removed at the next start at the latest.
         self.write(disk, base)?;
+        if let Some(id) = removed {
+            disk.clear(&base.join(id))?;
+        }
         for oldest in left {
             tracing::info!("the phone that was not here for longest is not remembered any more");
             self.close(&oldest.phone);
@@ -479,9 +537,15 @@ impl Phones {
         Ok(())
     }
 
-    /// Stores the contacts that this phone has sent. Nothing for one that was removed since.
+    /// Stores the contacts that this phone has sent. Nothing for one that was removed since,
+    /// and nothing while the next start would not find them: then the old ones are not
+    /// removed either.
     pub(crate) fn save(&self, phone: &str, book: &ContactBook) {
         let mut disk = self.ready();
+        self.catch_up(&mut disk);
+        if disk.behind {
+            return;
+        }
         let Some(home) = self.home(&disk, phone) else {
             return;
         };
@@ -493,15 +557,20 @@ impl Phones {
         note("contacts not saved", saved);
     }
 
-    /// The photos of this phone, which is here.
-    pub(crate) fn meet_photos(&self, phone: &str) -> Arc<PhotoStore> {
-        self.meet(phone).photos
+    /// The photos of a phone that has come before. Nothing for one that was removed since:
+    /// only [`meet`](Self::meet) notes a phone, so what comes late does not bring one back.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn photos_of(&self, phone: &str) -> Arc<PhotoStore> {
+        let disk = self.ready();
+        let home = self.home(&disk, phone);
+        home.map_or_else(Arc::default, |home| self.store(phone, &home))
     }
 
     /// The same before more are read. There is room for all that one phone may have: when the
     /// others take too much, the one that was not here for longest loses its photos.
     pub(crate) fn photos_to_read(&self, phone: &str) -> Arc<PhotoStore> {
         let mut disk = self.ready();
+        self.catch_up(&mut disk);
         if self.home(&disk, phone).is_some() {
             note(
                 "photos of another phone not removed",
@@ -509,7 +578,7 @@ impl Phones {
             );
         }
         drop(disk);
-        self.meet_photos(phone)
+        self.photos_of(phone)
     }
 
     fn make_room(&self, disk: &mut Disk, phone: &str) -> Done {
@@ -573,10 +642,13 @@ impl Phones {
         );
     }
 
-    /// Phones whose removal was cut off. Their files are gone, their pairing may not be.
+    /// Phones whose removal was cut off. Their files are gone, their pairing may not be. Not
+    /// those whose pairing was removed in this run: one that is there now is a new one.
     pub(crate) fn deleting(&self) -> Vec<String> {
-        let disk = self.ready();
-        let phones = disk.index.phones.iter().filter(|e| e.deleting);
+        let mut disk = self.ready();
+        self.catch_up(&mut disk);
+        let phones = disk.index.phones.iter();
+        let phones = phones.filter(|e| e.deleting && !e.unpaired);
         phones.map(|e| e.phone.clone()).collect()
     }
 
@@ -597,16 +669,24 @@ impl Phones {
         let Some(place) = disk.index.place(phone) else {
             return Ok(());
         };
-        let id = disk.index.phones[place].id.clone();
+        let entry = &mut disk.index.phones[place];
+        (entry.deleting, entry.unpaired) = (true, true);
+        let id = entry.id.clone();
+        // It may be of this phone.
+        self.drop_hidden(disk)?;
+        if disk.taking_over {
+            // Else the next start would give them to this phone again.
+            let old_photos = photos::folder(&self.old);
+            if photos::owner(&old_photos).is_some_and(|owner| owner == phone) {
+                disk.clear(&old_photos)?;
+            }
+        }
         disk.clear(&base.join(id))?;
         // Last: it is what a start after a power cut knows of all this.
         let entry = disk.index.phones.remove(place);
         let written = self.write(disk, base);
         if written.is_err() {
-            disk.index.phones.push(Entry {
-                deleting: true,
-                ..entry
-            });
+            disk.index.phones.push(entry);
         }
         written
     }

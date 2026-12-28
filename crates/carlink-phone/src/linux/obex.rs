@@ -48,7 +48,7 @@ use crate::pbap::{
 };
 use crate::phones::Phones;
 use crate::photo_read::{self, PhotoCards};
-use crate::photos::{PhotoStore, Place};
+use crate::photos::Place;
 use crate::service::COMMAND_TIMEOUT;
 use crate::vcard;
 
@@ -143,8 +143,8 @@ struct ObexBook {
     bus: OnceCell<Connection>,
     /// How the last read of each list ended, for the log.
     known: Outcomes,
-    /// Hears who is in the book.
-    photos: Arc<PhotoStore>,
+    /// The photos of this phone hear who is in the book.
+    phones: Arc<Phones>,
 }
 
 impl ObexBook {
@@ -152,7 +152,7 @@ impl ObexBook {
         address: String,
         runtime_dir: PathBuf,
         events: Option<mpsc::Sender<HfpEvent>>,
-        photos: Arc<PhotoStore>,
+        phones: Arc<Phones>,
     ) -> Self {
         Self {
             address,
@@ -160,7 +160,7 @@ impl ObexBook {
             events,
             bus: OnceCell::new(),
             known: [None; 3],
-            photos,
+            phones,
         }
     }
 
@@ -204,11 +204,13 @@ impl Lists for ObexBook {
         let known = pbap::outcome_of(&self.known, folder);
         let (event, outcome) = match folder {
             Folder::Contacts => {
-                let photos = Arc::clone(&self.photos);
+                let phones = Arc::clone(&self.phones);
+                let address = self.address.to_ascii_uppercase();
                 let parse = move |text: &str| {
                     let contacts = vcard::parse_vcards(text);
                     if !contacts.is_empty() {
-                        photos.book_is(&contacts);
+                        // Not before: a phone that is new is noted while its book comes.
+                        phones.photos_of(&address).book_is(&contacts);
                     }
                     contacts
                 };
@@ -340,7 +342,7 @@ pub(crate) async fn start_service(mut shutdown: Shutdown) {
         events: None,
         bus: OnceCell::new(),
         known: [None; 3],
-        photos: Arc::default(),
+        phones: Arc::new(Phones::off()),
     };
     tokio::select! {
         offered = pbap::wait_until_offered(&obexd, START_WAIT) => {
@@ -380,8 +382,7 @@ pub(crate) async fn sync_phonebook(
             Ok(0) | Err(_) => {}
             Ok(removed) => tracing::info!(removed, "stale phone book downloads removed"),
         }
-        let photos = photos_for(&phones, &address, Phones::meet_photos).await;
-        let mut book = ObexBook::new(address, runtime_dir, Some(events), photos);
+        let mut book = ObexBook::new(address, runtime_dir, Some(events), phones);
         book.known = known;
         if by_hand {
             book.tell(ListNews::Asked).await;
@@ -403,17 +404,6 @@ pub(crate) async fn sync_phonebook(
     }
 }
 
-/// The one store with the photos of this phone. `find` may work on the card.
-async fn photos_for(
-    phones: &Arc<Phones>,
-    address: &str,
-    find: impl FnOnce(&Phones, &str) -> Arc<PhotoStore> + Send + 'static,
-) -> Arc<PhotoStore> {
-    let (phones, address) = (Arc::clone(phones), address.to_ascii_uppercase());
-    let found = tokio::task::spawn_blocking(move || find(&phones, &address));
-    found.await.unwrap_or_default()
-}
-
 /// Reads the photos that are missing of the contacts of the phone `address`, a few at a
 /// time ([`photo_read::read_photos`]). `None` when a call came or the daemon stops.
 pub(crate) async fn sync_photos(
@@ -425,8 +415,11 @@ pub(crate) async fn sync_photos(
     busy: watch::Receiver<bool>,
     mut shutdown: Shutdown,
 ) -> Option<PhotosEnd> {
-    let photos = photos_for(&phones, &address, Phones::photos_to_read).await;
-    let phone = ObexBook::new(address.clone(), runtime_dir, None, Arc::clone(&photos));
+    let (all, of) = (Arc::clone(&phones), address.to_ascii_uppercase());
+    // It works on the card.
+    let photos = tokio::task::spawn_blocking(move || all.photos_to_read(&of)).await;
+    let photos = photos.unwrap_or_default();
+    let phone = ObexBook::new(address.clone(), runtime_dir, None, phones);
     let streams = || plays.borrow().streaming;
     let read = photo_read::read_photos(&phone, &photos, &address, favourites, streams, busy);
     let end = tokio::select! {
@@ -863,7 +856,7 @@ mod tests {
             events: None,
             bus: OnceCell::new_with(Some(conn)),
             known: [None; 3],
-            photos: Arc::default(),
+            phones: Arc::new(Phones::off()),
         }
     }
 
@@ -923,7 +916,11 @@ mod tests {
         let (service, conn, seen) = obexd("complete").await;
         offer(&service, &seen, None).await;
         let mut book = book(conn, dir.path());
-        book.photos = Arc::new(PhotoStore::open(dir.path().join("photos")));
+        book.phones = Arc::new(Phones::new(&carlink_core::config::PhoneConfig {
+            contacts_cache_path: dir.path().join("contacts.json"),
+            ..Default::default()
+        }));
+        book.phones.meet(&book.address);
         let (events, mut told) = mpsc::channel(8);
         book.events = Some(events);
         let read = book.read(&[Folder::Contacts]).await.unwrap();
@@ -933,7 +930,10 @@ mod tests {
         };
 
         let busy = watch::Sender::new(false);
-        let (address, store) = (book.address.clone(), Arc::clone(&book.photos));
+        let (address, store) = (
+            book.address.clone(),
+            book.phones.photos_to_read(&book.address),
+        );
         let read =
             photo_read::read_photos(&book, &store, &address, false, || false, busy.subscribe());
         assert_eq!(read.await, Some(PhotosEnd::Done));

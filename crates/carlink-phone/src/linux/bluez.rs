@@ -1095,6 +1095,8 @@ impl Actor<'_> {
         });
         self.machine.set_devices(paired);
         if newly_paired {
+            let phones = Arc::clone(&self.phones);
+            let _ = tokio::task::spawn_blocking(move || phones.paired()).await;
             self.reconnect.restart();
         }
         if newly_paired && self.machine.is_open(mono_ms()) {

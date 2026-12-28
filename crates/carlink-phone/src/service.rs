@@ -2392,7 +2392,7 @@ mod tests {
             let people = book.iter().map(|(who, _)| who.clone()).collect();
             phones.meet(A);
             phones.save(A, &ContactBook::from_contacts(people));
-            store_photos(&phones.meet_photos(A), &book);
+            store_photos(&phones.photos_of(A), &book);
         }
         let (backend, events) = FakeBackend::new();
         let log = Arc::clone(&backend.log);
@@ -4170,7 +4170,7 @@ mod tests {
             .collect();
         let h = harness(|_| {}, ContactBook::from_contacts(people.clone()));
         h.loaded().await;
-        let store = h.phones.meet_photos(A);
+        let store = h.phones.photos_of(A);
         h.events.send(phone()).await.unwrap();
         let favourites = news(ListNews::Favourites(Ok(people.clone())));
         h.events.send(favourites).await.unwrap();
