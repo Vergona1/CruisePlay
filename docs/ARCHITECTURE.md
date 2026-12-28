@@ -767,6 +767,48 @@ What follows:
   switch, and whether closing the interfaces alone already makes it cut the power. First test, parked: stop the process with the role left as it is, and
   watch `EXT5V_V`. It touches the path every drive depends on, so it is not changed without that test.
 
+### 3.11 The pedal lock
+
+The owner can lock the throttle controller at the gas pedal, so that the truck does not drive away, and unlock it with
+a PIN. **State today: all of this is CODE with a made-up unit.** Whether his unit can be locked, and with which
+message, is not known. Until somebody attaches a real `LockUnit` the ability is `Unknown` and locking is refused.
+The page itself is not drawn yet: the shell only keeps the `PedalLockStatus`.
+
+**The lock is in the unit, not in the Pi.** It holds without the Pi too, and the button on the unit is a second way back (ASSUMED,
+as the owner tells it). `carlink-core/src/pedal_lock.rs` has the contract: `LockAbility`, the unit's own word `UnitLock`, lock, unlock, and
+read and write a curve. What the unit has not said is never shown as true, and there is no lock of the screen alone. No licence of the maker is worked around: what the unit does not allow counts as `None`.
+
+| Rule | How |
+| --- | --- |
+| PIN | 4 to 8 digits, typed twice, changed or removed with the old one. PBKDF2-HMAC-SHA256 with a salt; the rounds are measured for 0.3 s when it is set, on a thread of its own. The time on a Pi 5 is not measured yet |
+| Wrong tries | five are free, the fifth begins 30 s, then 1 min, 5 min, 15 min, 1 h, 1 h ... A try is on the card before it is looked at. During a wait nothing is looked at or counted. No clock of the wall is asked: after a start the present wait begins again |
+| Locking | hold the button, then the PIN within 60 s, with P told by the truck itself (iAP2 or CarPlay) at most 3 s ago and no speed. `MayWrite` asks again directly before the bytes go out and runs out after 5 s, so nothing is sent late. Not by voice, MCP, the web page (nor its finger on the screen), a start or a reconnect |
+| With a curve | the present one is read and kept in both files first. Once for each unit a slightly softer one is written, read, and the own one put back and read; without this mark no lock. A trial that broke off begins with the kept curve |
+| Unlocking | in any gear. The unit is told each second or so for 2 min, or until the page is left, and only its own word opens the screen |
+| After a cut | "is being locked" is on the card before the message goes out. So the page is there from the first picture on, until the unit says that it works |
+| Files | `<data_dir>/pedal_lock.json` and `pedal_lock.copy.json`, 0600, with a sum and a growing number; the higher number counts. They are **not** in the good copies of the root helper: an old one would give tries back |
+
+What it does not do: somebody who has the card in his hands can try all PINs on another computer, or put the reset file there
+([README](../deploy/README.md#forgotten-pin-of-the-pedal)). It protects against the one who sits in the truck.
+
+**While it is locked** `carlinkd` is shut for people, whatever the picture shows. `Shut` is the switch, `lock/people.rs` closes the ways:
+
+| Way | Answer |
+| --- | --- |
+| commands of the screen program | only `Hello`, `Ping`, unlocking, and "home is in front"; also those that waited in a queue |
+| what the screen program gets | the lock status first, then link, sizes, day and night. Nothing with a name, a place or a song; late answers are dropped. All of it again when it opens |
+| finger on the screen | only while a screen of ours is in front; an app that comes to the front is sent back within a second |
+| voice button, dictation, assistant | not taken; a conversation that runs is ended |
+| MCP | 423 |
+| web page | the page loads, each request gets 423; no picture, finger, typing or pairing. Open pairing codes are closed |
+| media keys, home and back button | nothing |
+| music, video, sounds of apps | paused, and nothing goes out to the car. It does not start again by itself |
+| calls | nothing can be dialled, answered, moved or looked up here. A call that the phone has goes on and is heard, and the red button of the truck ends it. The truck gets no name or number |
+| the car's own displays | no song and no turn |
+| last drive | waits until it is open, and is not written over |
+| start intro | none: it greets by name |
+| CarPlay, USB, power, position | as always. Nothing of the start waits for the lock |
+
 ---
 
 ## 4. `carlink-core`: the shared contract
@@ -821,7 +863,7 @@ Conventions that hold everywhere:
   `true` (owner requirement: a passenger types and watches). With a flag set to `false` the feature
   is allowed only in `MotionState::Parked | Stopped` and refused when the state is `Unknown`.
   Callers evaluate the gate (`Config::motion` + `SafetyConfig::*_allowed`); service
-  implementations do not.
+  implementations do not. The one fixed rule about the gear is that the pedal is locked only in Park ([3.11](#311-the-pedal-lock)).
 * **Files** that persist are written with `fsutil::write_atomic*`; the car cuts power without
   warning.
 * **Secrets**: only `Secret`, only loaded from files, only `expose()`d at the point of use; log

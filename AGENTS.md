@@ -33,7 +33,8 @@ When documents disagree: [which one to believe](docs/SYNC4-GUIDE.md#which-docume
 4. **`carlinkd` needs file capabilities.** They are lost when the file is copied. Use the installer, or set them again as [install.sh](deploy/install.sh) does, and check with `getcap`
    ([P18](docs/SYNC4-GUIDE.md#p18-a-copied-program-file-does-not-start-carplay)).
 5. **Nothing is locked, hidden, paused or ended because the vehicle moves or is parked.** Limits for motion may exist only as an option (`[safety]`) that is **off by default**. Gear and speed are there for saving files in time and for the
-   map.
+   map. **The one exception is locking the gas pedal**: it takes the throttle away, which in traffic would be dangerous, so it is accepted only with a fresh report of Park. Unlocking is always possible, in any gear
+   ([3.11](docs/ARCHITECTURE.md#311-the-pedal-lock)). The page of a locked pedal does cover everything, moving or not: because of the lock, not because of the motion.
 6. **The picture comes first.** No check, app or network may hold up the start of CarPlay.
 7. Do not write sizes, ports, endpoints or link values of the car into code. The car names all of them.
 8. A power cut can come at any moment: write files with [fsutil.rs](crates/carlink-core/src/fsutil.rs).
@@ -69,6 +70,7 @@ Every library crate depends on `carlink-core` only, and `carlinkd` joins them. T
 | What did the car send? | `carlink-airplay/src/channel.rs`, `handle` |
 | Who owns the screen or the sound? | `carlink-airplay/src/modes.rs` |
 | When may turns go to the car's own displays? | `carlinkd/src/directions.rs` |
+| When may the pedal be locked, and what is shut then? | `carlinkd/src/lock/mod.rs`, `lock/people.rs` |
 | What comes back after a start? | `carlinkd/src/resume.rs`, the intro in `intro.rs` |
 | Which lists does the iPhone give, and when is it asked again? | `carlink-phone/src/pbap.rs` |
 | What happens when the Pi gets another network? | `carlink-apps/src/way_out.rs` |

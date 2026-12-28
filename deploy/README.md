@@ -423,6 +423,19 @@ sudo cruiseplay logs        # live log
   [P16](../docs/SYNC4-GUIDE.md#p16-sound-with-holes-or-missing-words).
 * **No picture from the screen session:** `journalctl -u carlink-compositor`.
 
+### Forgotten PIN of the pedal
+
+The button on the pedal unit is the quick way (as its owner tells; not tried with CruisePlay). To set a new PIN:
+
+1. Take the SD card out and put it in a PC, or use the console of the Pi.
+2. On the small partition that a PC can read (`/boot/firmware` on the Pi) make a text file with the name
+   `cruiseplay-reset-pedal-pin.txt`. Its first line is `RESET PEDAL PIN`.
+3. Start the Pi. Within some seconds the old PIN and the waits are gone. When the unit says that it is still locked, the
+   page stays, and "unlock" works once without a PIN.
+4. Set a new PIN, and delete the file. It counts only once; for another reset change or write it again.
+
+Whoever has the card can do this. Without the card or the console nobody can.
+
 ## What happens when something fails
 
 | Failure | What follows |
@@ -432,7 +445,7 @@ sudo cruiseplay logs        # live log
 | a panic in a task that can stand alone (assistant, vehicle data, sound capture, phone page) | only that task starts again |
 | `carlink.toml` or a file below `/var/lib/carlink` is damaged | the broken parts get default values; the log names them and the screen says so for the settings. `carlinkd --check-config` stays strict |
 | a power cut damages the map of Waze | the next start of Android finds it and removes it, and Waze loads its map again; its sign-in and settings files come back from a good copy when there is one (where Waze keeps those two is not confirmed). `journalctl -u carlinkd \| grep "files of Waze"`. Not every damage can be found: is the map gray and the log says `tiles=ok`, stop Waze, remove `tiles_nt.db*` in its folder `waze/maps` and open it. Has Waze lost its sign-in without a damaged file, the copies `user.db` and `user.old.db` are in `/var/lib/carlink-keep/com.waze`; with Waze stopped one of them can be put back with `sudo cp -p`, after `user.db-wal`, `-shm` and `-journal` of the live file are removed |
-| the disk is full or read-only | everything runs, new settings last until the next start |
+| the disk is full or read-only | everything runs, new settings last until the next start. The pedal can be unlocked but not locked, and each wrong PIN costs at least 30 s |
 | Bluetooth, Avahi, PipeWire or WirePlumber crash | restarted without a limit (`50-carlink.conf` drop-ins) |
 | no GPU for the screen session | drawn in software, slowly |
 
