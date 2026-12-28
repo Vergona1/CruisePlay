@@ -404,6 +404,7 @@ without fading in, because our own screen would shine through. Until then the fi
   with the most drives first. What only looks like Home or Work has a question mark and "Confirm". The page of a place
   says what it is, its name, whether it is suggested, from how many drives it is known, and deletes it.
 - To forget a phone takes a second tap within 5 s: the button turns red and says "Tap again to forget".
+  Below it stands what goes along: "Its contacts, photos and calls are deleted here too.".
 - No volume buttons: the car's own knob does that.
 
 ## 8. Cards

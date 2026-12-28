@@ -1223,7 +1223,12 @@ impl ShellApp {
                 let address = address.clone();
                 a.push(send(PairingCommand::ForgetBluetoothDevice { address }));
             }
-            y += MAIN_TOUCH + EDGE;
+            y += MAIN_TOUCH;
+            if self.is_asked(address) {
+                pen.text(x, y + 22.0, left, GOES_TOO, SMALL_TEXT, p.text_dim, room);
+                y += 30.0;
+            }
+            y += EDGE;
         }
         let end = first_end.max(y) + EDGE;
         for (i, kept) in [0.0, 1.0].into_iter().zip(grounds) {
@@ -1232,6 +1237,9 @@ impl ShellApp {
         }
     }
 }
+
+/// What the second tap on "Forget" takes along, below the button of a phone.
+const GOES_TOO: &str = "Its contacts, photos and calls are deleted here too.";
 
 /// A line of the iPhone's page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
