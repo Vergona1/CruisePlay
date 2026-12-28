@@ -55,7 +55,7 @@ const USUAL_PLACES: &str = "usual_places.json";
 /// The name the start intro greets. Removed is removed here too.
 const GREET_NAME: &str = "greet_name.json";
 /// Our own files that nobody can make anew, with what they hold.
-const OURS: [(&[&str], &str, Form); 14] = [
+const OURS: [(&[&str], &str, Form); 15] = [
     (&[], "settings.json", Form::Json),
     (&[], "phones.json", Form::Json),
     (&[], "pairings.json", Form::Json),
@@ -65,6 +65,8 @@ const OURS: [(&[&str], &str, Form); 14] = [
     (&[], "android_apps.json", Form::Json),
     (&[], USUAL_PLACES, Form::Json),
     (&[], GREET_NAME, Form::Json),
+    // Not `pedal_lock.json`: an old one would give wrong tries of the PIN back.
+    (&[], "pedal_curves.json", Form::Json),
     (&[], "last-phone", Form::Text),
     (&[], "known_cars", Form::Text),
     (&[], "usb_serial", Form::Text),

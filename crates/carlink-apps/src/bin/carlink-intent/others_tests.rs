@@ -392,7 +392,7 @@ fn one_ruined_thing_keeps_nothing_else_from_its_check() {
         };
         places.heal_others(pi.dir.path(), Part::Start).unwrap()
     });
-    assert!(said(&answer, "own.late=14"), "{answer}");
+    assert!(said(&answer, "own.late=15"), "{answer}");
     assert_eq!(pi.read(&format!("{HOME}/settings.json")), b"{\"a\"");
 }
 
@@ -411,7 +411,7 @@ fn a_file_that_changes_all_the_time_is_copied_once_in_a_minute() {
     // With no time left for more the next call comes sooner and goes on.
     let answer = pi.with(|p| p.keep_others(pi.dir.path(), Instant::now()));
     let answer = answer.unwrap();
-    assert!(said(&answer, "own.waits=14") && said(&answer, "rest=5"));
+    assert!(said(&answer, "own.waits=15") && said(&answer, "rest=5"));
 }
 
 #[test]
@@ -546,4 +546,16 @@ fn half_of_a_new_network_gets_no_copy() {
     );
     let answer = pi.keep();
     assert!(said(&answer, "wifi.saved=1"), "{answer}");
+}
+
+#[test]
+fn the_curves_of_the_pedal_get_a_copy_and_the_tries_of_its_pin_none() {
+    let pi = Pi::new("no-such-python");
+    let curves = format!("{HOME}/pedal_curves.json");
+    let lock = format!("{HOME}/pedal_lock.json");
+    pi.write(&curves, b"{\"sum\": 1}");
+    pi.write(&lock, b"{\"sum\": 1}");
+    pi.keep();
+    assert!(pi.at("kept/own/pedal_curves.json.db").exists());
+    assert!(!pi.at("kept/own/pedal_lock.json.db").exists());
 }
