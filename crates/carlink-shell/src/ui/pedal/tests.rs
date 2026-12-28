@@ -4,6 +4,7 @@ use eframe::App as _;
 use egui::{Event, PointerButton, Pos2, RawInput, Shape, vec2};
 
 use super::*;
+use crate::screen::SettingsPage;
 use crate::theme::contrast;
 use crate::ui::ink;
 use crate::ui::testing::{demo_sized, take_targets};
@@ -356,9 +357,9 @@ fn lights_and_the_lock_are_there_only_when_the_unit_can_do_them() {
     ];
     assert_eq!(stage.asked(), wanted);
     stage.tell(|s| s.abilities = Default::default());
-    assert!(!stage.says("Lights") && !stage.says("lock"));
+    assert!(!stage.says("Lights") && !stage.says("Control lock"));
     let mut stage = Stage::new(SIZES[0], "pedal-options-new");
-    assert!(!stage.says("Lights") && !stage.says("lock"));
+    assert!(!stage.says("Lights") && !stage.says("Control lock"));
 }
 
 /// The first page is one tap away, and Back goes one step at a time to it.
@@ -475,10 +476,72 @@ fn a_unit_goes_only_after_a_second_tap_and_the_last_one_leads_to_adding() {
         stage.draw(vec![]);
     }
     stage.tap(remove);
-    assert_eq!(stage.asked(), [PedalCommand::Remove { id: 1 }]);
+    let (id, with_trial) = (1, false);
+    assert_eq!(stage.asked(), [PedalCommand::Remove { id, with_trial }]);
     stage.tell(|s| s.units.clear());
     assert_eq!(stage.page(), PedalPage::Find);
     assert!(stage.app.pedal_view.first);
+}
+
+#[test]
+fn a_unit_that_is_or_may_be_locked_cannot_be_removed() {
+    let mut stage = Stage::new(SIZES[0], "pedal-devices");
+    stage.app.state.pedal_lock.locked_units = vec![1];
+    stage.app.state.pedal_lock.trials = vec![2];
+    assert!(stage.says("Locked, or may be"));
+    assert!(stage.target("(\"pedal-pill\", true, 1)").is_none());
+    assert!(stage.target("(\"pedal-pill\", false, 1)").is_some());
+    // The other one can, and it is said what comes with it.
+    assert!(stage.says("trial curve"));
+    let remove = "(\"pedal-pill\", true, 2)";
+    stage.tap(remove);
+    assert!(stage.asked().is_empty() && stage.says("trial curve"));
+    for _ in 0..12 {
+        stage.draw(vec![]);
+    }
+    stage.tap(remove);
+    let (id, with_trial) = (2, true);
+    assert_eq!(stage.asked(), [PedalCommand::Remove { id, with_trial }]);
+}
+
+#[test]
+fn the_options_lead_to_the_lock_and_back() {
+    for size in SIZES {
+        for name in ["pedal-options", "pedal-options-new"] {
+            let mut stage = Stage::new(size, name);
+            assert!(stage.says(stage.app.pedal_lock_says()));
+            stage.tap("Pedal lock");
+            assert_eq!(stage.app.stack.current(), Screen::Settings);
+            assert_eq!(stage.app.stack.page(), SettingsPage::PedalLock);
+            stage.app.apply(UiAction::Back);
+            stage.draw(vec![]);
+            assert_eq!(stage.app.stack.current(), Screen::Pedal);
+            assert_eq!(stage.page(), PedalPage::Options);
+        }
+    }
+}
+
+/// Whatever page of the app is open: the lock covers it, and nothing typed is left.
+#[test]
+fn the_lock_covers_every_page_and_leaves_nothing_of_it() {
+    for size in SIZES {
+        for name in ALL {
+            let mut stage = Stage::new(size, name);
+            stage.app.state.pedal_lock = crate::demo::pedal_lock::special("lock").expect("one");
+            for _ in 0..30 {
+                stage.draw(vec![]);
+            }
+            for words in ["Truck", "truck", "pickup", "Sport", "Snow", "Options"] {
+                assert!(!stage.says(words), "{name}: {words}");
+            }
+            for what in ["pedal-", "Pedal lock"] {
+                assert!(stage.target(what).is_none(), "{name}: {what}");
+            }
+            assert_eq!(stage.page(), PedalPage::Main, "{name}");
+            assert_eq!(stage.app.pedal_view.seen().1, 0, "{name}");
+            assert!(stage.app.pedal_view.name.is_empty() && stage.app.pedal_view.text.is_empty());
+        }
+    }
 }
 
 #[test]

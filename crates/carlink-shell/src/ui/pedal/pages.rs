@@ -1,7 +1,7 @@
 //! Around the main page: the options with the lights and the control lock, the units, the
 //! names of the modes, what the modes do, and help.
 
-use carlink_core::{PedalCommand, PedalLink, PedalMode, PedalStatus, PedalUnit};
+use carlink_core::{PedalCommand, PedalLink, PedalLockStatus, PedalMode, PedalStatus, PedalUnit};
 use egui::{Align2, Rect};
 
 use super::{PedalPage, ask, curve, is_ready, mode_name};
@@ -61,7 +61,13 @@ const HELP: [&str; 5] = [
 ];
 
 /// How a unit in the list is.
-fn unit_words(status: &PedalStatus, unit: &PedalUnit) -> &'static str {
+fn unit_words(status: &PedalStatus, lock: &PedalLockStatus, unit: &PedalUnit) -> &'static str {
+    if lock.locked_units.contains(&unit.id) {
+        return "Locked, or may be. It stays here";
+    }
+    if lock.trials.contains(&unit.id) {
+        return "May still have the trial curve";
+    }
     if !unit.in_use {
         return "Tap to use it";
     }
@@ -92,7 +98,7 @@ impl ShellApp {
         );
         let known = status.commands_known;
         let (lights, lock) = (known && steps > 0, known && lock);
-        let count = 4 + usize::from(lights) + usize::from(lock);
+        let count = 5 + usize::from(lights) + usize::from(lock);
         let mut open = None;
         let mut group = Group::new(pen, frame::TOP, count);
         let name = status.unit().map_or("", |unit| unit.name.as_str());
@@ -120,6 +126,8 @@ impl ShellApp {
                 a.push(ask(PedalCommand::SetControlLock { locked }));
             }
         }
+        let says = End::Leads(self.pedal_lock_says());
+        let to_lock = group.row(pen, "Pedal lock", None, says, true);
         for (name, page) in [
             ("Names of the modes", PedalPage::ModeNames),
             ("About the modes", PedalPage::About),
@@ -129,7 +137,10 @@ impl ShellApp {
                 open = Some(page);
             }
         }
-        if let Some(open) = open {
+        if to_lock {
+            // Back leads here again.
+            self.open_pedal_lock();
+        } else if let Some(open) = open {
             self.pedal_open(open);
         }
     }
@@ -167,10 +178,19 @@ impl ShellApp {
                 );
                 ink.fill(line, 0.0, ink.p.edge);
             }
-            let words = unit_words(&self.state.pedal, unit);
-            let asks = self.is_asked(&removal(unit.id));
+            let lock = &self.state.pedal_lock;
+            let words = unit_words(&self.state.pedal, lock, unit);
+            // The words say which risk the second tap takes.
+            let with_trial = lock.trials.contains(&unit.id);
+            let goes = if lock.locked_units.contains(&unit.id) {
+                Goes::Not
+            } else if self.is_asked(&removal(unit.id)) {
+                Goes::AfterThis
+            } else {
+                Goes::AfterTwo
+            };
             let reach = |r: Rect| list.reach(r);
-            match unit_row(ink, r, unit, words, asks, reach) {
+            match unit_row(ink, r, unit, words, goes, reach) {
                 Some(Tapped::Use) => {
                     a.push(ask(PedalCommand::Use { id: unit.id }));
                     open = Some(PedalPage::Main);
@@ -180,7 +200,8 @@ impl ShellApp {
                     open = Some(PedalPage::Rename(unit.id));
                 }
                 Some(Tapped::Remove) if self.second_tap(&removal(unit.id)) => {
-                    a.push(ask(PedalCommand::Remove { id: unit.id }));
+                    let id = unit.id;
+                    a.push(ask(PedalCommand::Remove { id, with_trial }));
                 }
                 Some(Tapped::Remove) | None => {}
             }
@@ -287,13 +308,23 @@ enum Tapped {
     Remove,
 }
 
+/// Whether a unit can be removed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    /// It is locked: without it here nothing could unlock it.
+    Not,
+    AfterTwo,
+    /// The first tap is done.
+    AfterThis,
+}
+
 /// One unit: its name and how it is, and its two buttons.
 fn unit_row(
     pen: &Pen<'_>,
     r: Rect,
     unit: &PedalUnit,
     words: &str,
-    asks: bool,
+    goes: Goes,
     reach: impl Fn(Rect) -> Option<Rect>,
 ) -> Option<Tapped> {
     let (p, cy, id) = (&pen.p, r.center().y, unit.id);
@@ -319,6 +350,7 @@ fn unit_row(
     pen.text(x, cy + 26.0, left, words, MIN_TEXT, p.text_dim, room);
     let red = (p.danger_fill, egui::Color32::WHITE);
     let plain = (p.surface_hi, p.text);
+    let asks = goes == Goes::AfterThis;
     for (pill, word, (ground, ink), what) in [
         (rename, "Rename", plain, Tapped::Rename),
         (
@@ -330,8 +362,15 @@ fn unit_row(
     ] {
         let target = Rect::from_x_y_ranges(pill.x_range().expand(PILLS_APART / 2.0), r.y_range());
         let salt = ("pedal-pill", matches!(what, Tapped::Remove), id);
-        let response = reach(target).map(|part| pen.hit(part, salt));
-        pen.fill(pill, high / 2.0, ground);
+        let off = goes == Goes::Not && matches!(what, Tapped::Remove);
+        let response = reach(target).filter(|_| !off);
+        let response = response.map(|part| pen.hit(part, salt));
+        if off {
+            pen.edge(pill, high / 2.0);
+        } else {
+            pen.fill(pill, high / 2.0, ground);
+        }
+        let ink = if off { p.text_dim } else { ink };
         if let Some(response) = &response {
             pen.press_on(pill, high / 2.0, response, ground);
         }

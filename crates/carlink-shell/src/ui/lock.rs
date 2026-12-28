@@ -413,6 +413,8 @@ impl ShellApp {
         self.nav_choices.clear();
         self.wifi = Default::default();
         self.music.leave();
+        // Also the digits and the names that were typed there.
+        self.pedal_view = Default::default();
         self.lock.page = PinPage::default();
         self.lock.held = None;
         self.state.arrival = None;

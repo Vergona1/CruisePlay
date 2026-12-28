@@ -297,18 +297,20 @@ pub(crate) mod screens {
             ("spotify", |app| page(app, SettingsPage::Spotify)),
             ("spotify sound", |app| page(app, SettingsPage::Sound)),
             ("vehicle", |app| page(app, SettingsPage::Vehicle)),
-            ("pedal lock", |app| assert!(app.show_page("pedal-lock"))),
-            ("pedal lock without a PIN", |app| {
+            ("the pedal lock", |app| assert!(app.show_page("pedal-lock"))),
+            ("the pedal lock without a PIN", |app| {
                 assert!(app.show_page("pedal-lock-new"))
             }),
-            ("pedal lock with a curve", |app| {
+            ("the pedal lock with a curve", |app| {
                 assert!(app.show_page("pedal-lock-curve"))
             }),
-            ("pedal lock that cannot be", |app| {
+            ("the pedal lock that cannot be", |app| {
                 assert!(app.show_page("pedal-lock-never"))
             }),
-            ("pedal PIN", |app| assert!(app.show_page("pedal-lock-pin"))),
-            ("pedal PIN again", |app| {
+            ("the pedal PIN", |app| {
+                assert!(app.show_page("pedal-lock-pin"))
+            }),
+            ("the pedal PIN again", |app| {
                 assert!(app.show_page("pedal-lock-again"))
             }),
             ("about", |app| page(app, SettingsPage::About)),

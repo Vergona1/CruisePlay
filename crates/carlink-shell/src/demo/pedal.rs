@@ -174,7 +174,7 @@ impl Unit {
                     unit.name = name;
                 }
             }
-            PedalCommand::Remove { id } => {
+            PedalCommand::Remove { id, .. } => {
                 status.units.retain(|unit| unit.id != id);
                 if !status.units.iter().any(|unit| unit.in_use)
                     && let Some(unit) = status.units.first_mut()

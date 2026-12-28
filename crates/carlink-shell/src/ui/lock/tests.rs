@@ -404,12 +404,11 @@ fn hold(stage: &mut Stage, ms: u64) {
     let all = targets(stage);
     let at = all.iter().find(|(_, salt)| salt.contains("hold-to-lock"));
     let at = at.expect("the button").0.center();
-    let from = stage.app.now_ms();
-    stage.app.set_clock(from);
     stage.draw(vec![Event::PointerMoved(at)]);
     stage.draw(vec![button(at, true)]);
-    stage.draw(vec![]);
-    stage.app.set_clock(from + ms);
+    let from = stage.app.now_ms();
+    // The next picture is so much later by itself.
+    stage.app.set_clock(from + ms - 50);
     stage.draw(vec![]);
     stage.draw(vec![button(at, false), Event::PointerGone]);
     stage.draw(vec![]);
@@ -563,7 +562,8 @@ fn a_note_about_the_pedal_is_told_once_also_when_it_opens() {
     ] {
         stage.app.state.toasts.clear();
         stage.app.state.pedal_lock.note = Some(note);
-        stage.app.state.tell_lock_note(0);
+        let now = stage.app.now_ms();
+        stage.app.state.tell_lock_note(now);
         let lines = words(&stage.draw(vec![]));
         let shown: Vec<_> = lines.into_iter().map(|(words, _)| words).collect();
         assert!(shown.join(" ").contains(note.words()), "{shown:?}");
