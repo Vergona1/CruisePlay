@@ -26,6 +26,11 @@ pub(crate) fn wall_clock() -> Option<u64> {
 /// writes the year only of another one.
 const SOME_DAY: u64 = 1_798_372_830_000;
 
+/// From here on it is always the same time of day in this test.
+pub(crate) fn stop_wall_clock() {
+    WALL_CLOCK.set(Some(SOME_DAY));
+}
+
 /// Remembers a rectangle that takes taps.
 pub(crate) fn note_target(rect: Rect, salt: &impl std::fmt::Debug) {
     TARGETS.with_borrow_mut(|t| t.push((rect, format!("{salt:?}"))));
@@ -45,7 +50,6 @@ pub(crate) fn demo() -> ShellApp {
 pub(crate) fn demo_sized(size: &str) -> ShellApp {
     let argv = ["carlink-shell", "--demo", "--size", size];
     let options = Options::parse_from(argv).expect("options");
-    WALL_CLOCK.set(Some(SOME_DAY));
     let mut app = demo_app(&options, Arc::new(Config::default()));
     app.pump(0);
     // Most tests look at where things end. Those about the way there switch it on.

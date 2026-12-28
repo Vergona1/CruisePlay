@@ -2407,6 +2407,8 @@ impl eframe::App for ShellApp {
 /// Builds the application in demo mode: the fake daemon reports a display of the
 /// bench size, so the layout is the one a car of that size would get.
 pub fn demo_app(options: &Options, config: Arc<Config>) -> ShellApp {
+    #[cfg(test)]
+    crate::ui::testing::stop_wall_clock();
     let bench = bench_size(options, &config);
     let display = carlink_core::DisplayInfo::new(bench.0, bench.1, 30);
     let mut app = ShellApp::new(options, config, ShellApp::demo_transport(display));
@@ -2715,7 +2717,8 @@ mod tests {
             let mut frame = eframe::Frame::_new_kittest();
             let mut asked = 0;
             let mut last_wait = Duration::ZERO;
-            for i in 0..12 {
+            for i in 0..12_u32 {
+                app.set_clock(u64::from(i) * 20);
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -2738,7 +2741,6 @@ mod tests {
                     };
                     last_wait = v.repaint_delay;
                 }
-                std::thread::sleep(Duration::from_millis(20));
             }
             assert_eq!(asked, 1, "ready: {ready}");
             if !ready {
