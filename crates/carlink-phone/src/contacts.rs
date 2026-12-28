@@ -70,6 +70,14 @@ impl ContactBook {
         }
     }
 
+    /// Whether the same people are in both, whatever photos they have.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        let same = |(a, b): (&Contact, &Contact)| {
+            (&a.name, &a.numbers, &a.address) == (&b.name, &b.numbers, &b.address)
+        };
+        self.len() == other.len() && self.contacts.iter().zip(other.contacts.iter()).all(same)
+    }
+
     /// Loads the cache. A missing or unreadable cache yields an empty book:
     /// the cache is an optimisation, never a reason to fail.
     pub fn load(path: &Path) -> Self {

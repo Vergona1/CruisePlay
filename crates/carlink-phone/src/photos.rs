@@ -709,6 +709,7 @@ pub(crate) fn fit(dir: &Path, contacts: &[Contact]) -> bool {
 }
 
 /// How many bytes the photos in `dir` take. Blocks.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn stored_bytes(dir: &Path) -> u64 {
     let index = load_index(&dir.join(INDEX));
     let photos = index.cards.into_values();

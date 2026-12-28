@@ -20,7 +20,8 @@ use zbus::wire::{OwnedObjectPath, OwnedVariant};
 use zbus::{Connection, MatchRule, MessageStream, Proxy};
 
 use super::pipewire::{note_unknown_state, prop_str};
-use super::{Session, bounded, bus_error, name_has_owner, wait_for_signals};
+use super::{Session, Who, bounded, bus_error, name_has_owner, wait_for_signals};
+use crate::choice::Gateway;
 use crate::hfp::{
     HfpSnapshot, PhoneLevels, PhoneLink, RemoteCall, RemoteState, level_from_percent,
 };
@@ -54,10 +55,12 @@ pub(crate) struct OfonoSession {
     power_asked: std::sync::Mutex<BTreeSet<String>>,
     /// Unknown `State` strings already reported, so each is logged once.
     unknown_states: std::sync::Mutex<SeenOnce>,
+    /// Which phone the snapshots are of. Commands go to that one.
+    who: Arc<Who>,
 }
 
 /// Connects when oFono is running.
-pub(crate) async fn connect() -> ServiceResult<Arc<dyn Session>> {
+pub(crate) async fn connect(who: Arc<Who>) -> ServiceResult<Arc<dyn Session>> {
     let conn = Connection::system().await.map_err(bus_error)?;
     if !name_has_owner(&conn, SERVICE).await {
         return Err(ServiceError::unavailable("org.ofono is not running"));
@@ -77,6 +80,7 @@ pub(crate) async fn connect() -> ServiceResult<Arc<dyn Session>> {
         dumped: AtomicBool::new(false),
         power_asked: std::sync::Mutex::new(BTreeSet::new()),
         unknown_states: std::sync::Mutex::new(SeenOnce::default()),
+        who,
     }))
 }
 
@@ -91,6 +95,14 @@ pub(crate) fn address_from_modem_path(path: &str) -> Option<String> {
 /// `true` for the hands-free modem of a phone (not the other oFono modems).
 fn is_hfp_modem(path: &str, props: &HashMap<String, OwnedVariant>) -> bool {
     path.starts_with("/hfp/") || prop_str(props, "Type").as_deref() == Some("hfp")
+}
+
+fn phone_of(modem: &str, in_call: bool) -> Gateway {
+    Gateway {
+        address: address_from_modem_path(modem),
+        path: modem.to_owned(),
+        in_call,
+    }
 }
 
 /// The boolean property `key`, `false` when absent.
@@ -109,14 +121,46 @@ impl OfonoSession {
         manager.call("GetModems", &()).await.map_err(bus_error)
     }
 
-    /// The hands-free modem of the phone.
-    async fn first_modem(&self) -> ServiceResult<String> {
-        self.modems()
-            .await?
-            .into_iter()
-            .find(|(path, props)| is_hfp_modem(path.as_str(), props))
-            .map(|(path, _)| path.as_str().to_owned())
-            .ok_or_else(|| ServiceError::unavailable("no phone connected"))
+    /// The hands-free modem of the phone in use. Another phone is never meant in its place.
+    async fn modem_in_use(&self, wanted: Option<&str>) -> ServiceResult<String> {
+        let mut modems = self.modems().await?;
+        modems.retain(|(path, props)| is_hfp_modem(path.as_str(), props));
+        let phones: Vec<Gateway> = modems
+            .iter()
+            .map(|(path, _)| phone_of(path.as_str(), false))
+            .collect();
+        self.who.target(&phones, wanted)
+    }
+
+    /// The calls of a phone that is ready for them.
+    async fn calls(
+        &self,
+        modem: &str,
+        props: &HashMap<String, OwnedVariant>,
+    ) -> Option<ObjectList> {
+        if !flag(props, "Powered") {
+            self.request_power(modem).await;
+            tracing::debug!("hands-free modem not powered yet");
+            return None;
+        }
+        if !flag(props, "Online") {
+            tracing::debug!("hands-free modem not online");
+            return None;
+        }
+        let calls = async {
+            Proxy::new(&self.conn, SERVICE, modem.to_owned(), CALL_MANAGER)
+                .await?
+                .call("GetCalls", &())
+                .await
+        };
+        match calls.await {
+            Ok(objects) => Some(objects),
+            Err(e) => {
+                let e: zbus::Error = e;
+                tracing::debug!(error = %e, "hands-free calls not readable yet");
+                None
+            }
+        }
     }
 
     /// Asks for the hands-free modem to be powered on. Done once per modem
@@ -219,33 +263,24 @@ impl Session for OfonoSession {
         if !self.dumped.swap(true, Ordering::SeqCst) {
             Self::dump_first_contact(&modems);
         }
-        let Some((modem, props)) = modems
-            .iter()
-            .find(|(path, props)| is_hfp_modem(path.as_str(), props))
+        let mut ready = BTreeMap::new();
+        let mut phones = Vec::new();
+        for (path, props) in &modems {
+            let path = path.as_str();
+            if !is_hfp_modem(path, props) {
+                continue;
+            }
+            if let Some(objects) = self.calls(path, props).await {
+                phones.push(phone_of(path, !objects.is_empty()));
+                ready.insert(path.to_owned(), objects);
+            }
+        }
+        let modem_path = self.who.pick(&phones);
+        let Some((modem_path, objects)) = modem_path.and_then(|path| ready.remove_entry(&path))
         else {
             return Ok(HfpSnapshot::default());
         };
-        let modem_path = modem.as_str().to_owned();
-        if !flag(props, "Powered") {
-            self.request_power(&modem_path).await;
-            tracing::debug!("hands-free modem not powered yet");
-            return Ok(HfpSnapshot::default());
-        }
-        if !flag(props, "Online") {
-            tracing::debug!("hands-free modem not online");
-            return Ok(HfpSnapshot::default());
-        }
         let address = address_from_modem_path(&modem_path);
-        let proxy = Proxy::new(&self.conn, SERVICE, modem_path.clone(), CALL_MANAGER)
-            .await
-            .map_err(bus_error)?;
-        let objects: ObjectList = match proxy.call("GetCalls", &()).await {
-            Ok(objects) => objects,
-            Err(e) => {
-                tracing::debug!(error = %e, "hands-free calls not readable yet");
-                return Ok(HfpSnapshot::default());
-            }
-        };
 
         let mut calls = BTreeMap::new();
         for (path, props) in objects {
@@ -284,8 +319,8 @@ impl Session for OfonoSession {
         wait_for_signals(&mut signals, max_wait, "oFono").await
     }
 
-    async fn dial(&self, number: &str) -> ServiceResult<()> {
-        let modem = self.first_modem().await?;
+    async fn dial(&self, phone: Option<&str>, number: &str) -> ServiceResult<()> {
+        let modem = self.modem_in_use(phone).await?;
         let proxy = Proxy::new(&self.conn, SERVICE, modem, CALL_MANAGER)
             .await
             .map_err(bus_error)?;
@@ -310,18 +345,18 @@ impl Session for OfonoSession {
     async fn answer_waiting(&self, _call_id: &str) -> ServiceResult<()> {
         // One call on the voice call manager: hold the connected call and
         // answer the waiting one.
-        let modem = self.first_modem().await?;
+        let modem = self.modem_in_use(None).await?;
         self.method(modem, CALL_MANAGER, "HoldAndAnswer", None)
             .await
     }
 
     async fn swap_calls(&self) -> ServiceResult<()> {
-        let modem = self.first_modem().await?;
+        let modem = self.modem_in_use(None).await?;
         self.method(modem, CALL_MANAGER, "SwapCalls", None).await
     }
 
     async fn bring_audio(&self) -> ServiceResult<()> {
-        let modem = self.first_modem().await?;
+        let modem = self.modem_in_use(None).await?;
         let manager = Proxy::new(&self.conn, SERVICE, "/", AUDIO_MANAGER)
             .await
             .map_err(bus_error)?;
@@ -347,7 +382,7 @@ impl Session for OfonoSession {
 
     async fn hang_up_all(&self, waiting_id: Option<&str>) -> ServiceResult<()> {
         let end_all = async {
-            let modem = self.first_modem().await?;
+            let modem = self.modem_in_use(None).await?;
             self.method(modem, CALL_MANAGER, "HangupAll", None).await
         };
         // oFono is expected to leave a waiting call alone in HangupAll.
@@ -358,7 +393,7 @@ impl Session for OfonoSession {
     }
 
     async fn send_tones(&self, digits: &str) -> ServiceResult<()> {
-        let modem = self.first_modem().await?;
+        let modem = self.modem_in_use(None).await?;
         self.method(modem, CALL_MANAGER, "SendTones", Some(digits))
             .await
     }

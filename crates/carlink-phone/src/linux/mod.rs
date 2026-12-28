@@ -22,23 +22,25 @@ pub mod pipewire;
 mod player;
 
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use carlink_core::config::{CurrentConfig, TelephonyBackend};
 use carlink_core::patience::{Patience, Say};
 use carlink_core::task::keep_running;
-use carlink_core::{Config, ServiceError, ServiceResult, Shutdown};
+use carlink_core::{Config, CoreEvent, EventBus, LinkPhase, ServiceError, ServiceResult, Shutdown};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, timeout};
 
+use crate::choice::{Arrivals, Choice, Gateway};
 use crate::hfp::{HfpEvent, HfpSnapshot};
 use crate::line::{LOOK_AGAIN, Line};
 use crate::music::{KeyPress, PhoneMusicState};
 use crate::once::Outage;
 use crate::pbap::Reader;
-use crate::photos::PhotoStore;
+use crate::phones::Phones;
+use crate::reconnect;
 use crate::service::{COMMAND_TIMEOUT, CallBackend};
 
 /// The buses and the services on them come some seconds after the daemon: no trouble
@@ -62,8 +64,8 @@ pub(crate) trait Session: Send + Sync {
     /// Resolves after the next relevant bus signal, or after `max_wait`.
     /// Errors when the service's bus connection is gone.
     async fn changed(&self, max_wait: Duration) -> ServiceResult<()>;
-    /// Dials a validated number.
-    async fn dial(&self, number: &str) -> ServiceResult<()>;
+    /// See [`CallBackend::dial`].
+    async fn dial(&self, phone: Option<&str>, number: &str) -> ServiceResult<()>;
     /// Answers a ringing call.
     async fn answer(&self, call_id: &str) -> ServiceResult<()>;
     /// Ends a call.
@@ -109,6 +111,9 @@ pub(crate) struct HfpLink {
     pub up: bool,
     /// Its address, when known.
     pub address: Option<String>,
+    /// It is here only for its call, or was not here for long yet: not the phone to be
+    /// remembered for the next drive.
+    pub lent: bool,
     /// It is in a call, or was when the link was lost a moment ago. Then Bluetooth
     /// stays as it is, and only a lost link is connected again.
     pub in_call: bool,
@@ -117,6 +122,67 @@ pub(crate) struct HfpLink {
     pub lost: Option<String>,
     /// It is down because the telephony service is, not because of the phone.
     pub service_gone: bool,
+}
+
+/// Which phones there are and which one is in use. The sessions with the telephony service
+/// come and go, and this stays.
+#[derive(Default)]
+pub(crate) struct Who {
+    choice: Mutex<Choice>,
+    arrivals: Mutex<Arrivals>,
+    /// When the first picture was in the car.
+    picture: Arc<OnceLock<Instant>>,
+}
+
+impl Who {
+    /// The phone in use of those that are here now.
+    pub(crate) fn pick(&self, phones: &[Gateway]) -> Option<String> {
+        let now = Instant::now();
+        let picture = self.picture.get().copied();
+        for arrival in lock(&self.arrivals).see(phones, picture, now) {
+            arrival.log();
+        }
+        Some(lock(&self.choice).pick(phones, now)?.path.clone())
+    }
+
+    /// Where a request goes ([`Choice::target`]).
+    pub(crate) fn target(&self, phones: &[Gateway], wanted: Option<&str>) -> ServiceResult<String> {
+        let choice = lock(&self.choice);
+        let phone = choice.target(phones, wanted);
+        phone
+            .map(|phone| phone.path.clone())
+            .ok_or_else(|| ServiceError::unavailable("no phone connected"))
+    }
+
+    fn set_last(&self, last: Option<String>) {
+        *lock(&self.arrivals) = Arrivals::new(last.as_deref());
+        lock(&self.choice).set_last(last);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Notes when the first picture is in the car. Only for the log.
+async fn watch_picture(events: EventBus, picture: Arc<OnceLock<Instant>>, mut shutdown: Shutdown) {
+    use tokio::sync::broadcast::error::RecvError;
+
+    let mut events = events.subscribe();
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            _ = shutdown.wait() => return,
+        };
+        match event {
+            Ok(CoreEvent::Link(link)) if link.phase == LinkPhase::Streaming => {
+                let _ = picture.set(Instant::now());
+                return;
+            }
+            Err(RecvError::Closed) => return,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+        }
+    }
 }
 
 /// The Linux call backend: picks a telephony service, keeps the session up
@@ -128,8 +194,10 @@ pub(crate) struct DbusBackend {
     read_again: Notify,
     /// Read by the pairing actor, which reconnects a phone when it is down.
     link: watch::Sender<HfpLink>,
-    /// Where the photos of the contacts go.
-    photos: Arc<PhotoStore>,
+    /// Where the contacts of each phone and their photos go.
+    phones: Arc<Phones>,
+    who: Arc<Who>,
+    events: EventBus,
     /// Photos take less of the radio while the phone plays over it.
     plays: watch::Receiver<PhoneMusicState>,
 }
@@ -138,15 +206,18 @@ pub(crate) struct DbusBackend {
 pub(crate) fn backend(
     cfg: Arc<Config>,
     link: watch::Sender<HfpLink>,
-    photos: Arc<PhotoStore>,
+    phones: Arc<Phones>,
     plays: watch::Receiver<PhoneMusicState>,
+    events: &EventBus,
 ) -> Arc<dyn CallBackend> {
     Arc::new(DbusBackend {
         cfg,
         current: Mutex::new(None),
         read_again: Notify::new(),
         link,
-        photos,
+        phones,
+        who: Arc::default(),
+        events: events.clone(),
         plays,
     })
 }
@@ -206,16 +277,17 @@ impl DbusBackend {
     /// Finds the telephony service the configuration asks for.
     async fn connect(&self) -> ServiceResult<Arc<dyn Session>> {
         let adapter = self.cfg.phone.adapter.as_str();
+        let who = || Arc::clone(&self.who);
         match self.cfg.phone.backend {
-            TelephonyBackend::PipewireTelephony => pipewire::connect(adapter).await,
-            TelephonyBackend::Ofono => ofono::connect().await,
-            TelephonyBackend::Auto => match pipewire::connect(adapter).await {
+            TelephonyBackend::PipewireTelephony => pipewire::connect(adapter, who()).await,
+            TelephonyBackend::Ofono => ofono::connect(who()).await,
+            TelephonyBackend::Auto => match pipewire::connect(adapter, who()).await {
                 Ok(s) => Ok(s),
                 Err(pipewire_error) => {
                     tracing::debug!(error = %pipewire_error, "PipeWire telephony not available; trying oFono");
                     // Both reasons are kept: the one that matters in the truck
                     // is usually the first.
-                    ofono::connect().await.map_err(|ofono_error| {
+                    ofono::connect(who()).await.map_err(|ofono_error| {
                         ServiceError::unavailable(format!(
                             "PipeWire telephony: {pipewire_error}; oFono: {ofono_error}"
                         ))
@@ -228,6 +300,17 @@ impl DbusBackend {
     async fn run_loop(&self, events: mpsc::Sender<HfpEvent>, mut shutdown: Shutdown) {
         // A run before this one may have ended in a panic.
         self.go_down();
+        if self.who.picture.get().is_none() {
+            let picture = Arc::clone(&self.who.picture);
+            tokio::spawn(watch_picture(
+                self.events.clone(),
+                picture,
+                shutdown.clone(),
+            ));
+        }
+        let path = reconnect::last_phone_path(&self.cfg.phone.contacts_cache_path);
+        let last = tokio::task::spawn_blocking(move || reconnect::load_last(&path));
+        self.who.set_last(last.await.ok().flatten());
         let mut line = Line::default();
         let mut heard = None;
         let mut phone_book = Reader::new(self.cfg.phone.contacts_refresh_min);
@@ -298,7 +381,10 @@ impl DbusBackend {
                 note_audio(&mut heard, &snap);
                 let (phone, calls) = (snap.phone.clone(), !snap.calls.is_empty());
                 let now = Instant::now();
-                let Some(news) = line.read(snap, now) else {
+                let news = line.read(snap, now);
+                // What `line` says decides which phone the next look is at.
+                let over = lock(&self.who.choice).hold(line.held(now));
+                let Some(news) = news else {
                     tracing::info!("the call is not listed any more; looking again");
                     if !pause(LOOK_AGAIN, &mut shutdown).await {
                         self.go_down();
@@ -310,26 +396,30 @@ impl DbusBackend {
                 busy_tx.send_replace(calls);
                 let phone = phone.as_ref();
                 // Before the events: a lost link is connected again at once.
+                let lent = lock(&self.who.choice).is_lent();
                 self.link.send_replace(HfpLink {
                     up: phone.is_some(),
                     address: phone.and_then(|p| p.address.clone()),
+                    lent,
                     in_call: line.in_call(now),
                     lost: line.lost_phone(now).map(str::to_owned),
                     service_gone: false,
                 });
+                let address = phone.and_then(|p| p.address.as_deref());
+                // Before the news of another phone, so that no answer of this one follows it.
+                phone_book.phone_is(address);
                 if !tell(&events, news).await {
                     self.go_down();
                     return;
                 }
                 if self.cfg.phone.pbap_enabled {
-                    let address = phone.and_then(|p| p.address.as_deref());
                     phone_book.poll(address, calls, |address, order| {
                         obex::sync_phonebook(
                             address,
                             self.cfg.general.runtime_dir.clone(),
                             events.clone(),
                             order,
-                            Arc::clone(&self.photos),
+                            Arc::clone(&self.phones),
                             busy_rx.clone(),
                             shutdown.clone(),
                         )
@@ -340,7 +430,7 @@ impl DbusBackend {
                                 address,
                                 self.cfg.general.runtime_dir.clone(),
                                 favourites,
-                                Arc::clone(&self.photos),
+                                Arc::clone(&self.phones),
                                 self.plays.clone(),
                                 busy_rx.clone(),
                                 shutdown.clone(),
@@ -349,7 +439,7 @@ impl DbusBackend {
                     }
                 }
                 tokio::select! {
-                    r = session.changed(POLL) => {
+                    r = session.changed(if over { LOOK_AGAIN } else { POLL }) => {
                         if r.is_err() {
                             break;
                         }
@@ -490,8 +580,8 @@ impl CallBackend for DbusBackend {
         self.run_loop(events, shutdown).await;
     }
 
-    async fn dial(&self, number: &str) -> ServiceResult<()> {
-        self.session()?.dial(number).await
+    async fn dial(&self, phone: Option<&str>, number: &str) -> ServiceResult<()> {
+        self.session()?.dial(phone, number).await
     }
 
     async fn answer(&self, call_id: &str) -> ServiceResult<()> {

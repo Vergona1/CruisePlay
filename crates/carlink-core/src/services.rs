@@ -343,6 +343,14 @@ pub trait VideoPlayer: Send + Sync {
 pub trait Telephony: Send + Sync {
     /// Dials a number.
     async fn dial(&self, number: &str) -> ServiceResult<()>;
+    /// Dials a number on the phone with this [`CallState::phone`]. `Denied` when another one
+    /// is in use now: a name from the contacts of one phone is not called from another.
+    async fn dial_from(&self, phone: u64, number: &str) -> ServiceResult<()> {
+        if self.call_state().await?.phone != phone {
+            return Err(ServiceError::denied("another phone is in use now"));
+        }
+        self.dial(number).await
+    }
     /// Answers the incoming call.
     async fn answer(&self) -> ServiceResult<()>;
     /// Ends or rejects the current call.

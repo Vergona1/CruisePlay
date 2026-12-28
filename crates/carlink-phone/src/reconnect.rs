@@ -214,17 +214,26 @@ impl Reconnect {
         (!std::mem::replace(&mut self.told_dropping, true)).then_some(Tell::KeepsDropping)
     }
 
-    /// Hands-free is up. `true` when this is another phone than the last time,
-    /// which is worth remembering.
-    pub fn link_up(&mut self, address: Option<&str>) -> bool {
+    /// Hands-free is up with a phone that is here only for its call. The one that was
+    /// connected last stays the first to be asked.
+    pub fn link_lent(&mut self, address: Option<&str>) {
         self.restart();
         let Some(address) = address else {
-            return false;
+            return;
         };
         self.turned_down.remove(address);
         self.told.remove(address);
         self.refused.remove(address);
         self.held.remove(address);
+    }
+
+    /// Hands-free is up. `true` when this is another phone than the last time,
+    /// which is worth remembering.
+    pub fn link_up(&mut self, address: Option<&str>) -> bool {
+        self.link_lent(address);
+        let Some(address) = address else {
+            return false;
+        };
         if self.last.as_deref() == Some(address) {
             return false;
         }

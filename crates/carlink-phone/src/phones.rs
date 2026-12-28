@@ -207,8 +207,10 @@ fn note(what: &str, done: Done) {
     if let Err(e) = done {
         let e = match e {
             PhoneError::Start(text) => text,
-            other => std::error::Error::source(&other)
-                .map_or_else(|| "the card did not take it".to_owned(), ToString::to_string),
+            other => std::error::Error::source(&other).map_or_else(
+                || "the card did not take it".to_owned(),
+                ToString::to_string,
+            ),
         };
         tracing::warn!(error = %e, "{what}");
     }
@@ -235,11 +237,7 @@ impl Phones {
     /// with the first question, and that must not be asked where something waits for it.
     pub fn new(cfg: &PhoneConfig) -> Self {
         let old = cfg.contacts_cache_path.clone();
-        Self::at(
-            Some(old.with_file_name("phones")),
-            old,
-            cfg.contact_photos,
-        )
+        Self::at(Some(old.with_file_name("phones")), old, cfg.contact_photos)
     }
 
     /// Hears of each phone of which nothing is left.
@@ -495,11 +493,9 @@ impl Phones {
         note("contacts not saved", saved);
     }
 
-    /// The photos of this phone.
-    pub(crate) fn photos_of(&self, phone: &str) -> Arc<PhotoStore> {
-        let disk = self.ready();
-        self.home(&disk, phone)
-            .map_or_else(Arc::default, |home| self.store(phone, &home))
+    /// The photos of this phone, which is here.
+    pub(crate) fn meet_photos(&self, phone: &str) -> Arc<PhotoStore> {
+        self.meet(phone).photos
     }
 
     /// The same before more are read. There is room for all that one phone may have: when the
@@ -513,7 +509,7 @@ impl Phones {
             );
         }
         drop(disk);
-        self.photos_of(phone)
+        self.meet_photos(phone)
     }
 
     fn make_room(&self, disk: &mut Disk, phone: &str) -> Done {

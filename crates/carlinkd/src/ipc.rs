@@ -27,7 +27,7 @@ use carlink_core::{
     ServiceResult, ShellCommand, ShellEvent, Shutdown, Telephony, ToastLevel, VideoPlayer,
     VoiceTrigger, contact_photo,
 };
-use carlink_phone::{BluetoothPairing, PhotoStore};
+use carlink_phone::{BluetoothPairing, Phones};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
@@ -64,8 +64,8 @@ pub struct Services {
     pub video: Arc<dyn VideoPlayer>,
     pub launcher: Arc<dyn AppLauncher>,
     pub telephony: Arc<dyn Telephony>,
-    /// The photos of the contacts.
-    pub photos: Arc<PhotoStore>,
+    /// What is stored of each phone, with the photos of the contacts.
+    pub phones: Arc<Phones>,
     pub carplay: CarPlayHandle,
     pub router: DestinationRouter,
     pub pairing: PairingManager,
@@ -1150,7 +1150,7 @@ async fn music(
             use base64::Engine as _;
             let bytes = if url.starts_with(contact_photo::PREFIX) {
                 // Never to the player: it is no address in a network.
-                to.photos.picture(&url).await
+                to.phones.picture(&url).await
             } else {
                 // A missing cover is no error for the owner: the shell draws a note.
                 let picture = music.picture(&url).await;
@@ -1536,7 +1536,7 @@ pub(crate) mod tests {
             video: apps.video,
             launcher: Arc::new(SignInPage),
             telephony: phone.telephony,
-            photos: phone.photos,
+            phones: phone.phones,
             carplay,
             router: apps.router,
             pairing: apps.pairing,
@@ -1713,15 +1713,26 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let photo = [&[0xff, 0xd8, 0xff][..], &[7; 500]].concat();
         let address = carlink_phone::photos::address_of(&photo);
-        let (to, _stop) = with_slow_music(dir.path()).await;
+        // As the version before has left it: one folder, of the phone of the last drive.
+        let phone = "AA:BB:CC:DD:EE:01";
+        let hash = contact_photo::hash_of(&address).unwrap();
         let folder = dir.path().join("contact-photos");
         std::fs::create_dir(&folder).unwrap();
-        std::fs::write(
-            folder.join(contact_photo::hash_of(&address).unwrap()),
-            &photo,
-        )
-        .unwrap();
-        std::fs::write(folder.join("index.json"), "{}").unwrap();
+        std::fs::write(folder.join(hash), &photo).unwrap();
+        std::fs::write(dir.path().join("last-phone"), phone).unwrap();
+        let card = serde_json::json!({"photo": address, "bytes": photo.len(), "pass": 1});
+        let index = serde_json::json!({
+            "version": 1, "phone": phone, "book": "", "pass": 1, "cards": {"somebody": card},
+        });
+        std::fs::write(folder.join("index.json"), index.to_string()).unwrap();
+        let (to, _stop) = with_slow_music(dir.path()).await;
+        // Nobody waited for that at the start.
+        for _ in 0..500 {
+            if to.phones.picture(&address).await.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         let ask = async |url: &str| {
             let (reply, mut replies) = mpsc::channel(8);
             let picture = MusicCommand::Picture { url: url.into() };
@@ -1738,7 +1749,7 @@ pub(crate) mod tests {
         assert_eq!(ask(&address).await, Some(text));
         for unknown in [
             contact_photo::address(&[1; 16]),
-            "contact-photo:../contact-photos/index.json".to_owned(),
+            "contact-photo:../../index.json".to_owned(),
             "contact-photo:index.json".to_owned(),
             "https://example.com/cover.jpg".to_owned(),
         ] {

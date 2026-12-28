@@ -40,12 +40,13 @@ use zbus::{Connection, MatchRule, MessageStream, Proxy};
 
 use super::pipewire::prop_str;
 use super::{bounded, bus_error};
-use crate::hfp::HfpEvent;
+use crate::hfp::{HfpEvent, ListNews};
 use crate::music::PhoneMusicState;
 use crate::once::SeenOnce;
 use crate::pbap::{
     self, Folder, Lists, Order, Outcome, Outcomes, PhotosEnd, Pull, Source, TransferEnd,
 };
+use crate::phones::Phones;
 use crate::photo_read::{self, PhotoCards};
 use crate::photos::{PhotoStore, Place};
 use crate::service::COMMAND_TIMEOUT;
@@ -174,9 +175,10 @@ impl ObexBook {
             .map_err(|_| ServiceError::unavailable("no session bus"))
     }
 
-    async fn tell(&self, event: HfpEvent) {
+    async fn tell(&self, news: ListNews) {
         if let Some(events) = &self.events {
-            let _ = events.send(event).await;
+            let phone = self.address.clone();
+            let _ = events.send(HfpEvent::Lists { phone, news }).await;
         }
     }
 }
@@ -211,21 +213,21 @@ impl Lists for ObexBook {
                     contacts
                 };
                 match parsed(folder, known, read, parse).await {
-                    Ok(contacts) => (HfpEvent::PhoneBook(contacts), Outcome::Read),
-                    Err(why) => (HfpEvent::NoPhoneBook(why.into()), why),
+                    Ok(contacts) => (ListNews::PhoneBook(contacts), Outcome::Read),
+                    Err(why) => (ListNews::NoPhoneBook(why.into()), why),
                 }
             }
             Folder::Favourites => {
                 let cards = parsed(folder, known, read, vcard::parse_vcards).await;
                 let outcome = cards.as_ref().err().copied();
-                let event = HfpEvent::Favourites(cards.map_err(Into::into));
+                let event = ListNews::Favourites(cards.map_err(Into::into));
                 (event, outcome.unwrap_or(Outcome::Read))
             }
             Folder::Calls => {
                 let parse = |text: &str| vcard::parse_calls(text, usize::from(pbap::MAX_CALLS));
                 let calls = parsed(folder, known, read, parse).await;
                 let outcome = calls.as_ref().err().copied();
-                let event = HfpEvent::Calls(calls.map_err(Into::into));
+                let event = ListNews::Calls(calls.map_err(Into::into));
                 (event, outcome.unwrap_or(Outcome::Read))
             }
         };
@@ -240,9 +242,9 @@ impl Lists for ObexBook {
         }
         let how = Outcome::Failed(why).into();
         self.tell(match folder {
-            Folder::Contacts => HfpEvent::NoPhoneBook(how),
-            Folder::Favourites => HfpEvent::Favourites(Err(how)),
-            Folder::Calls => HfpEvent::Calls(Err(how)),
+            Folder::Contacts => ListNews::NoPhoneBook(how),
+            Folder::Favourites => ListNews::Favourites(Err(how)),
+            Folder::Calls => ListNews::Calls(Err(how)),
         })
         .await;
     }
@@ -360,7 +362,7 @@ pub(crate) async fn sync_phonebook(
     runtime_dir: PathBuf,
     events: mpsc::Sender<HfpEvent>,
     order: Order,
-    photos: Arc<PhotoStore>,
+    phones: Arc<Phones>,
     busy: watch::Receiver<bool>,
     mut shutdown: Shutdown,
 ) -> Option<Outcomes> {
@@ -371,9 +373,6 @@ pub(crate) async fn sync_phonebook(
         known,
     } = order;
     let attempt = async {
-        if by_hand {
-            let _ = events.send(HfpEvent::ListsAsked).await;
-        }
         // Only one download runs at a time (`pbap::Reader`), so any download
         // file found now is a leftover.
         let dir = runtime_dir.clone();
@@ -381,8 +380,12 @@ pub(crate) async fn sync_phonebook(
             Ok(0) | Err(_) => {}
             Ok(removed) => tracing::info!(removed, "stale phone book downloads removed"),
         }
+        let photos = photos_for(&phones, &address, Phones::meet_photos).await;
         let mut book = ObexBook::new(address, runtime_dir, Some(events), photos);
         book.known = known;
+        if by_hand {
+            book.tell(ListNews::Asked).await;
+        }
         let outcomes = match pbap::read_once(&book, &folders, delay, busy).await? {
             Ok(outcomes) => outcomes,
             Err(e) => {
@@ -400,17 +403,29 @@ pub(crate) async fn sync_phonebook(
     }
 }
 
+/// The one store with the photos of this phone. `find` may work on the card.
+async fn photos_for(
+    phones: &Arc<Phones>,
+    address: &str,
+    find: impl FnOnce(&Phones, &str) -> Arc<PhotoStore> + Send + 'static,
+) -> Arc<PhotoStore> {
+    let (phones, address) = (Arc::clone(phones), address.to_ascii_uppercase());
+    let found = tokio::task::spawn_blocking(move || find(&phones, &address));
+    found.await.unwrap_or_default()
+}
+
 /// Reads the photos that are missing of the contacts of the phone `address`, a few at a
 /// time ([`photo_read::read_photos`]). `None` when a call came or the daemon stops.
 pub(crate) async fn sync_photos(
     address: String,
     runtime_dir: PathBuf,
     favourites: bool,
-    photos: Arc<PhotoStore>,
+    phones: Arc<Phones>,
     plays: watch::Receiver<PhoneMusicState>,
     busy: watch::Receiver<bool>,
     mut shutdown: Shutdown,
 ) -> Option<PhotosEnd> {
+    let photos = photos_for(&phones, &address, Phones::photos_to_read).await;
     let phone = ObexBook::new(address.clone(), runtime_dir, None, Arc::clone(&photos));
     let streams = || plays.borrow().streaming;
     let read = photo_read::read_photos(&phone, &photos, &address, favourites, streams, busy);
@@ -852,6 +867,14 @@ mod tests {
         }
     }
 
+    /// What was told, which has to be of the phone that was read.
+    fn news(event: Option<HfpEvent>) -> ListNews {
+        match event {
+            Some(HfpEvent::Lists { phone, news }) if phone == "AA:BB:CC:DD:EE:01" => news,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// Waits until `done` holds for what the stand-in saw.
     async fn wait_for(seen: &Mutex<Seen>, done: impl Fn(&Seen) -> bool) {
         let wait = async {
@@ -880,12 +903,12 @@ mod tests {
         assert_eq!(book.read(FOLDERS).await.unwrap(), want);
         // Each list is handed on by itself, and one that is off stops no other.
         let next = told.recv().await;
-        assert!(matches!(next, Some(HfpEvent::PhoneBook(all)) if all.len() == 1));
+        assert!(matches!(news(next), ListNews::PhoneBook(all) if all.len() == 1));
         let next = told.recv().await;
         let off = carlink_core::ContactsRead::SwitchOff;
-        assert_eq!(next, Some(HfpEvent::Favourites(Err(off))));
+        assert_eq!(news(next), ListNews::Favourites(Err(off)));
         let next = told.recv().await;
-        assert!(matches!(next, Some(HfpEvent::Calls(Ok(all))) if all.len() == 1));
+        assert!(matches!(news(next), ListNews::Calls(Ok(all)) if all.len() == 1));
         let seen = seen.lock().unwrap();
         assert_eq!((seen.opened, seen.closed), (1, 1), "one session for all");
         assert_eq!(seen.folders, ["pb", "fav", "cch"]);
@@ -905,7 +928,7 @@ mod tests {
         book.events = Some(events);
         let read = book.read(&[Folder::Contacts]).await.unwrap();
         assert_eq!(read, [Some(Outcome::Read), None, None]);
-        let Some(HfpEvent::PhoneBook(people)) = told.recv().await else {
+        let ListNews::PhoneBook(people) = news(told.recv().await) else {
             panic!("no contacts");
         };
 

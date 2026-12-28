@@ -12,6 +12,7 @@
 //! * The call-audio bridge ([`audio`]): HFP nodes in PipeWire to the CarPlay
 //!   telephony stream, both directions, with a level meter for the bench test.
 //! * [`vcard`] and [`contacts`]: phone-book parsing, caching and name matching.
+//! * [`phones`]: what is stored of each phone, apart from the others.
 //!
 //! The pure parts (state machines, parsing, resampling) build and test on any
 //! platform. The D-Bus clients (BlueZ, PipeWire telephony, oFono, obexd) exist
@@ -25,6 +26,8 @@ mod air;
 pub mod audio;
 pub mod call;
 mod call_log;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod choice;
 pub mod codec;
 pub mod contacts;
 pub mod error;
@@ -36,12 +39,14 @@ pub mod number;
 pub mod once;
 pub mod pairing;
 pub mod pbap;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod phones;
 pub mod photo_read;
 pub mod photos;
 pub mod reconnect;
 mod route;
 pub mod service;
+mod theirs;
 pub mod vcard;
 
 #[cfg(target_os = "linux")]
@@ -92,8 +97,9 @@ pub struct Phone {
     pub bluetooth: BluetoothPairing,
     /// What the phone plays over Bluetooth.
     pub music: PhoneMusic,
-    /// The photos of the contacts, by the address in `photo` of a contact or a call.
-    pub photos: Arc<PhotoStore>,
+    /// What is stored of each phone. Has the photos of the contacts, by the address in
+    /// `photo` of a contact or a call.
+    pub phones: Arc<Phones>,
 }
 
 impl std::fmt::Debug for Phone {
@@ -253,7 +259,7 @@ impl CallBackend for Unavailable {
         shutdown.wait().await;
     }
 
-    async fn dial(&self, _number: &str) -> ServiceResult<()> {
+    async fn dial(&self, _phone: Option<&str>, _number: &str) -> ServiceResult<()> {
         Err(self.err())
     }
 
@@ -293,26 +299,16 @@ pub async fn start(
 ) -> Result<Phone, PhoneError> {
     let phone_cfg = cfg.phone.clone();
     let alert_sink = cfg.media.alert_sink.clone();
-    // Reading and parsing the cache (up to 5000 contacts) is blocking work.
-    let cache_path = phone_cfg.contacts_cache_path.clone();
-    let with_photos = phone_cfg.contact_photos;
-    let stored = tokio::task::spawn_blocking(move || load(&cache_path, with_photos));
-    let (book, photos) = match stored.await {
-        Ok(stored) => stored,
-        Err(e) => {
-            tracing::warn!(error = %e, "phone book cache not loaded");
-            (ContactBook::new(), PhotoStore::off())
-        }
-    };
-    let photos = Arc::new(photos);
-    tracing::info!(contacts = book.len(), "phone subsystem starting");
+    // Nothing is read here: that is work on the card, and nobody waits for it.
+    let phones = Arc::new(Phones::new(&phone_cfg));
+    tracing::info!("phone subsystem starting");
 
     if !phone_cfg.enabled {
         return Ok(inert(
             phone_cfg,
             alert_sink,
             deps,
-            (book, photos),
+            phones,
             shutdown,
             "phone calls are disabled in the configuration",
         ));
@@ -329,8 +325,13 @@ pub async fn start(
         let settings = deps.settings.clone();
         let (music, music_state, keys) = PhoneMusic::channel();
         let plays = music.watch();
-        let to_store = Arc::clone(&photos);
-        let backend = linux::backend(Arc::clone(&cfg), link_tx, to_store, music.watch());
+        let backend = linux::backend(
+            Arc::clone(&cfg),
+            link_tx,
+            Arc::clone(&phones),
+            music.watch(),
+            &deps.events,
+        );
         linux::hci::spawn(link.clone(), shutdown.clone());
         linux::spawn_player(
             settings.clone(),
@@ -344,7 +345,7 @@ pub async fn start(
             alert_sink,
             deps,
             backend,
-            (book, Arc::clone(&photos)),
+            Arc::clone(&phones),
             shutdown.clone(),
         );
         linux::bluez::spawn(
@@ -355,13 +356,14 @@ pub async fn start(
             link,
             plays,
             events,
+            Arc::clone(&phones),
             shutdown,
         );
         Phone {
             telephony: Arc::new(telephony),
             bluetooth,
             music,
-            photos,
+            phones,
         }
     };
 
@@ -372,26 +374,13 @@ pub async fn start(
             phone_cfg,
             alert_sink,
             deps,
-            (book, photos),
+            phones,
             shutdown,
             "telephony needs Linux with BlueZ and PipeWire",
         )
     };
 
     Ok(phone)
-}
-
-/// The phone book of the last drive and its photos. Blocks.
-fn load(cache_path: &std::path::Path, with_photos: bool) -> (ContactBook, PhotoStore) {
-    let dir = photos::folder(cache_path);
-    let photos = if with_photos {
-        PhotoStore::open(dir)
-    } else {
-        // Switched off: none of them stays.
-        PhotoStore::remove(&dir);
-        PhotoStore::off()
-    };
-    (ContactBook::load(cache_path), photos)
 }
 
 /// The subsystem without a telephony backend: the actor runs, every
@@ -401,20 +390,20 @@ fn inert(
     cfg: carlink_core::config::PhoneConfig,
     alert_sink: String,
     deps: PhoneDeps,
-    (book, photos): (ContactBook, Arc<PhotoStore>),
+    phones: Arc<Phones>,
     shutdown: Shutdown,
     reason: &str,
 ) -> Phone {
     let backend: Arc<dyn CallBackend> = Arc::new(Unavailable {
         reason: reason.to_owned(),
     });
-    let stored = (book, Arc::clone(&photos));
+    let stored = Arc::clone(&phones);
     let telephony = service::spawn(cfg, alert_sink, deps, backend, stored, shutdown);
     Phone {
         telephony: Arc::new(telephony),
         bluetooth: BluetoothPairing::unavailable(reason),
         music: PhoneMusic::none(),
-        photos,
+        phones,
     }
 }
 
@@ -429,22 +418,6 @@ mod tests {
         assert!(!is_bluetooth_address("AA:BB:CC:DD:EE"));
         assert!(!is_bluetooth_address("AA:BB:CC:DD:EE:0G"));
         assert!(!is_bluetooth_address("/org/bluez/hci0"));
-    }
-
-    #[test]
-    fn switched_off_the_photos_go_and_the_contacts_stay() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("contacts.json");
-        let ana = photos::tests::contact("Ana", "555-0199");
-        ContactBook::from_contacts(vec![ana]).save(&cache).unwrap();
-        let folder = photos::folder(&cache);
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("index.json"), "{}").unwrap();
-        std::fs::write(folder.join("0a".repeat(16)), "photo").unwrap();
-        let (book, _) = load(&cache, false);
-        assert_eq!(book.len(), 1);
-        assert!(!folder.exists());
-        assert_eq!(load(&cache, true).0.len(), 1);
     }
 
     #[tokio::test]

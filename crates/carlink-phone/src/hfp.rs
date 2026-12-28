@@ -169,15 +169,28 @@ pub enum HfpEvent {
         /// Service object id.
         id: String,
     },
-    /// The phone book was downloaded (PBAP). Contacts never leave the device.
+    /// News of the lists of the phone with this address. It can come late, when another
+    /// phone is in use already.
+    Lists {
+        /// The address, in capitals.
+        phone: String,
+        /// What there is of it.
+        news: ListNews,
+    },
+}
+
+/// What a read of the lists of one phone brought (PBAP). None of it leaves the device.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListNews {
+    /// The contacts.
     PhoneBook(Vec<Contact>),
-    /// A read of the phone book ended without contacts.
+    /// A read of the contacts ended without any.
     NoPhoneBook(ContactsRead),
     /// A read that somebody asked for by hand begins.
-    ListsAsked,
-    /// The favourites of the phone, or why there are none.
+    Asked,
+    /// The favourites, or why there are none.
     Favourites(Result<Vec<Contact>, ContactsRead>),
-    /// The newest calls of the phone, or why there are none.
+    /// The newest calls, or why there are none.
     Calls(Result<Vec<CallRecord>, ContactsRead>),
 }
 

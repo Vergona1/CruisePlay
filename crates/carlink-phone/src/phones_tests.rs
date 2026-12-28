@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use carlink_core::Contact;
 
 use super::*;
-use crate::photos::tests::{address, contact, picture};
 use crate::photos::Cost;
+use crate::photos::tests::{address, contact, picture};
 use crate::vcard::{CardPhoto, PhotoCard};
 
 pub(crate) const A: &str = "AA:BB:CC:DD:EE:01";
@@ -77,12 +77,7 @@ impl Bench {
         let book = people("Ana");
         let old = self.at("contacts.json");
         ContactBook::from_contacts(book.clone()).save(&old).unwrap();
-        fill(
-            &PhotoStore::open(photos::folder(&old)),
-            photos_of,
-            &book,
-            1,
-        );
+        fill(&PhotoStore::open(photos::folder(&old)), photos_of, &book, 1);
         self.last_is(last);
     }
 
@@ -195,7 +190,10 @@ fn the_files_of_the_version_before_go_to_the_phone_they_are_from() {
     let phones = bench.start();
     assert_eq!(shows(&phones, A), everything("Ana", 1));
     assert_eq!(shows(&phones, B), nothing());
-    assert!(bench.folders().is_superset(&folders), "the second start changes nothing");
+    assert!(
+        bench.folders().is_superset(&folders),
+        "the second start changes nothing"
+    );
 }
 
 #[test]
@@ -357,18 +355,28 @@ fn the_photos_of_the_phone_that_was_away_for_longest_make_room() {
     };
     (1..=4).for_each(comes);
     let has_photos = |n: u8| {
-        let id = locked(&phones.disk).index.id_of(&address_of(n)).unwrap().to_owned();
+        let id = locked(&phones.disk)
+            .index
+            .id_of(&address_of(n))
+            .unwrap()
+            .to_owned();
         photos::folder(&bench.at("phones").join(id).join(CONTACTS)).exists()
     };
     // The first one was here again, so the second one is the one to go.
     phones.meet(&address_of(1));
     comes(5);
-    assert_eq!([1, 2, 3, 4, 5].map(has_photos), [true, false, true, true, true]);
+    assert_eq!(
+        [1, 2, 3, 4, 5].map(has_photos),
+        [true, false, true, true, true]
+    );
     let kept = phones.meet(&address_of(2)).book;
     assert_eq!(names(&kept), ["Ana", "Mom"], "contacts are small and stay");
     // There is room for all that one phone may have.
     phones.photos_to_read(&address_of(2));
-    assert_eq!([1, 2, 3, 4, 5].map(has_photos), [true, false, false, true, true]);
+    assert_eq!(
+        [1, 2, 3, 4, 5].map(has_photos),
+        [true, false, false, true, true]
+    );
 }
 
 #[test]
@@ -393,7 +401,11 @@ fn a_damaged_list_of_the_phones_starts_anew_and_an_unreadable_one_is_left_alone(
     let phones = bench.start();
     assert_eq!(shows(&phones, A), nothing());
     let left = bench.folders();
-    assert_eq!(left, BTreeSet::from(["not ours".to_owned()]), "nobody knows whose");
+    assert_eq!(
+        left,
+        BTreeSet::from(["not ours".to_owned()]),
+        "nobody knows whose"
+    );
     sends(&phones, A, "Ana", 1);
     assert_eq!(shows(&bench.start(), A), everything("Ana", 1));
 
@@ -442,8 +454,14 @@ fn nobody_else_can_look_into_the_folders() {
     let bench = Bench::new();
     sends(&bench.start(), A, "Ana", 1);
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    let home = bench.at("phones").join(bench.folders().pop_first().unwrap());
-    for folder in [bench.at("phones"), home.clone(), home.join("contact-photos")] {
+    let home = bench
+        .at("phones")
+        .join(bench.folders().pop_first().unwrap());
+    for folder in [
+        bench.at("phones"),
+        home.clone(),
+        home.join("contact-photos"),
+    ] {
         assert_eq!(mode(&folder), 0o700);
     }
     assert_eq!(mode(&bench.at("phones/index.json")), 0o600);

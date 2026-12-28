@@ -153,11 +153,7 @@ impl CallTracker {
             HfpEvent::CallRemoved { id } => {
                 self.calls.remove(id);
             }
-            HfpEvent::PhoneBook(_)
-            | HfpEvent::NoPhoneBook(_)
-            | HfpEvent::ListsAsked
-            | HfpEvent::Favourites(_)
-            | HfpEvent::Calls(_)
+            HfpEvent::Lists { .. }
             | HfpEvent::AudioFailed
             | HfpEvent::AudioUnopened(_)
             | HfpEvent::AudioLink(_) => {}

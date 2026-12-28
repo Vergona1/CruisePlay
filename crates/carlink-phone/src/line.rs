@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::choice::Held;
 use crate::hfp::{HfpEvent, HfpSnapshot, RemoteState, diff, may_be_same};
 
 /// How soon a look that found the call gone is repeated.
@@ -110,6 +111,19 @@ impl Line {
     /// on: the audio link is up, or was a moment ago, or may still come.
     pub fn is_unlisted(&self) -> bool {
         self.unlisted.is_some()
+    }
+
+    /// What the choice of the phone in use has to know of its call.
+    pub fn held(&self, now: Instant) -> Held {
+        if has_call(&self.last) {
+            Held::Call
+        } else if self.is_unlisted() {
+            Held::Unlisted
+        } else if self.lost(now).is_some() {
+            Held::Lost
+        } else {
+            Held::No
+        }
     }
 
     /// What a look says of the call that was lost. Another phone knows nothing of it.

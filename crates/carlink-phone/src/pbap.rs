@@ -545,6 +545,14 @@ impl Reader {
         }
     }
 
+    /// Ends what runs for another phone than this one. Call it before anybody hears that
+    /// this one is in use, so that nothing of the other one is on its way then.
+    pub fn phone_is(&mut self, phone: Option<&str>) {
+        if self.link.as_ref().map(|link| link.address.as_str()) != phone {
+            self.link = None;
+        }
+    }
+
     /// Takes the state of the hands-free link and starts a read when one is
     /// due. `phone` is the address of the connected phone, `busy` that a call
     /// exists. `read` gets the address and what to read; `None` from it means the
@@ -558,7 +566,8 @@ impl Reader {
         F: Future<Output = Option<Outcomes>> + Send + 'static,
     {
         // A phone that left takes its read, and its failures, with it.
-        if self.link.as_ref().map(|link| link.address.as_str()) != phone {
+        self.phone_is(phone);
+        if self.link.is_none() {
             self.link = phone.map(|address| Link {
                 address: address.to_owned(),
                 tracks: [Track::default(); 3],

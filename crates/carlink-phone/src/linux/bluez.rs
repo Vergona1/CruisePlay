@@ -6,7 +6,7 @@
 //! rejected after [`crate::pairing::PASSKEY_TIMEOUT_MS`]. Pairing requests are
 //! only accepted while the window is open, except for devices already trusted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +33,7 @@ use crate::PairingCommand;
 use crate::music::PhoneMusicState;
 use crate::once::Outage;
 use crate::pairing::PairingMachine;
+use crate::phones::Phones;
 use crate::reconnect::{
     self, CarWatch, KnownPhone, LastLink, Outcome, Reconnect, Seen, Tell, outcome_of,
     wants_bluetooth,
@@ -192,6 +193,7 @@ pub(crate) fn spawn(
     link: watch::Receiver<HfpLink>,
     plays: watch::Receiver<PhoneMusicState>,
     events: EventBus,
+    phones: Arc<Phones>,
     shutdown: Shutdown,
 ) {
     // There is one receiver, so it stays outside of what is started again.
@@ -201,7 +203,7 @@ pub(crate) fn spawn(
         let (cfg, commands) = (cfg.clone(), Arc::clone(&commands));
         let settings = settings.clone();
         let (state, link, plays) = (state.clone(), link.clone(), plays.clone());
-        let (events, stop) = (events.clone(), stop.clone());
+        let (events, phones, stop) = (events.clone(), Arc::clone(&phones), stop.clone());
         async move {
             let mut commands = commands.lock().await;
             run(
@@ -212,6 +214,7 @@ pub(crate) fn spawn(
                 link,
                 plays,
                 events,
+                phones,
                 stop,
             )
             .await;
@@ -228,6 +231,7 @@ async fn run(
     link: watch::Receiver<HfpLink>,
     plays: watch::Receiver<PhoneMusicState>,
     events: EventBus,
+    phones: Arc<Phones>,
     mut shutdown: Shutdown,
 ) {
     let mut outage = Outage::default();
@@ -279,6 +283,7 @@ async fn run(
                     link: link.clone(),
                     plays: plays.clone(),
                     events: events.clone(),
+                    phones: Arc::clone(&phones),
                     last_phone: last_phone.clone(),
                     told_file: told_file.clone(),
                     by_hand: false,
@@ -485,6 +490,8 @@ struct Actor<'a> {
     /// The music of the phone (written by the follower of its player).
     plays: watch::Receiver<PhoneMusicState>,
     events: EventBus,
+    /// What is stored of each phone.
+    phones: Arc<Phones>,
     /// File with the address of the phone that was connected last.
     last_phone: PathBuf,
     /// File with the phones whose owner was told that they turn the link down.
@@ -504,6 +511,7 @@ impl Actor<'_> {
     ) -> Exit {
         let mut tick = interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        self.finish_forgetting().await;
         if self.refresh_devices().await.is_err() {
             return Exit::Lost;
         }
@@ -693,9 +701,13 @@ impl Actor<'_> {
                 let _ = reply.send(result);
             }
             PairingCommand::Forget { address, reply } => {
+                // Written down first: after a power cut the next start goes on.
+                self.on_card(&address, Phones::begin_forget).await;
                 let result = self.forget(&address).await;
-                if result.is_ok() && self.reconnect.forget(&address) {
-                    self.remember(None).await;
+                if result.is_ok() {
+                    self.forget_files(&address).await;
+                } else {
+                    self.on_card(&address, Phones::keep_after_all).await;
                 }
                 let _ = self.refresh_devices().await;
                 let _ = reply.send(result);
@@ -913,7 +925,9 @@ impl Actor<'_> {
         if link.up && !calls_for_lost {
             self.by_hand = false;
             // The next outage starts the schedule again, right away.
-            if self.reconnect.link_up(link.address.as_deref()) {
+            if link.lent {
+                self.reconnect.link_lent(link.address.as_deref());
+            } else if self.reconnect.link_up(link.address.as_deref()) {
                 self.remember(link.address).await;
             }
         } else if (self.auto_connect || self.by_hand || link.in_call)
@@ -925,11 +939,16 @@ impl Actor<'_> {
             let by_hand = std::mem::take(&mut self.by_hand);
             self.call_a_phone(now, &link, by_hand).await?;
         }
-        if *self.reconnect.told() != told {
+        self.save_told(&told).await;
+        Ok(())
+    }
+
+    /// Writes down whose owner was told, unless it is still `before`.
+    async fn save_told(&self, before: &BTreeSet<String>) {
+        if self.reconnect.told() != before {
             let (path, told) = (self.told_file.clone(), self.reconnect.told().clone());
             let _ = tokio::task::spawn_blocking(move || reconnect::save_told(&path, &told)).await;
         }
-        Ok(())
     }
 
     fn note_link(&mut self, link: &HfpLink, now: Instant) {
@@ -986,6 +1005,41 @@ impl Actor<'_> {
             });
         }
         Ok(())
+    }
+
+    /// Work on what is stored of a phone.
+    async fn on_card(&self, address: &str, work: impl FnOnce(&Phones, &str) + Send + 'static) {
+        let (phones, address) = (Arc::clone(&self.phones), address.to_ascii_uppercase());
+        let _ = tokio::task::spawn_blocking(move || work(&phones, &address)).await;
+    }
+
+    /// Deletes what is stored of a phone whose pairing is gone.
+    async fn forget_files(&mut self, address: &str) {
+        let told = self.reconnect.told().clone();
+        if self.reconnect.forget(address) {
+            self.remember(None).await;
+        }
+        self.save_told(&told).await;
+        // Last: it is what tells the next start that something is left to do.
+        self.on_card(address, Phones::forget).await;
+    }
+
+    /// Goes on with phones whose removal was cut off, before anybody calls them.
+    async fn finish_forgetting(&mut self) {
+        let phones = Arc::clone(&self.phones);
+        let left = tokio::task::spawn_blocking(move || phones.deleting()).await;
+        for address in left.unwrap_or_default() {
+            // It may have been the last step that was cut off.
+            let paired = managed_devices(&self.conn, &self.adapter_prefix()).await;
+            let Ok(paired) = paired else { return };
+            let there = paired
+                .iter()
+                .any(|d| d.address.eq_ignore_ascii_case(&address));
+            if !there || self.forget(&address).await.is_ok() {
+                tracing::info!("the removal of a phone was cut off and is finished now");
+                self.forget_files(&address).await;
+            }
+        }
     }
 
     async fn remember(&self, address: Option<String>) {
