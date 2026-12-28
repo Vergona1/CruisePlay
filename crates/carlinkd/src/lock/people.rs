@@ -25,9 +25,10 @@ use carlink_core::{
     AppId, AppInfo, AppLauncher, AssistantUiState, Button, CallState, CallStatus, Contact,
     Destination, FuelQuery, GeoPoint, InputEvent, IntroStep, LinkStatus, MusicItem, MusicKind,
     MusicPage, MusicPlayer, MusicTarget, NavOutcome, NavRequest, NavStatus, Navigator, NowPlaying,
-    PedalLockCommand, PhoneLists, Place, PlaceQuery, PlaceSuggestion, SeekTo, ServiceResult,
-    ShellCommand, ShellEvent, Shut, Shutdown, Telephony, TextField, TouchPhase, VideoItem,
-    VideoPlayer, VideoStatus, VideoTarget, VoiceTrigger,
+    PedalControl, PedalLevelWish, PedalLockCommand, PedalMode, PedalStatus, PhoneLists, Place,
+    PlaceQuery, PlaceSuggestion, SeekTo, ServiceResult, ShellCommand, ShellEvent, Shut, Shutdown,
+    Telephony, TextField, TouchPhase, VideoItem, VideoPlayer, VideoStatus, VideoTarget,
+    VoiceTrigger,
 };
 use carlink_phone::BluetoothPairing;
 use tokio::sync::{mpsc, watch};
@@ -381,6 +382,9 @@ impl Telephony for Closed<dyn Telephony> {
     async fn dial(&self, number: &str) -> ServiceResult<()> {
         open!(self.dial(number))
     }
+    async fn dial_from(&self, phone: u64, number: &str) -> ServiceResult<()> {
+        open!(self.dial_from(phone, number))
+    }
     async fn answer(&self) -> ServiceResult<()> {
         open!(self.answer())
     }
@@ -425,6 +429,24 @@ impl Telephony for Closed<dyn Telephony> {
     }
     async fn read_lists(&self) -> ServiceResult<()> {
         open!(self.read_lists())
+    }
+}
+
+#[async_trait]
+impl PedalControl for Closed<dyn PedalControl> {
+    /// Its modes and the names in it belong to the owner.
+    fn status(&self) -> PedalStatus {
+        if self.shut.is_shut() {
+            return PedalStatus::default();
+        }
+        self.inner.status()
+    }
+    async fn change(
+        &self,
+        mode: Option<PedalMode>,
+        level: Option<PedalLevelWish>,
+    ) -> ServiceResult<PedalStatus> {
+        open!(self.change(mode, level))
     }
 }
 
@@ -496,6 +518,7 @@ pub fn state(replay: &[ShellEvent]) -> Vec<ShellEvent> {
         ShellEvent::Recents { items: Vec::new() },
         ShellEvent::Call(CallState::default()),
         ShellEvent::PhoneLists(PhoneLists::default()),
+        ShellEvent::Pedal(PedalStatus::default()),
         ShellEvent::Assistant(AssistantUiState::default()),
         ShellEvent::Pairing(PairingState::default()),
         ShellEvent::Wifi(Default::default()),
@@ -670,6 +693,7 @@ mod tests {
             ShellCommand::GetSettings,
             ShellCommand::GetRecents,
             ShellCommand::Assistant { start: true },
+            ShellCommand::Pedal(carlink_core::PedalCommand::Seek),
             ShellCommand::Launch { app: AppId::Waze },
             ShellCommand::ScreenChanged { app: AppId::Phone },
             ShellCommand::Call(carlink_core::ipc::CallCommand::Answer),
@@ -687,6 +711,12 @@ mod tests {
             name: Some("Example Person".into()),
             ..CallState::default()
         }));
+        let pedal = PedalStatus {
+            trouble: Some("Example trouble".into()),
+            ..PedalStatus::default()
+        };
+        hub.show(ShellEvent::Pedal(pedal.clone()));
+        assert!(shown(&ShellEvent::Pedal(pedal)).is_none());
         hub.show(ShellEvent::Foreground { app: AppId::Waze });
         hub.show(ShellEvent::Intro(IntroStep::Wait { greet: true }));
         hub.show(ShellEvent::PedalLock(PedalLockStatus {
@@ -698,6 +728,10 @@ mod tests {
         let text = format!("{state:?}");
         assert!(!text.contains("Example") && !text.contains("Waze"));
         assert!(!text.contains("greet: true"));
+        // What the screen has of the pedal is taken away.
+        let blank =
+            |e: &&ShellEvent| matches!(e, ShellEvent::Pedal(p) if *p == PedalStatus::default());
+        assert_eq!(state.iter().filter(blank).count(), 1);
     }
 
     #[test]

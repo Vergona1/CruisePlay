@@ -402,6 +402,7 @@ fn removes(command: &ShellCommand) -> bool {
         C::Wifi(WifiCommand::Forget { .. })
             | C::Pairing(PairingCommand::ForgetBluetoothDevice { .. })
             | C::Routine(RoutineCommand::Delete { .. } | RoutineCommand::DeleteAll)
+            | C::Pedal(PedalCommand::Remove { .. })
     )
 }
 
@@ -1005,7 +1006,7 @@ async fn perform(
             if typed {
                 gate(&to.hub, |g| g.0, "The keyboard")?;
             }
-            let done = crate::pedal::perform(&to.pedal, &to.settings, command).await;
+            let done = crate::pedal::perform(&to.pedal, &to.settings, &to.lock, command).await;
             // The first unit switches `pedal.enabled` on.
             to.refresh.notify_one();
             return done;
@@ -1484,6 +1485,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (to, stop) = services(dir.path()).await;
         let mut to = Arc::into_inner(to).unwrap();
+        // The one of the services has the unit of the pedal service already.
+        let bus = carlink_core::VehicleBus::new(5_000);
+        to.lock = PedalLock::load(to.hub.clone(), bus, dir.path(), false);
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         to.music = people::Closed::new(
             Arc::new(SlowMusic(asked.clone())) as Arc<dyn MusicPlayer>,
@@ -1733,8 +1737,8 @@ pub(crate) mod tests {
         });
         let calls = &phone.telephony;
         let (pairing, music) = (&phone.bluetooth, &phone.music);
-        let pedal = crate::pedal::start(&settings, calls, pairing, music, true, &shutdown);
         let lock = PedalLock::load(hub.clone(), bus_of_lock, dir, false);
+        let pedal = crate::pedal::start(&settings, calls, pairing, music, &lock, true, &shutdown);
         let services = Services {
             hub,
             events,

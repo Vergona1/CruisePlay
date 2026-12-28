@@ -17,9 +17,12 @@
 //! [`people`] keeps everything else of the daemon shut meanwhile.
 
 mod kept;
+#[cfg(test)]
 pub mod made_up;
 pub mod people;
 mod pin;
+#[cfg(test)]
+mod real_tests;
 #[cfg(test)]
 mod tests;
 
@@ -28,9 +31,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use carlink_core::pair::{Files, Paired};
 use carlink_core::vehicle::{DataSource, Gear};
 use carlink_core::{
-    LockAbility, LockNote, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve,
+    LockAbility, LockHold, LockNote, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve,
     PedalLockCommand, PedalLockStatus, PedalPin, ServiceError, ServiceResult, ShellEvent, Shut,
     Shutdown, Stamp, UnitLock, VehicleBus, VehicleState,
 };
@@ -38,7 +42,7 @@ use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
 
 use crate::hub::Hub;
-use kept::{Curves, Files, Held, Kept, KeptCurve, Paired, reset_file};
+use kept::{Curves, Held, Kept, KeptCurve, reset_file};
 use pin::{PinHash, wait_after};
 
 /// On the part of the card that every computer can read. The daemon cannot write there.
@@ -230,6 +234,27 @@ impl Live {
         held.or(self.told.unit)
     }
 
+    /// For whoever holds the connection to the unit.
+    fn hold(&self) -> LockHold {
+        let kept = [self.kept.held, self.kept.alone].into_iter().flatten();
+        let mut locked: Vec<u32> = kept.filter_map(|held| held.unit).collect();
+        if self.told.lock == UnitLock::Locked {
+            locked.extend(self.told.unit.filter(|unit| !locked.contains(unit)));
+        }
+        let curves = &self.curves.of;
+        let trials = curves.iter().filter(|(_, kept)| kept.open);
+        let trials: Vec<u32> = trials.map(|(unit, _)| *unit).collect();
+        let last = curves.keys().chain(&locked).copied().max().unwrap_or(0);
+        LockHold {
+            shut: self.shut(),
+            busy: self.step != LockStep::Idle,
+            urgent: self.trying(),
+            locked,
+            trials,
+            last,
+        }
+    }
+
     /// The curve to go back to is not there any more.
     fn curve_lost(&self) -> bool {
         let of = self.locked_unit();
@@ -316,6 +341,7 @@ pub struct PedalLock {
     tries: Notify,
     switch: watch::Sender<bool>,
     shut: Shut,
+    hold: watch::Sender<LockHold>,
 }
 
 impl PedalLock {
@@ -369,6 +395,7 @@ impl PedalLock {
             tries: Notify::new(),
             switch,
             shut,
+            hold: watch::Sender::new(LockHold::default()),
         });
         lock.publish();
         lock
@@ -385,6 +412,18 @@ impl PedalLock {
     /// For everything that takes a wish.
     pub fn shut(&self) -> Shut {
         self.shut.clone()
+    }
+
+    /// For the connection to the unit: what the lock wants meanwhile.
+    pub fn hold(&self) -> watch::Receiver<LockHold> {
+        self.hold.subscribe()
+    }
+
+    /// This unit was removed from the list: nothing of it is kept any more.
+    pub async fn forget_unit(&self, unit: u32) {
+        let gone = |curves: &mut Curves| drop(curves.of.remove(&unit));
+        let _ = self.save_curves(gone).await;
+        self.publish();
     }
 
     fn live(&self) -> MutexGuard<'_, Live> {
@@ -421,6 +460,8 @@ impl PedalLock {
             can_open_alone: self.alone && live.can_open_alone(),
             trouble: live.trouble.clone(),
             note: live.note(),
+            locked_units: live.hold().locked,
+            trials: live.hold().trials,
         }
     }
 
@@ -435,6 +476,13 @@ impl PedalLock {
             tracing::info!(works, "CruisePlay is open again");
             (live.trying, live.trouble) = (None, None);
         }
+        // First of all: nothing for the unit may slip in between.
+        let hold = live.hold();
+        self.hold.send_if_modified(|old| {
+            let changed = *old != hold;
+            *old = hold;
+            changed
+        });
         let status = ShellEvent::PedalLock(self.status(live));
         if shut {
             self.hub.show(status);

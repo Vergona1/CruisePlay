@@ -15,7 +15,7 @@ use carlink_core::config::CurrentConfig;
 use carlink_core::pictures::PictureMeter;
 use carlink_core::task::keep_running;
 use carlink_core::{
-    Config, CoreEvent, EventBus, LocalAudio, LockAbility, MusicPlayer, Shut, Shutdown,
+    Config, CoreEvent, EventBus, LocalAudio, MusicPlayer, PedalControl, Shut, Shutdown,
     ShutdownHandle, ToastLevel, VehicleBus, VoiceTrigger,
 };
 use carlink_media::AudioGraph;
@@ -31,7 +31,7 @@ use crate::hub::Hub;
 use crate::intro::Intro;
 use crate::link::{Link, Milestones, Notes};
 use crate::lock::PedalLock;
-use crate::lock::made_up::MadeUpUnit;
+
 use crate::lock::people::{self, Closed};
 use crate::media::Media;
 use crate::phone_sound::{self, EitherMusic, PhoneSound};
@@ -223,12 +223,6 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         cfg.pedal_lock.open_without_unit,
     );
     let shut = lock.shut();
-    if options.simulate {
-        lock.attach(Arc::new(MadeUpUnit::new(
-            LockAbility::Curve,
-            Duration::from_millis(300),
-        )));
-    }
     let vitals = Arc::new(watchdog::Vitals::default());
     let (tasks, mut lost) = Tasks::new(shutdown.clone(), vitals.clone());
     if let Some(notifier) = options.watchdog {
@@ -448,6 +442,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         &phone.telephony,
         &phone.bluetooth,
         &phone.music,
+        &lock,
         options.simulate,
         &shutdown,
     );
@@ -492,6 +487,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
 
     // Voice.
     let (triggers, triggers_rx) = mpsc::channel(8);
+    let in_car: Arc<dyn PedalControl> = Arc::new(pedal.clone());
     let deps = AssistantDeps {
         speech,
         navigator: apps.navigator.clone(),
@@ -501,7 +497,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         launcher: apps.launcher.clone(),
         vehicle: vehicle_bus.clone(),
         events: events.clone(),
-        pedal: Some(Arc::new(pedal.clone())),
+        pedal: Some(Closed::new(in_car, shut.clone())),
     };
     let assistant_task = tokio::spawn(run_assistant(
         settings.watch(),

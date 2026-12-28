@@ -14,14 +14,18 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::hub::Hub;
+use crate::lock::PedalLock;
 use crate::settings::{PEDAL_ENABLED, Settings};
 
-/// Starts it. With the made-up car also with a made-up unit.
+/// Starts it, and gives its connection to the pedal lock. With the made-up car also with a
+/// made-up unit.
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     settings: &Settings,
     telephony: &Arc<dyn Telephony>,
     bluetooth: &BluetoothPairing,
     music: &PhoneMusic,
+    lock: &PedalLock,
     simulate: bool,
     stop: &Shutdown,
 ) -> Pedal {
@@ -35,7 +39,7 @@ pub fn start(
     ));
     let (wire, radio): (Option<Arc<dyn Wire>>, _) = if simulate {
         let unit: Arc<dyn Radio> = Arc::new(MadeUpUnit::default());
-        (Some(Arc::new(MadeUpWire)), Some(unit))
+        (Some(Arc::new(MadeUpWire::default())), Some(unit))
     } else {
         (wire::real(), radio(&settings.current().phone.adapter))
     };
@@ -44,8 +48,11 @@ pub fn start(
         wire,
         radio,
         phone,
+        hold: lock.hold(),
     };
-    carlink_pedal::start(deps, stop.clone())
+    let pedal = carlink_pedal::start(deps, stop.clone());
+    lock.attach(Arc::new(pedal.clone()));
+    pedal
 }
 
 #[cfg(target_os = "linux")]
@@ -126,14 +133,31 @@ pub async fn show(hub: Arc<Hub>, pedal: Pedal, mut stop: Shutdown) {
 
 /// Does what the page asks for. A unit that is added switches `pedal.enabled` on. Off again
 /// it goes only in the settings: the page must not vanish under the finger that removed the
-/// last unit.
+/// last unit. Of a unit that is removed the lock keeps nothing either.
 pub async fn perform(
     pedal: &Pedal,
     settings: &Settings,
+    lock: &PedalLock,
     command: PedalCommand,
 ) -> ServiceResult<()> {
     let adds = matches!(command, PedalCommand::Add { .. });
+    let removes = match command {
+        PedalCommand::Remove { id, .. } => Some(id),
+        _ => None,
+    };
     let done = pedal.perform(command).await;
+    // Also when only the file was not saved: here it is gone.
+    let listed = |id| {
+        pedal
+            .watch()
+            .borrow()
+            .units
+            .iter()
+            .any(|unit| unit.id == id)
+    };
+    if let Some(id) = removes.filter(|id| !listed(*id)) {
+        lock.forget_unit(id).await;
+    }
     if adds && done.is_ok() && !settings.current().pedal.enabled {
         settings.set(PEDAL_ENABLED, Value::Bool(true)).await?;
     }
@@ -238,7 +262,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (to, _stop) = crate::ipc::tests::services(dir.path()).await;
         let (pedal, settings) = (&to.pedal, &to.settings);
-        let ask = |command| perform(pedal, settings, command);
+        let ask = |command| perform(pedal, settings, &to.lock, command);
         assert!(!settings.current().pedal.enabled);
         while ask(PedalCommand::Look { on: true }).await.is_err() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -258,7 +282,8 @@ mod tests {
         let status = until(pedal, |s| s.link == carlink_core::PedalLink::Ready).await;
         assert!(status.made_up);
         let id = status.units[0].id;
-        ask(PedalCommand::Remove { id }).await.unwrap();
+        let with_trial = false;
+        ask(PedalCommand::Remove { id, with_trial }).await.unwrap();
         assert!(settings.current().pedal.enabled, "its page stays");
         assert!(!dir.path().join("pedal.json").exists());
     }
