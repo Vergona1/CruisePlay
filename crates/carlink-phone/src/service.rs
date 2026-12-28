@@ -1325,7 +1325,12 @@ impl Actor {
         let is = |t: &Theirs| t.address.as_deref() == Some(phone);
         self.others.retain(|t| !is(t));
         if self.theirs.as_ref().is_some_and(is) {
-            self.theirs = None;
+            // Nobody's, with a number of its own: the screen has calls of that phone too.
+            let number = self.new_number();
+            self.theirs = Some(Theirs {
+                number,
+                ..Theirs::default()
+            });
             self.show(PhoneLists::default());
         }
     }
@@ -4325,15 +4330,17 @@ mod tests {
         h.send([phone()]).await;
         h.send(sends(A, "Ana", "555-0199")).await;
         until(|| h.telephony.phone_lists().calls.len() == 1).await;
+        let before = shown(&h).await.1;
         h.phones.begin_forget(A);
         h.phones.forget(A);
         until(|| h.telephony.phone_lists().calls.is_empty()).await;
-        assert!(shown(&h).await.0.is_empty());
+        let (names, number) = shown(&h).await;
+        assert!(names.is_empty() && number > before);
         // One of its answers was still on its way.
         h.send(sends(A, "Ana", "555-0199")).await;
         h.send([HfpEvent::PhoneDisconnected, connected(B)]).await;
         let mut calls = h.telephony.watch_calls();
-        wait_state(&mut calls, |s| s.phone != 0).await;
+        wait_state(&mut calls, |s| s.phone > number).await;
         // Paired again it starts anew.
         h.send([HfpEvent::PhoneDisconnected, connected(A)]).await;
         wait_state(&mut calls, |s| s.phone_connected).await;

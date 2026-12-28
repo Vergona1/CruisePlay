@@ -557,7 +557,7 @@ described below.
 |---|---|---|---|
 | Our settings, phones, pairing with the car, known cars, destinations, Spotify's sign-in | new file, `fsync`, rename, `fsync` of the folder | the old or the new one is there | copy, for a fault of the card |
 | Keys in `/etc/carlink/secrets`, `carlink.toml` | the same; `carlink.toml` as your editor does it | the same | copy |
-| Last drive, heading, phone book and its photos, turn shapes, cost of the assistant, sharpness of the maps | the same | the same | no copy: they come again by themselves |
+| Last drive, heading, contacts and photos of each phone (`phones/`), turn shapes, cost of the assistant, sharpness of the maps | the same | the same | no copy: they come again by themselves |
 | Wi-Fi chosen on the screen (`wifi.json`) | the same | the same | no copy on purpose: it also lists networks that are only being tried, and an old list would remove one that works by now |
 | Spotify's songs | nothing: the built-in player keeps no songs on the card, so there is no index either | - | - |
 | Which recordings the liked songs are (`liked_recordings.json`) | new file, `fsync`, rename; a few times while they are learned, each time when half of them are new (250 at least), then every 10 minutes at most and only after a new like | the old or the new one is there | not needed: it is asked for again |
@@ -1348,7 +1348,7 @@ pub struct PhoneDeps {
     pub audio: Arc<dyn LocalAudio>,      // HFP nodes in PipeWire
     pub settings: CurrentConfig,         // Bluetooth switches, as they are now
 }
-pub struct Phone { pub telephony: Arc<dyn Telephony>, pub bluetooth: BluetoothPairing, pub music: PhoneMusic, pub photos: Arc<PhotoStore> }
+pub struct Phone { pub telephony: Arc<dyn Telephony>, pub bluetooth: BluetoothPairing, pub music: PhoneMusic, pub phones: Arc<Phones> }
 pub async fn start(cfg: Arc<Config>, deps: PhoneDeps, shutdown: Shutdown) -> Result<Phone, PhoneError>;
 
 #[derive(Clone)] pub struct BluetoothPairing;
@@ -1360,7 +1360,7 @@ impl BluetoothPairing {
     pub fn watch(&self) -> watch::Receiver<PairingState>;         // bluetooth_* fields only
 }
 pub mod vcard;   // PBAP vCard parsing, name matching (pure, unit tested)
-impl PhotoStore { pub async fn picture(self: &Arc<Self>, address: &str) -> Option<Vec<u8>>; }   // a contact's photo
+impl Phones { pub async fn picture(self: &Arc<Self>, address: &str) -> Option<Vec<u8>>; }   // a contact's photo
 ```
 
 The HFP audio nodes are found in this order: `phone.hfp_input_node_pattern` /
@@ -1371,17 +1371,21 @@ downloaded on connect and again every `phone.contacts_refresh_min` while the pho
 The same PBAP session reads the favourites (`fav`) and the newest 50 calls (`cch`), without photos. Each list
 has its own result and pauses, because the iPhone has a switch for each. A phone that refuses, for example while it is locked, is asked
 again as long as it is connected ([the pauses](../crates/carlink-phone/README.md)). The calls are read again 5 s after a
-call; nothing is read during one. `CoreEvent::PhoneLists` carries both. They are in memory only and go when
-another phone connects. A call without a name gets it from the contacts, else from the favourites.
+call; nothing is read during one. `CoreEvent::PhoneLists` carries both. They are in memory only, for each phone
+apart from the others. A call without a name gets it from the contacts, else from the favourites.
 `Telephony::all_contacts` is the whole book for the screen, while `find_contacts("")` finds nobody, so that
 nobody is called by mistake. The photos of the contacts are read later and a few at a time, whenever the phone has nothing else to do
 ([how](../crates/carlink-phone/README.md#photos-of-the-contacts)). `carlinkd` answers `MusicCommand::Picture` for a `contact-photo:` address from
-`Phone::photos` and never passes one to the music player. `PhoneLists::photos` is another number when photos of the
+`Phone::phones` and never passes one to the music player. `PhoneLists::photos` is another number when photos of the
 contacts have changed: the shell asks for the contacts again then. A photo is given only to a call or favourite with the name
 and the number of the contact. The time of a call has no zone: the shell reads it as its own local time, and
 finds its own record of the same call in the history. The phone may be in another zone: half hours between the
-two clocks count only when at least two calls agree on them. `CallState::phone` changes when another phone
-connects; the shell then drops the calls it has seen itself.
+two clocks count only when at least two calls agree on them. `CallState::phone` is a number for each phone that stays the same
+while the program runs; the shell keeps the calls it has seen itself apart by it.
+
+Contacts, photos, favourites and calls belong to one phone, and a second phone is only lent for its call. Which phone is in use, what is stored
+where, and what "Forget" removes: [README](../crates/carlink-phone/README.md#two-phones-at-once). The decisions are in `choice.rs`, `phones.rs`
+and `service.rs`, without D-Bus.
 
 Nothing of ours ends a call. While one runs, Bluetooth stays on whatever the car link does (and at a start of the
 daemon while a phone is connected), and no list, profile or other phone is asked for. A call that is missing in one

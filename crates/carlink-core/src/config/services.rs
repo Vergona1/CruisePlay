@@ -915,7 +915,8 @@ pub struct PhoneConfig {
     pub pbap_enabled: bool,
     /// Download the photos of the contacts too, and show them. They stay on the Pi.
     pub contact_photos: bool,
-    /// Where the downloaded phone book is cached.
+    /// The folder of this file has what is stored of the phones: the contacts of each are in
+    /// `phones/` beside it. The file itself is from before that and is taken over.
     pub contacts_cache_path: PathBuf,
     /// While the phone stays connected, download the phone book again after
     /// this long, minutes (0: only when the phone connects).

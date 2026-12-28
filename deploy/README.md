@@ -138,6 +138,8 @@ What to measure in another vehicle: [docs/SYNC4-RESEARCH.md, section 6](../docs/
   the link down, disconnect it from the truck's own Bluetooth.
 * **Photos of the contacts:** they come by themselves in the minutes after the contacts and stay on the Pi;
   `contact_photos = false` under `[phone]` switches them off and removes them.
+* **More than one phone:** each has its own contacts, photos and calls (`/var/lib/carlink/phones/`). Settings,
+  Pairing, "Forget" deletes those of one phone. `uninstall.sh --purge` deletes all.
 * **Phone audio:** what the iPhone plays comes out of the car, and it connects by itself when the car
   starts. Settings, Bluetooth has a switch for each, and one for Bluetooth itself.
 * **Music of the phone:** it is held back by 0.2 s so that short trouble on the radio is not heard. Set

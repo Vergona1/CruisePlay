@@ -117,6 +117,8 @@ pub struct Expected {
 
 /// Calls remembered for the phone screen.
 const RECENT_CALLS: usize = 20;
+/// Phones whose calls are kept while another one is in use.
+const OTHER_PHONES: usize = 8;
 
 /// A call that this screen or the phone saw.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -342,6 +344,9 @@ pub struct ShellState {
     phone: u64,
     /// The calls since the shell started, newest first.
     pub recent_calls: VecDeque<RecentCall>,
+    /// `phone`, `recent_calls` and `missed_calls` of the phones that were in use before. A
+    /// second phone may be in use for one call only.
+    calls_of_others: Vec<(u64, VecDeque<RecentCall>, u32)>,
     /// Favourites and call history of the phone.
     pub phone_lists: PhoneLists,
     /// [`PhoneLists::photos`] when the contacts were asked for last.
@@ -430,6 +435,7 @@ impl Default for ShellState {
             missed_calls: 0,
             phone: 0,
             recent_calls: VecDeque::new(),
+            calls_of_others: Vec::new(),
             phone_lists: PhoneLists::default(),
             contacts_photos: 0,
             asked: Asked::default(),
@@ -729,8 +735,15 @@ impl ShellState {
         // The calls of one phone are not for the owner of another.
         if call.phone != 0 && call.phone != self.phone {
             if self.phone != 0 {
-                self.recent_calls.clear();
-                self.missed_calls = 0;
+                let others = &mut self.calls_of_others;
+                let back = others.iter().position(|(phone, ..)| *phone == call.phone);
+                let (_, calls, missed) = back.map(|i| others.remove(i)).unwrap_or_default();
+                let calls = std::mem::replace(&mut self.recent_calls, calls);
+                let missed = std::mem::replace(&mut self.missed_calls, missed);
+                others.push((self.phone, calls, missed));
+                if others.len() > OTHER_PHONES {
+                    others.remove(0);
+                }
             }
             self.phone = call.phone;
         }
@@ -1112,6 +1125,9 @@ mod tests {
         assert_eq!((s.calls().len(), s.missed_calls), (1, 1));
         s.apply(call(CallStatus::Idle, 8), 0);
         assert_eq!((s.calls().len(), s.missed_calls), (0, 0));
+        // After a call on the second phone the first one has its calls again.
+        s.apply(call(CallStatus::Idle, 7), 0);
+        assert_eq!((s.calls().len(), s.missed_calls), (1, 1));
         // One that rings at once is its own.
         s.apply(call(CallStatus::Incoming, 9), 0);
         assert_eq!(s.calls().len(), 1);
