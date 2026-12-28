@@ -8,13 +8,12 @@ mod details;
 mod dome;
 mod gauges;
 mod graph;
-mod ink;
 mod sky;
 
 use carlink_core::{
     AppId, DishAlert, DishContact, DishGraph, DishState, StarlinkHistory, StarlinkStatus,
 };
-use egui::{Painter, Rect, Ui};
+use egui::Ui;
 
 use crate::app::{ShellApp, UiAction};
 use crate::icons::IconKind;
@@ -23,6 +22,7 @@ use crate::motion::Motion;
 use crate::screen::grid::{Pen, area};
 use crate::sizes::{BODY, MAIN_TOUCH, frame, lists};
 use crate::theme::Palette;
+use crate::ui::ink;
 use crate::ui::search::rows;
 use crate::ui::widgets::{self, Look};
 
@@ -103,11 +103,6 @@ impl StarlinkView {
             self.dome.forget();
         }
     }
-}
-
-/// The ground of the page, which goes on behind the side bar.
-pub(crate) fn draw_ground(painter: &Painter, r: Rect, p: &Palette) {
-    ink::ground(painter, r, p);
 }
 
 /// How good a state is.

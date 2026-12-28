@@ -3,7 +3,7 @@ use std::time::Instant;
 use carlink_core::config::ThemeMode;
 use carlink_core::{DishUpdate, ShellCommand};
 use eframe::App as _;
-use egui::{Event, PointerButton, Pos2, RawInput, Shape, vec2};
+use egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
 
 use super::*;
 use crate::demo::dish;

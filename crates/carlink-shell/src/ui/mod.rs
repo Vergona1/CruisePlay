@@ -9,6 +9,7 @@ mod dial_pad;
 pub mod dock;
 pub(crate) mod guard;
 pub mod home;
+mod ink;
 pub(crate) mod intro;
 pub mod media;
 pub(crate) mod music;
@@ -54,7 +55,7 @@ impl ShellApp {
         match screen {
             Screen::Home => self.home.wallpaper.paint(painter, l.screen(), p),
             Screen::NowPlaying => self.draw_backdrop(painter, l, p),
-            Screen::Starlink => starlink::draw_ground(painter, l.screen(), p),
+            Screen::Starlink => ink::ground(painter, l.screen(), p),
             Screen::Phone if self.call_fills_phone() => {
                 let quiet = background::quiet(p, background::CALL);
                 self.home.behind_call.paint(painter, l.screen(), &quiet);
