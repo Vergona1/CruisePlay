@@ -36,9 +36,9 @@
 //! here needs the librespot futures to be `Send`.
 //!
 //! Known hazard (see the README): librespot 0.8.0 calls `std::process::exit`
-//! in a few places (internal player state errors, a sink whose `start` or `stop` fails).
-//! Inside the daemon that ends the whole process. The sink below therefore never reports a
-//! failed `stop`.
+//! in a few places (internal player state errors, a sink whose `stop` fails). Inside the
+//! daemon that ends the whole process. The sink below therefore never reports a failed
+//! `stop`. When its `start` fails, the player only pauses.
 
 use std::io::Write;
 use std::path::PathBuf;

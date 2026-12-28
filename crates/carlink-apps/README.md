@@ -752,8 +752,8 @@ said that its account is Premium, so it never takes the place of one that works.
 PC with made-up account data, never with such an account.
 
 Hazard: the player of librespot 0.8.0 still calls `std::process::exit(1)` for internal state errors, and
-when its sound output does not start or stop. Inside the daemon that ends the whole process, and systemd
-restarts it. Nothing that comes from the network is known to lead there.
+when its sound output reports that it could not stop. Inside the daemon that ends the whole process, and systemd
+restarts it. Our output never reports that. When it cannot start, the music only pauses. Nothing that comes from the network is known to lead there.
 
 The discovery's own HTTP server listens on a random port on every interface;
 librespot offers no choice. avahi announces it only where it is allowed to.
