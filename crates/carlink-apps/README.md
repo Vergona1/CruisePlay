@@ -734,8 +734,8 @@ aarch64. State of verification:
 - `cargo check --target aarch64-unknown-linux-gnu --features librespot` fails
   in the `ring` build script (`aarch64-linux-gnu-gcc` not found).
 - `connect.rs` and `discovery.rs` were **never run against Spotify** by the tests.
-- `librespot-connect` comes from `vendor/librespot-connect`, with a few changes so
-  that the song picked on the phone is the one that plays (see `PATCHES.md` there).
+- `librespot-audio`, `-connect`, `-core` and `-playback` come from `vendor/`, each with a
+  `PATCHES.md` that says what was changed and why. Every librespot crate uses these copies.
 - `Cargo.lock` pins `vergen` to 9.0.6; with 9.1.0 the build script of
   `librespot-core` 0.8.0 does not compile.
 
@@ -743,12 +743,17 @@ Without the feature, `connect_device = true` logs a warning at start that
 names the missing feature, and the Spotify commands only work when another
 Connect device with the name `device_name` is online.
 
-Hazard: librespot 0.8.0 calls `std::process::exit(1)` in a few places (an
-account that is not Premium, internal player state errors). Inside the daemon
-that ends the whole process, and systemd restarts it. New credentials are
-therefore stored only after Spotify has said that the account is Premium: one
-without Premium costs one restart, not an endless row of them, and the next start
-says so on the screen.
+**An account without Premium.** Nothing plays from it, as in librespot. Spotify says so at the
+sign-in, or later when the subscription ends. Only the session ends then, and the rest of the daemon goes on;
+librespot itself ends the whole process. The stored sign-in stays. Spotify is asked again at the
+next start, when somebody wants music, signs in or restarts Spotify, and never because of time or the internet. The music page
+and Settings say "This Spotify account has no Premium" and what helps. A new sign-in is stored only after Spotify has
+said that its account is Premium, so it never takes the place of one that works. This is CODE: tried on a
+PC with made-up account data, never with such an account.
+
+Hazard: the player of librespot 0.8.0 still calls `std::process::exit(1)` for internal state errors, and
+when its sound output does not start or stop. Inside the daemon that ends the whole process, and systemd
+restarts it. Nothing that comes from the network is known to lead there.
 
 The discovery's own HTTP server listens on a random port on every interface;
 librespot offers no choice. avahi announces it only where it is allowed to.

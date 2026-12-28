@@ -1333,7 +1333,8 @@ when the driver had paused them or chose something else. Later they stay paused,
 Android always does. The apps publish `NowPlaying`, `Video`, `Nav`, `Foreground` and
 `DestinationArrived`. Cargo feature `librespot` (off by default: its audio back ends need C) adds
 the in-process Connect device and its announcement through avahi; without it Spotify is controlled
-through the Web API on whatever Connect device carries `apps.spotify.device_name`.
+through the Web API on whatever Connect device carries `apps.spotify.device_name`. An account without
+Premium ends only its session, never the daemon ([README](../crates/carlink-apps/README.md)).
 
 A connection of the network at home stays open and dead on the road ([P21](SYNC4-GUIDE.md#p21-an-online-service-is-dead-after-the-truck-has-left-home)). So the Connect device
 looks which own address leads to the internet (`way_out.rs`) and connects anew when another one does at two looks in a row. No way out at all is no other network.
@@ -1784,6 +1785,9 @@ not `https`/`wss` or whose host is not in `assistant.allowed_hosts`; sample rate
      `cargo check -p <crate> --target aarch64-unknown-linux-gnu`.
   3. Dependencies must be pure Rust for the target. Anything needing C (openh264, librespot
      audio back ends, ring, aws-lc) is behind an off-by-default feature.
+* **Changed copies of other projects** lie in `vendor/`: `librespot-audio`, `librespot-connect`,
+  `librespot-core` and `librespot-playback`, all 0.8.0. `[patch.crates-io]` in the root `Cargo.toml` puts them
+  in the place of the published crates for everybody. Each has its license and a `PATCHES.md`.
 * **TLS.** `ring` and `aws-lc-rs` need a C compiler for the target, so HTTPS and WSS use rustls
   with no built-in provider plus the pure-Rust `rustls-rustcrypto` provider. Library crates take
   `reqwest`, `rustls` and `tokio-tungstenite` from `[workspace.dependencies]` unchanged; the

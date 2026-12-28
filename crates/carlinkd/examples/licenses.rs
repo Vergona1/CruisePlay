@@ -125,7 +125,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     println!("\nThe source of each library, with its version, is on https://crates.io.");
-    println!("Changed copies of librespot-connect and librespot-playback are in vendor/ of");
+    println!("Changed copies of librespot-audio, -connect, -core and -playback are in vendor/ of");
     println!("https://github.com/Vergona1/CruisePlay. The standard library of Rust is inside as");
     println!("well: MIT OR Apache-2.0, https://github.com/rust-lang/rust.");
     if !without_text.is_empty() {
