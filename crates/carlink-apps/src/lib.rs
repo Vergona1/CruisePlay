@@ -14,6 +14,7 @@ use std::time::Duration;
 use crate::tailnet::Tailnet;
 use carlink_core::ServiceError;
 use carlink_core::ServiceResult;
+use carlink_core::Shut;
 use carlink_core::Shutdown;
 use carlink_core::ShutdownHandle;
 use carlink_core::ToastLevel;
@@ -151,6 +152,8 @@ pub struct AppsDeps {
     pub events: EventBus,
     /// How smoothly the picture on the car moves.
     pub pictures: Arc<PictureMeter>,
+    /// While it is shut the phone API answers nobody.
+    pub shut: Shut,
 }
 
 /// The running apps service.
@@ -311,6 +314,7 @@ struct HttpContext {
     nav: Arc<navigation::NavigationService>,
     host: Arc<dyn AndroidHost>,
     setup: Setup,
+    shut: Shut,
     serve: ServeFn,
 }
 
@@ -652,6 +656,7 @@ pub async fn start(
             nav: nav.clone(),
             host: host.clone(),
             setup: setup.clone(),
+            shut: deps.shut.clone(),
             serve: serve_api(),
         };
         if !cfg.http.tailscale_interface.is_empty() {
@@ -1234,7 +1239,8 @@ async fn bind_and_serve(
         hosts,
         peers,
         tailnet,
-    );
+    )
+    .closed_by(ctx.shut.clone());
     let (handle, stop) = ShutdownHandle::new();
     let serving = (ctx.serve)(listener, state, stop);
     let task = tokio::spawn(async move {
@@ -1654,6 +1660,7 @@ mod tests {
             vehicle: VehicleBus::new(5_000),
             events,
             pictures: Arc::default(),
+            shut: Shut::default(),
         };
         let (_handle, stop) = ShutdownHandle::new();
         let apps = start(Arc::new(cfg), deps, stop).await.unwrap();
@@ -2432,6 +2439,7 @@ mod tests {
             road: Road::Wifi,
             cfg: cfg.clone(),
             setup: setup::tests::setup(cfg.clone(), pairing.clone(), None).await,
+            shut: Shut::default(),
             pairing: pairing.clone(),
             router: DestinationRouter::new(cfg.clone(), nav.clone(), events, host.clone(), client),
             nav,
@@ -2489,6 +2497,7 @@ mod tests {
             road: Road::Wifi,
             cfg: cfg.clone(),
             setup: setup::tests::setup(cfg.clone(), pairing.clone(), None).await,
+            shut: Shut::default(),
             pairing: pairing.clone(),
             router: DestinationRouter::new(cfg.clone(), nav.clone(), events, host.clone(), client),
             nav,

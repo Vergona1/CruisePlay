@@ -36,7 +36,7 @@ use carlink_core::time::Stamp;
 use carlink_core::vehicle::VehicleBus;
 use carlink_core::{
     AppId, NavApp, PedalControl, PedalLevel, PedalLevelWish, PedalLink, PedalMode, PedalStatus,
-    PedalUnit, ServiceError, ServiceResult, Shutdown,
+    PedalUnit, ServiceError, ServiceResult, Shut, Shutdown,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -2073,6 +2073,7 @@ pub async fn serve_in_process(
 pub async fn serve_http(
     tools: Arc<CarTools>,
     cfg: &McpConfig,
+    shut: Shut,
     mut shutdown: Shutdown,
 ) -> Result<(), AssistantError> {
     let addr: SocketAddr = cfg
@@ -2097,7 +2098,16 @@ pub async fn serve_http(
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_json_response(true),
     );
-    let app = axum::Router::new().nest_service("/mcp", service);
+    let locked = move |request: axum::extract::Request, next: axum::middleware::Next| {
+        let shut = shut.clone();
+        async move {
+            let answer = shut.open_for(async { Ok(next.run(request).await) }).await;
+            answer.map_err(|_| axum::http::StatusCode::LOCKED)
+        }
+    };
+    let app = axum::Router::new()
+        .nest_service("/mcp", service)
+        .layer(axum::middleware::from_fn(locked));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| AssistantError::Config(format!("cannot bind the MCP endpoint: {e}")))?;

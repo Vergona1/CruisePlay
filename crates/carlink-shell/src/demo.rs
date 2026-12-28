@@ -695,7 +695,9 @@ impl FakeDaemon {
         match cmd {
             ShellCommand::Hello { .. }
             | ShellCommand::ScreenChanged { .. }
-            | ShellCommand::TypeText { .. } => {}
+            | ShellCommand::TypeText { .. }
+            // The demo has no pedal unit.
+            | ShellCommand::PedalLock(_) => {}
             ShellCommand::Zoom { percent } => {
                 self.settings.look.app_size_pct = percent;
                 self.push(ShellEvent::Settings(self.settings.clone()));

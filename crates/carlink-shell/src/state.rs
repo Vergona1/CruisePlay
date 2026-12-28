@@ -373,6 +373,8 @@ pub struct ShellState {
     pub pairing: PairingState,
     /// Wi-Fi: the switch, the network in use and the ones around.
     pub wifi: carlink_core::wifi::WifiState,
+    /// The lock of the gas pedal. While it is `shut` its page covers everything.
+    pub pedal_lock: carlink_core::PedalLockStatus,
     /// Settings summary; `None` until the daemon has sent one.
     pub settings: Option<SettingsSnapshot>,
     /// Request ids the list answers must match.
@@ -454,6 +456,7 @@ impl Default for ShellState {
             spotify: SpotifyStatus::default(),
             pairing: PairingState::default(),
             wifi: carlink_core::wifi::WifiState::default(),
+            pedal_lock: carlink_core::PedalLockStatus::default(),
             settings: None,
             expected: Expected::default(),
             toasts: VecDeque::new(),
@@ -515,6 +518,7 @@ impl ShellState {
                 self.last_disconnect = None;
             }
             ShellEvent::Link(status) => self.link = status,
+            ShellEvent::PedalLock(status) => self.pedal_lock = status,
             ShellEvent::Intro(step) => self.intro.push(step),
             ShellEvent::Display { display } => self.display = Some(display),
             ShellEvent::NightMode { night } => self.night = night,

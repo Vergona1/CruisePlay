@@ -93,6 +93,7 @@ pub fn command_name(command: &ShellCommand) -> &'static str {
         ShellCommand::SetSetting { .. } => "set_setting",
         ShellCommand::GetSettings => "get_settings",
         ShellCommand::Ping => "ping",
+        ShellCommand::PedalLock(_) => "pedal_lock",
     }
 }
 

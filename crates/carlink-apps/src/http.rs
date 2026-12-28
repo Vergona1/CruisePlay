@@ -31,7 +31,7 @@ use carlink_core::nav::{
     Destination, DestinationSource, NavAction, NavApp, NavDelivery, NavOutcome,
 };
 use carlink_core::services::Navigator;
-use carlink_core::{ServiceError, Shutdown};
+use carlink_core::{ServiceError, Shut, Shutdown};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -164,6 +164,7 @@ struct Inner {
     /// Set on the Tailscale address only.
     tailnet: Option<Tailnet>,
     started: Instant,
+    shut: Shut,
 }
 
 /// Shared state of the API handlers.
@@ -210,8 +211,20 @@ impl ApiState {
                 peers,
                 tailnet,
                 started: Instant::now(),
+                shut: Shut::default(),
             }),
         }
+    }
+
+    /// While `shut` is, only the page itself is served and every request is refused. To be
+    /// called before the state is cloned.
+    #[must_use]
+    pub fn closed_by(mut self, shut: Shut) -> Self {
+        match Arc::get_mut(&mut self.inner) {
+            Some(inner) => inner.shut = shut,
+            None => tracing::error!("the phone API runs already and stays open"),
+        }
+        self
     }
 }
 
@@ -389,7 +402,14 @@ async fn checked(state: ApiState, peer: SocketAddr, request: Request, next: Next
     if !allowed {
         return json_error(StatusCode::TOO_MANY_REQUESTS, "too many requests");
     }
-    next.run(request).await
+    if is_static {
+        return next.run(request).await;
+    }
+    // An answer that is on its way when it is shut does not go out either.
+    let answer = async { Ok(next.run(request).await) };
+    let shut = &state.inner.shut;
+    let answered = shut.open_for(answer).await;
+    answered.unwrap_or_else(|e| json_error(StatusCode::LOCKED, e.message()))
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
@@ -1068,6 +1088,7 @@ mod serve_tests {
         pairing: PairingManager,
         setup: Setup,
         cfg: Arc<Config>,
+        lock: tokio::sync::watch::Sender<bool>,
         _handle: ShutdownHandle,
         _dir: tempfile::TempDir,
     }
@@ -1114,6 +1135,8 @@ mod serve_tests {
             PeerNet::Any,
             tailnet,
         );
+        let (lock, shut) = Shut::new(false);
+        let state = state.closed_by(shut);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         pairing.set_address(Some(addr));
@@ -1127,6 +1150,7 @@ mod serve_tests {
             pairing,
             setup,
             cfg,
+            lock,
             _handle: handle,
             _dir: dir,
         }
@@ -1149,6 +1173,24 @@ mod serve_tests {
             assert_eq!(refused.status(), 403);
             assert_eq!(car.pairing.devices().await.len(), before);
         }
+    }
+
+    #[tokio::test]
+    async fn a_locked_pedal_shuts_the_web_page_for_paired_phones_too() {
+        let car = start(100).await;
+        let c = reqwest::Client::new();
+        let ask = |path: &str| {
+            let url = format!("{}{path}", car.base);
+            c.get(url).bearer_auth(&car.token).send()
+        };
+        let open = ask("/api/v1/status").await.unwrap().status();
+        car.lock.send_replace(true);
+        for path in ["/api/v1/status", "/api/v1/pair", "/api/v1/setup"] {
+            assert_eq!(ask(path).await.unwrap().status(), 423, "{path}");
+        }
+        assert_eq!(ask("/").await.unwrap().status(), 200);
+        car.lock.send_replace(false);
+        assert_eq!(ask("/api/v1/status").await.unwrap().status(), open);
     }
 
     #[tokio::test]

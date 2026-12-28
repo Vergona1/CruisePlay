@@ -1121,7 +1121,7 @@ async fn the_http_endpoint_refuses_non_loopback_addresses() {
     let mcp = cfg.mcp.clone();
     let r = rig(cfg, false);
     let (_handle, shutdown) = ShutdownHandle::new();
-    let err = serve_http(Arc::clone(&r.immediate), &mcp, shutdown)
+    let err = serve_http(Arc::clone(&r.immediate), &mcp, Default::default(), shutdown)
         .await
         .expect_err("refused");
     assert!(
@@ -1447,7 +1447,10 @@ async fn external_transports_refuse_the_tools_of_a_voice_session() {
     let r = rig(cfg, false);
     let (_handle, shutdown) = ShutdownHandle::new();
     let limit = Duration::from_secs(5);
-    let http = tokio::time::timeout(limit, serve_http(Arc::clone(&r.tools), &mcp, shutdown));
+    let http = tokio::time::timeout(
+        limit,
+        serve_http(Arc::clone(&r.tools), &mcp, Default::default(), shutdown),
+    );
     let stdio = tokio::time::timeout(limit, serve_stdio(Arc::clone(&r.tools), "test"));
     for result in [http.await, stdio.await] {
         let err = result.expect("answered at once").expect_err("refused");
