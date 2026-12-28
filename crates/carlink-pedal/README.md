@@ -12,13 +12,17 @@ depend on another one, and so that the rules can be tested without Bluetooth.
 
 1. Only a tap or a spoken wish changes the unit. A start, a reconnect or a crash sends nothing that changes it.
 2. What was asked is shown at once and marked (`PedalStatus::asked`). It counts as set only when the unit says so,
-   else the old value comes back with a sentence.
+   else the old value comes back with a sentence, which goes when it is not true any more.
 3. Quick taps become one wish: the last.
-4. A wish lives 5 s. An old one is never sent after a reconnect.
+4. A wish never waits for a connection, and ends with one that breaks. The radio must have begun with an order after
+   2 s, else it drops it. An order that is not confirmed after 3 s and may still lie in the radio is taken back: the
+   connection is ended and made anew.
 5. What the unit has not told is not shown (`None`), also after the connection was lost.
-6. A button on the unit changes the screen.
+6. A button on the unit changes the screen. A level counts only for the mode that was on the screen under the finger,
+   and a unit that is off is asked for no mode and no level.
 7. No search while a call runs, or while the phone is connecting or being paired. Searches get rarer: 2 s to
-   2 minutes apart.
+   2 minutes apart. While music from the phone plays over the same radio no search begins by itself; the page, its
+   button and a spoken wish start one.
 8. Bluetooth is never switched here. Away from the car it is off, and this waits.
 9. The motion of the vehicle plays no part.
 
@@ -31,6 +35,7 @@ depend on another one, and so that the rules can be tested without Bluetooth.
 | `made_up.rs` | A made-up unit with made-up bytes. Nothing in it says anything about a real one |
 | `units.rs` | The added units, kept in `pedal.units_path` with mode 0600 |
 | `calm.rs` | When the radio belongs to the phone |
+| `writes.rs` | What waits to be written, and when it is too late |
 | `service.rs` | `start`, `Pedal`, the `Radio` trait |
 | `linux/` | BlueZ as a GATT client, and the read-only look |
 | `capture.rs` | Reads recorded Bluetooth logs |
@@ -53,9 +58,13 @@ other devices: they stay outside of the repository.
    thing at a time and write down when: each mode, each level, the button on the unit.
 3. **Read.** `cargo run -p carlink-pedal --example pedal_log -- FILE` lists the connections;
    with a number behind it, what was read, written and told on that one. Other connections are not decoded. It reads btsnoop
-   and `.pklg`, and a file that was cut.
+   and `.pklg`, and a file that was cut. A message that the phone kept only in part is marked `CUT`, with a warning at
+   the end: then a command may be missing, and it is recorded again.
 4. **Fill in** `Wire` in a module of its own and return it from `real()`. Only what was seen in a recording; bytes in
-   tests are made up.
+   tests are made up. Prefer packets that the unit answers (`answered: true`): only then is it known that an order has
+   left the radio.
+5. **First command.** Truck parked, foot off the gas: one tap on the mode next to the
+   one that is on, then compare the lights on the unit with the screen.
 
 ## Open places
 
@@ -65,6 +74,9 @@ other devices: they stay outside of the repository.
 | `Wire::is_likely` | Which name does a unit send out? |
 | `Wire::abilities` | Can it set the brightness of its lights and lock its buttons? The page shows these only then |
 | `linux/mod.rs` | Does it want a Bluetooth pairing? Nothing is paired now |
+| `linux/mod.rs` | ASSUMED: BlueZ gives up an order that hangs when the connection is ended. How long that takes was not measured |
+| `linux/mod.rs` | ASSUMED: BlueZ lets a new start of the daemon go on with a connection that the last one left |
+| `keeper.rs` | What a search does to music from the phone was not measured |
 
 Its page and all that it can show: [style guide, 9b](../../docs/design/STYLEGUIDE.md#9b-pedal).
 

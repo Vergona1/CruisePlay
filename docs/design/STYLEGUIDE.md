@@ -515,8 +515,8 @@ and no curves**, and its ground goes on behind the side bar. The code has the ex
 ## 9b. Pedal
 
 The unit at the gas pedal. One idea carries the page: a large, quiet curve that bends when the mode or the level
-changes. It is a picture and no measurement, so it has no scale and no numbers. The dashed line is the pedal without the
-unit. The ground, the light letters and the thin lines are those of [Starlink](#9a-starlink). The code: `ui/pedal/`.
+changes. It is a picture and no measurement, so it has no scale, no numbers and no line for the vehicle without the unit.
+The ground, the light letters and the thin lines are those of [Starlink](#9a-starlink). The code: `ui/pedal/`.
 
 | Mode | Night | Day |
 |---|---|---|
@@ -528,15 +528,17 @@ unit. The ground, the light letters and the thin lines are those of [Starlink](#
 - The colour of the mode is on the curve, the level, and the mark of what is chosen. Nothing else has it; it never
   stands alone, because the mode is also written.
 - **From top to bottom**: name and state, the curve with the mode in its lower corner, the four modes, the nine levels
-  between minus and plus, the favourites, one line of words. From 1700 px on the favourites stand beside the curve.
+  between minus and plus, the favourites, the last words. From 1700 px on the favourites stand beside the curve.
 - **Asked, not yet confirmed**: a thin curve and a hollow mark, and "Asking" with an open ring at the top. Only what the
   unit confirmed has the thick curve, the filled mark and the full dot. Nothing spins. When the unit does not confirm, all
-  goes back, and one amber sentence says so.
+  goes back, and one amber sentence says so. It goes when it is not true any more, at the latest after 12 s.
 - **The unit does not answer**: the curve lies flat, the controls stand there pale and take no tap, and two short sentences say
-  why and what to do. No mode is shown that nobody confirmed. The same while the commands of the unit are not known.
+  why and what to do. Out of reach, or while the search waits for music from the phone, there is "Look for it now"; opening
+  the page does the same. No mode is shown that nobody confirmed. The same while the commands of the unit are not known.
 - A tap is enough for everything. A finger may also move over the levels; it is asked once, where it is lifted.
+  A finger counts for the mode it came down in: when the mode changes under it, nothing is asked.
 - The star keeps what is set now, and drops it again. A favourite is one tap. Six have room.
-- "Lift off the gas before you change this" is a hint in quiet words, no lock.
+- "Lift off the gas before you change this" is a hint in quiet words, no lock. It stays below an amber sentence.
 - **Adding** has three steps: the unit, its six digits on keys like those of the phone, its name. Back keeps what was typed. The
   digits are in no log. Too few of them: how many are missing is said at once.
 - Every page behind the first has Back and a cross; the cross leads to the first page. Until there is a unit there is

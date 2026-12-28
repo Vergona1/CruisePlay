@@ -48,8 +48,8 @@ const MAX_FAVOURITES: usize = 6;
 /// The line that the last words stand on.
 const FOOT: f32 = 842.0;
 /// The same for two lines.
-const FOOT_HIGH: f32 = 822.0;
-const FOOT_LOW: f32 = 864.0;
+const FOOT_HIGH: f32 = 826.0;
+const FOOT_LOW: f32 = 866.0;
 /// An answer to "add this unit" that says nothing new is there after this long, ms.
 const ADDED_MS: u64 = 1_500;
 /// The search counts as begun for this long before the daemon has said so, ms.
@@ -582,6 +582,7 @@ fn head(page: &Page<'_>, status: &PedalStatus) {
     let name = status.unit().map_or("Pedal Commander", |u| u.name.as_str());
     let (word, good) = match status.link {
         _ if !status.commands_known => ("Not ready yet", false),
+        _ if status.waits_for_music => ("Waiting", false),
         PedalLink::Ready if status.on == Some(false) => ("Off", false),
         PedalLink::Ready if status.asked.any() => ("Asking", false),
         PedalLink::Ready if status.made_up => ("Ready, made up", true),
@@ -648,7 +649,12 @@ fn unready(page: &Page<'_>, plot: Rect, status: &PedalStatus) -> Option<Way> {
     let font = if page.wide { SAYING } else { SAYING_SMALL };
     let lines = page.lines(&sentence, WORDS, plot.width().min(1040.0));
     let high = 60.0 + 46.0 * lines.len() as f32 + if way.is_some() { 120.0 } else { 0.0 };
+    // The button stays above the line of the curve.
+    let button_end = 14.0 + 46.0 * lines.len() as f32 + 74.0 + 46.0;
     let mut y = plot.center().y - high / 2.0 + 44.0;
+    if way.is_some() {
+        y = y.min(plot.bottom() - 16.0 - button_end);
+    }
     page.put([cx, y], Side::Middle, title, font, p.text);
     y += 14.0;
     for line in &lines {

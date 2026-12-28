@@ -1446,7 +1446,8 @@ pub trait Radio { /* linux::Bluez, or made_up::MadeUpUnit */ }
 ```
 
 The page sends `ShellCommand::Pedal(PedalCommand)` and gets `ShellEvent::Pedal(PedalStatus)`, also after
-`Hello`. `carlinkd/src/pedal.rs` starts it, tells it what the phone does, and switches `pedal.enabled` on with a unit
+`Hello`. A level goes with the mode that was on the screen (`SetLevel { mode, level }`) and is refused in another one. `Seek`
+searches now, `Look` finds units to add. `carlinkd/src/pedal.rs` starts it, tells it what the phone does (calls, pairing, music), and switches `pedal.enabled` on with a unit
 that is added. The switch in Settings > Vehicle does the same by hand, and only while it is on the app is in `ShellEvent::Apps`. With `--simulate` it has a made-up unit (`made_up = true` in the status). The rules, the open places and the
 way to find the commands: [README](../crates/carlink-pedal/README.md).
 
