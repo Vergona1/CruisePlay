@@ -487,9 +487,8 @@ struct State {
     quiet_tries: u32,
     /// Whether the apps of the owner's Google account are open, see `private.rs`.
     google: GoogleAccount,
-    /// Android was told so.
-    private_told: bool,
-    private_tries: u32,
+    /// What became of it.
+    private: private::Closing,
     /// The map apps in the list of installed apps when it was last looked at.
     map_apps: Vec<NavApp>,
     /// How large Android draws, per cent; `None` until the owner chose.
@@ -1308,7 +1307,7 @@ impl Waydroid {
             (st.waze_pid, st.last) = (None, None);
             (st.physical, st.prepared, st.prepare_tries) = (None, false, 0);
             (st.quieted, st.quiet_tries) = (false, 0);
-            (st.private_told, st.private_tries) = (false, 0);
+            st.private = private::Closing::default();
             drop(st);
             let socket = self.socket();
             self.health(|h, now| h.started(socket, now));
@@ -2309,6 +2308,7 @@ pub(crate) mod tests {
                      if exist \"%~dp0refuse\" exit /b 1\r\n\
                      if exist \"%~dp0old\" if \"%1\"==\"drawn\" goto old\r\n\
                      if exist \"%~dp0old\" if \"%2\"==\"wait\" goto old\r\n\
+                     if exist \"%~dp0old\" if \"%1\"==\"private-apps\" goto old\r\n\
                      if \"%1\"==\"quiet-bar\" if exist \"%~dp0loud\" exit /b 1\r\n\
                      if \"%1\"==\"android-stop\" if exist \"%~dp0undead\" exit /b 1\r\n\
                      if \"%1\"==\"android-state\" if exist \"%~dp0state\" type \"%~dp0state\"\r\n\
@@ -2360,7 +2360,7 @@ pub(crate) mod tests {
                     "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >>\"$d/calls\"\n\
                      [ ! -e \"$d/refuse\" ] || exit 1\n\
                      if [ -e \"$d/old\" ]; then case \"$1 $2\" in\n\
-                     drawn*|*' wait') echo usage: >&2; exit 1;;\n\
+                     drawn*|private-apps*|*' wait') echo usage: >&2; exit 1;;\n\
                      esac; fi\n\
                      case $1 in\n\
                      quiet-bar) [ ! -e \"$d/loud\" ] || exit 1;;\n\

@@ -8,29 +8,74 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use carlink_core::ServiceError;
 use carlink_core::google::GoogleAccount;
 use carlink_core::shutdown::Shutdown;
 use carlink_core::task::keep_running;
 
-use super::heal::{PREPARE_TRIES, told};
+use super::heal::{PREPARE_TRIES, is_too_old, told};
 use super::{PRIVATE_APP, Waydroid, valid_package};
 
 /// How often it is looked whether one of them runs. That reads one small file for each
 /// program on the Pi, and starts none.
 const LOOK: Duration = Duration::from_secs(2);
 
-/// Pause after one was found: Android needs a moment to end it, or it refuses.
-const AGAIN: Duration = Duration::from_secs(5);
+/// Pause after a try, and after the second and the third one, when an app is still there:
+/// Android needs a moment to end it, or it refuses. Each try is a call into Android as root,
+/// on a Pi that draws the picture for the car as well.
+const PAUSES: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(300),
+];
+
+/// What became of it since Android has started.
+#[derive(Debug, Default)]
+pub(super) struct Closing {
+    /// The last answer was good.
+    done: bool,
+    /// The helper is too old for it.
+    never: bool,
+    /// How often the timer has tried.
+    tries: u32,
+    /// Tries one after the other that did not help, and until when nothing is tried again.
+    vain: usize,
+    next: Option<Instant>,
+    /// The apps that were there at these tries. Another one is switched off at once.
+    seen: Vec<String>,
+}
+
+impl Closing {
+    fn is_due(&self, apps: &[String], now: Instant) -> bool {
+        let waits = self.next.is_some_and(|next| now < next);
+        !self.never && (!waits || apps.iter().any(|app| !self.seen.contains(app)))
+    }
+
+    fn was_in_vain(&mut self, apps: Vec<String>, now: Instant) {
+        self.next = Some(now + PAUSES[self.vain.min(PAUSES.len() - 1)]);
+        self.vain += 1;
+        for app in apps {
+            if !self.seen.contains(&app) {
+                self.seen.push(app);
+            }
+        }
+    }
+
+    /// They are off, and none is there.
+    fn has_helped(&mut self) {
+        (self.vain, self.next) = (0, None);
+        self.seen.clear();
+    }
+}
 
 impl Waydroid {
     /// Whether the apps of the Google account are open. Private until this is called.
     pub fn set_google_account(&self, account: GoogleAccount) {
         let mut st = self.lock();
         st.google = account;
-        (st.private_told, st.private_tries) = (false, 0);
+        st.private = Closing::default();
     }
 
     pub(super) fn google_account(&self) -> GoogleAccount {
@@ -55,16 +100,19 @@ impl Waydroid {
             return;
         }
         {
-            let mut st = self.lock();
-            if st.private_told || st.private_tries >= PREPARE_TRIES {
+            let closing = &mut self.lock().private;
+            if closing.done || closing.never || closing.tries >= PREPARE_TRIES {
                 return;
             }
-            st.private_tries += 1;
+            closing.tries += 1;
         }
-        self.tell_private().await;
+        if self.tell_private().await {
+            self.lock().private.has_helped();
+        }
     }
 
-    async fn tell_private(&self) {
+    /// `true` when Android did it.
+    async fn tell_private(&self) -> bool {
         // The helper keeps a note of what it did: two at once could lose a part of it.
         let _one = self.closing.lock().await;
         let word = match self.google_account() {
@@ -72,33 +120,67 @@ impl Waydroid {
             GoogleAccount::Shared => "off",
         };
         let answer = self.help(&["private-apps", word]).await;
+        if matches!(&answer, Ok(out) if is_too_old(out)) {
+            // The same until the installer has run and Android starts again.
+            tracing::warn!("the helper is too old to close the apps of the Google account");
+            let closing = &mut self.lock().private;
+            (closing.done, closing.never) = (false, true);
+            return false;
+        }
         let done = told(&answer, "the apps of the Google account");
-        self.lock().private_told = done;
+        let closing = &mut self.lock().private;
+        closing.done = done;
+        if done {
+            closing.tries = 0;
+        }
+        done
     }
 
     /// The list of apps was read. It names only those that can be opened.
     pub(super) async fn look_for_private_apps(&self, packages: &[String]) {
         let account = self.google_account();
-        if packages.iter().any(|p| !account.may_open(p)) {
-            tracing::info!("an app of the Google account can be opened; it is switched off");
-            self.tell_private().await;
+        let mut apps = packages.to_vec();
+        apps.retain(|p| !account.may_open(p));
+        if apps.is_empty() || !self.lock().private.is_due(&apps, Instant::now()) {
+            return;
+        }
+        tracing::info!("an app of the Google account can be opened; it is switched off");
+        let done = self.tell_private().await;
+        let closing = &mut self.lock().private;
+        if done {
+            closing.has_helped();
+        } else {
+            closing.was_in_vain(apps, Instant::now());
         }
     }
 
-    /// One of them runs, whoever opened it. `true` when it was switched off.
+    /// One of them runs, whoever opened it. `true` when Android was told to end it.
     async fn end_private_apps(&self, programs: &Path) -> bool {
         let account = self.google_account();
         if account == GoogleAccount::Shared || !self.recently_ready() {
             return false;
         }
         let programs = programs.to_owned();
-        let look = move || runs_one(&programs, |name| !account.may_open(name));
-        let runs = tokio::task::spawn_blocking(look).await;
-        if !runs.unwrap_or(false) {
+        let look = move || running(&programs, |name| !account.may_open(name));
+        let Ok(apps) = tokio::task::spawn_blocking(look).await else {
             return false;
+        };
+        {
+            let closing = &mut self.lock().private;
+            if apps.is_empty() {
+                if closing.done {
+                    closing.has_helped();
+                }
+                return false;
+            }
+            if !closing.is_due(&apps, Instant::now()) {
+                return false;
+            }
         }
         tracing::info!("an app of the Google account runs; it is switched off");
         self.tell_private().await;
+        // Whether that helped, the next look shows.
+        self.lock().private.was_in_vain(apps, Instant::now());
         true
     }
 }
@@ -110,8 +192,8 @@ pub(crate) fn spawn(android: &Arc<Waydroid>, shutdown: &Shutdown) {
         let (android, mut stop) = (android.clone(), stop.clone());
         let watch = async move {
             loop {
-                let found = android.end_private_apps(Path::new("/proc")).await;
-                tokio::time::sleep(if found { AGAIN } else { LOOK }).await;
+                android.end_private_apps(Path::new("/proc")).await;
+                tokio::time::sleep(LOOK).await;
             }
         };
         async move {
@@ -124,24 +206,23 @@ pub(crate) fn spawn(android: &Arc<Waydroid>, shutdown: &Shutdown) {
     tokio::spawn(keep_running("private apps", shutdown.clone(), work));
 }
 
-/// Whether a program with such a name runs. The programs of the container are among those
-/// of the Pi, and Android names each after its package, some with a colon and a part.
-fn runs_one(programs: &Path, wanted: impl Fn(&str) -> bool) -> bool {
+/// The programs with such a name that run. Those of the container are among those of the
+/// Pi, and Android names each after its package, some with a colon and a part.
+fn running(programs: &Path, wanted: impl Fn(&str) -> bool) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(programs) else {
-        return false;
+        return Vec::new();
     };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name();
-        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
-            return false;
+    let name = |entry: std::fs::DirEntry| {
+        let number = entry.file_name();
+        if !number.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            return None;
         }
-        let Ok(line) = std::fs::read(entry.path().join("cmdline")) else {
-            return false;
-        };
+        let line = std::fs::read(entry.path().join("cmdline")).ok()?;
         let end = line.iter().position(|b| matches!(b, 0 | b':'));
-        let name = std::str::from_utf8(&line[..end.unwrap_or(line.len())]);
-        name.is_ok_and(&wanted)
-    })
+        let name = std::str::from_utf8(&line[..end.unwrap_or(line.len())]).ok()?;
+        wanted(name).then(|| name.to_owned())
+    };
+    entries.flatten().filter_map(name).collect()
 }
 
 #[cfg(test)]
@@ -186,6 +267,139 @@ mod tests {
             f.android.close_private_apps().await;
         }
         assert_eq!(f.calls("private-apps").len(), PREPARE_TRIES as usize);
+    }
+
+    #[test]
+    fn the_pauses_grow_and_another_app_does_not_wait() {
+        let mut closing = Closing::default();
+        let names = |all: &[&str]| -> Vec<String> { all.iter().map(|&a| a.into()).collect() };
+        let start = Instant::now();
+        let mut now = start;
+        for pause in [5, 30, 300, 300] {
+            assert!(closing.is_due(&names(&[GMAIL]), now));
+            closing.was_in_vain(names(&[GMAIL]), now);
+            now += Duration::from_secs(pause - 1);
+            assert!(!closing.is_due(&names(&[GMAIL]), now), "{pause}");
+            assert!(closing.is_due(&names(&[GMAIL, DRIVE]), now));
+            now += Duration::from_secs(1);
+        }
+        assert_eq!(now - start, Duration::from_secs(635));
+        closing.was_in_vain(names(&[GMAIL]), now);
+        closing.has_helped();
+        assert!(closing.is_due(&names(&[GMAIL]), now));
+        closing.never = true;
+        assert!(!closing.is_due(&names(&[GMAIL, DRIVE]), now));
+    }
+
+    /// One app that cannot be switched off must not cost a call every few seconds.
+    #[tokio::test]
+    async fn an_app_that_stays_is_tried_less_and_less_often() {
+        for listed in [false, true] {
+            let f = Fakes::new();
+            let programs = tempfile::tempdir().unwrap();
+            let look = async || {
+                if listed {
+                    f.android.look_for_apps().await;
+                } else {
+                    f.android.end_private_apps(programs.path()).await;
+                }
+            };
+            let there = |apps: &[&str]| {
+                let mut all = vec![STORE];
+                all.extend(apps);
+                f.installed_now(&all);
+                for (number, app) in apps.iter().enumerate() {
+                    let dir = programs.path().join(number.to_string());
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::write(dir.join("cmdline"), app).unwrap();
+                }
+            };
+            let calls = || f.calls("private-apps").len();
+            // The programs here may take longer than the first pause.
+            let pause = |on: bool| {
+                let next = &mut f.android.lock().private.next;
+                assert!(next.is_some());
+                let left = Duration::from_secs(if on { 3_600 } else { 0 });
+                *next = Some(Instant::now() + left);
+            };
+            f.android.ensure_ready().await.unwrap();
+            f.flag("refuse");
+            there(&[DRIVE]);
+            for tries in 1..=4 {
+                look().await;
+                assert_eq!(calls(), tries, "{listed}");
+                assert_eq!(f.android.lock().private.vain, tries);
+                pause(true);
+                look().await;
+                look().await;
+                assert_eq!(calls(), tries, "{listed}: not before the pause is over");
+                pause(false);
+            }
+            // Another one does not wait for that.
+            pause(true);
+            there(&[DRIVE, GMAIL]);
+            look().await;
+            assert_eq!(calls(), 5, "{listed}");
+            pause(true);
+            look().await;
+            assert_eq!(calls(), 5, "{listed}");
+            // It worked in the end: the next time it is quick again.
+            f.unflag("refuse");
+            f.android.close_private_apps().await;
+            assert_eq!(calls(), 6);
+            look().await;
+            assert_eq!(calls(), 7);
+            assert!(f.android.lock().private.vain <= 1);
+        }
+    }
+
+    /// A good answer, and the app runs all the same.
+    #[tokio::test]
+    async fn an_app_that_runs_on_after_a_good_answer_is_not_told_every_time() {
+        let f = Fakes::new();
+        let programs = tempfile::tempdir().unwrap();
+        let dir = programs.path().join("80");
+        std::fs::create_dir(&dir).unwrap();
+        let run = |app: &str| std::fs::write(dir.join("cmdline"), app).unwrap();
+        let look = async || f.android.end_private_apps(programs.path()).await;
+        f.android.ensure_ready().await.unwrap();
+        run(GMAIL);
+        assert!(look().await);
+        let pause = |s| {
+            let next = Instant::now() + Duration::from_secs(s);
+            f.android.lock().private.next = Some(next);
+        };
+        pause(3_600);
+        assert!(!look().await);
+        pause(0);
+        assert!(look().await);
+        assert_eq!(f.android.lock().private.vain, 2);
+        // It has gone. When somebody opens it again, it ends at once.
+        run("com.waze");
+        assert!(!look().await);
+        run(GMAIL);
+        assert!(look().await);
+        assert_eq!(f.calls("private-apps").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_is_too_old_is_asked_once_for_each_start() {
+        let f = Fakes::new();
+        let programs = tempfile::tempdir().unwrap();
+        std::fs::create_dir(programs.path().join("80")).unwrap();
+        std::fs::write(programs.path().join("80/cmdline"), GMAIL).unwrap();
+        f.flag("old");
+        f.installed_now(&[STORE, GMAIL]);
+        for starts in 1..=2 {
+            f.android.ensure_ready().await.unwrap();
+            for _ in 0..3 {
+                f.android.close_private_apps().await;
+                f.android.look_for_apps().await;
+                assert!(!f.android.end_private_apps(programs.path()).await);
+            }
+            assert_eq!(f.calls("private-apps").len(), starts);
+            f.android.end_session().await;
+        }
     }
 
     #[tokio::test]
