@@ -3,7 +3,6 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    process::exit,
     sync::{Arc, OnceLock, RwLock, Weak},
     task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -37,7 +36,7 @@ use pin_project_lite::pin_project;
 use quick_xml::events::Event;
 use thiserror::Error;
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{Duration as TokioDuration, Instant as TokioInstant, Sleep, sleep},
 };
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -55,6 +54,8 @@ pub enum SessionError {
     NotConnected,
     #[error("packet {0} unknown")]
     Packet(u8),
+    #[error("The account has no Premium")]
+    NoPremium,
 }
 
 impl From<SessionError> for Error {
@@ -64,6 +65,7 @@ impl From<SessionError> for Error {
             SessionError::IoError(_) => Error::unavailable(err),
             SessionError::NotConnected => Error::unavailable(err),
             SessionError::Packet(_) => Error::unimplemented(err),
+            SessionError::NoPremium => Error::permission_denied(err),
         }
     }
 }
@@ -100,6 +102,8 @@ struct SessionData {
 struct SessionInternal {
     config: SessionConfig,
     data: RwLock<SessionData>,
+    /// Set for good once Spotify said that the account is not Premium.
+    no_premium: watch::Sender<bool>,
 
     http_client: HttpClient,
     tx_connection: OnceLock<mpsc::UnboundedSender<(u8, Vec<u8>)>>,
@@ -145,6 +149,7 @@ impl Session {
         Self(Arc::new(SessionInternal {
             config,
             data: RwLock::new(session_data),
+            no_premium: watch::Sender::new(false),
             http_client,
             tx_connection: OnceLock::new(),
             cache: cache.map(Arc::new),
@@ -227,9 +232,12 @@ impl Session {
                     {
                         warn!("Instructed to try another access point...");
                         continue;
-                    } else if let Some(AuthenticationError::LoginFailed(..)) =
+                    } else if let Some(AuthenticationError::LoginFailed(code)) =
                         e.error.downcast_ref::<AuthenticationError>()
                     {
+                        if *code == ErrorCode::PremiumAccountRequired {
+                            return Err(self.end_without_premium().into());
+                        }
                         return Err(e);
                     } else {
                         warn!("Try another access point...");
@@ -361,19 +369,42 @@ impl Session {
         );
     }
 
-    fn check_catalogue(attributes: &UserAttributes) {
-        if let Some(account_type) = attributes.get("type") {
-            if account_type != "premium" {
+    /// librespot plays for Premium accounts only. The session of any other one ends here.
+    fn check_catalogue(&self, attributes: &UserAttributes) -> Result<(), SessionError> {
+        match attributes.get("type") {
+            Some(account_type) if account_type != "premium" => {
                 error!("librespot does not support {account_type:?} accounts.");
-                info!("Please support Spotify and your artists and sign up for a premium account.");
-
-                // TODO: logout instead of exiting
-                exit(1);
+                Err(self.end_without_premium())
             }
+            _ => Ok(()),
         }
     }
 
+    /// Ends the session for good, and says why to all who ask.
+    fn end_without_premium(&self) -> SessionError {
+        // First the reason: whoever sees the end may look for it at once.
+        self.0.no_premium.send_replace(true);
+        self.shutdown();
+        SessionError::NoPremium
+    }
+
+    /// Whether the session ended because the account is not Premium.
+    pub fn has_no_premium(&self) -> bool {
+        *self.0.no_premium.borrow()
+    }
+
+    /// Waits until Spotify says that the account is not Premium: at the sign-in or any time
+    /// later. The session has ended then.
+    pub async fn no_premium(&self) {
+        // The sender lives as long as this session.
+        let _ = self.0.no_premium.subscribe().wait_for(|no| *no).await;
+    }
+
     pub fn send_packet(&self, cmd: PacketType, data: Vec<u8>) -> Result<(), Error> {
+        if self.has_no_premium() {
+            // No key of a song for such an account.
+            return Err(SessionError::NoPremium.into());
+        }
         match self.0.tx_connection.get() {
             Some(tx) => Ok(tx.send((cmd as u8, data))?),
             None => Err(SessionError::NotConnected.into()),
@@ -597,7 +628,9 @@ impl Session {
     pub fn set_user_attribute(&self, key: &str, value: &str) -> Option<String> {
         let mut dummy_attributes = UserAttributes::new();
         dummy_attributes.insert(key.to_owned(), value.to_owned());
-        Self::check_catalogue(&dummy_attributes);
+        if self.check_catalogue(&dummy_attributes).is_err() {
+            return None;
+        }
 
         self.0
             .data
@@ -609,7 +642,9 @@ impl Session {
     }
 
     pub fn set_user_attributes(&self, attributes: UserAttributes) {
-        Self::check_catalogue(&attributes);
+        if self.check_catalogue(&attributes).is_err() {
+            return;
+        }
 
         self.0
             .data
@@ -844,7 +879,7 @@ where
                 }
 
                 trace!("Received product info: {user_attributes:#?}");
-                Session::check_catalogue(&user_attributes);
+                session.check_catalogue(&user_attributes)?;
 
                 session
                     .0
@@ -884,6 +919,10 @@ where
 
         // Process all messages that are immediately ready
         loop {
+            if session.has_no_premium() {
+                // Closes the connection.
+                return Poll::Ready(Ok(()));
+            }
             match self.as_mut().project().stream.try_poll_next(cx) {
                 Poll::Ready(Some(Ok((cmd, data)))) => {
                     let result = self.as_mut().dispatch(&session, cmd, data);
@@ -953,5 +992,64 @@ where
         }
 
         Poll::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn product_info(account: &str) -> (u8, Bytes) {
+        let xml = format!(
+            "<products><product><type>{account}</type><autoplay>1</autoplay></product></products>"
+        );
+        (PacketType::ProductInfo as u8, Bytes::from(xml))
+    }
+
+    /// A session that gets these packets, and then nothing more.
+    fn connected(packets: Vec<(u8, Bytes)>) -> (Session, tokio::task::JoinHandle<io::Result<()>>) {
+        let session = Session::new(SessionConfig::default(), None);
+        let (tx, _) = mpsc::unbounded_channel();
+        session.0.tx_connection.set(tx).unwrap();
+        let packets = futures_util::stream::iter(packets.into_iter().map(Ok));
+        let stream = packets.chain(futures_util::stream::pending());
+        let task = tokio::spawn(DispatchTask::new(session.weak(), stream));
+        (session, task)
+    }
+
+    #[tokio::test]
+    async fn an_account_without_premium_ends_only_the_session() {
+        let (session, task) = connected(vec![product_info("free")]);
+        session.no_premium().await;
+        assert!(session.has_no_premium() && session.is_invalid());
+        assert_eq!(session.get_user_attribute("type"), None);
+        task.await.unwrap().unwrap();
+        let refused = session.send_packet(PacketType::RequestKey, Vec::new());
+        assert!(refused.unwrap_err().to_string().contains("no Premium"));
+    }
+
+    #[tokio::test]
+    async fn an_account_that_loses_premium_later_ends_too() {
+        let changes: [fn(&Session); 2] = [
+            |session| drop(session.set_user_attribute("type", "free")),
+            |session| {
+                let free = HashMap::from([("type".to_owned(), "free".to_owned())]);
+                session.set_user_attributes(free);
+            },
+        ];
+        for change in changes {
+            let (session, task) = connected(vec![product_info("premium")]);
+            while session.get_user_attribute("type").is_none() {
+                tokio::task::yield_now().await;
+            }
+            session.set_user_attribute("autoplay", "0");
+            assert!(!session.has_no_premium() && !session.is_invalid());
+            change(&session);
+            session.no_premium().await;
+            assert!(session.is_invalid());
+            let refused = session.send_packet(PacketType::RequestKey, Vec::new());
+            assert!(refused.is_err());
+            task.abort();
+        }
     }
 }

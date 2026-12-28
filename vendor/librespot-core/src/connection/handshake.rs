@@ -38,6 +38,9 @@ const SERVER_KEY: [u8; 256] = [
     0xeb, 0x00, 0x06, 0xa2, 0x5a, 0xee, 0xa1, 0x1b, 0x13, 0x87, 0x3c, 0xd7, 0x19, 0xe6, 0x55, 0xbd,
 ];
 
+/// The answers of Spotify here have a few hundred bytes.
+const MAX_HANDSHAKE_PACKET: usize = 0x1_0000;
+
 #[derive(Debug, Error)]
 pub enum HandshakeError {
     #[error("invalid key length")]
@@ -228,7 +231,15 @@ where
 {
     let header = read_into_accumulator(connection, 4, acc).await?;
     let size = BigEndian::read_u32(header) as usize;
-    let data = read_into_accumulator(connection, size - 4, acc).await?;
+    // Nobody has proved yet to be Spotify. The sign-in page of a Wi-Fi may answer here, and
+    // its text read as a number asks for a gigabyte of memory.
+    let size = size
+        .checked_sub(4)
+        .filter(|size| *size <= MAX_HANDSHAKE_PACKET)
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, HandshakeError::InvalidLength)
+        })?;
+    let data = read_into_accumulator(connection, size, acc).await?;
     let message = M::parse_from_bytes(data)?;
     Ok(message)
 }
@@ -267,4 +278,25 @@ fn compute_keys(shared_secret: &[u8], packets: &[u8]) -> io::Result<(Vec<u8>, Ve
         data[0x14..0x34].to_vec(),
         data[0x34..0x54].to_vec(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_answer_that_is_not_from_spotify_asks_for_no_memory() {
+        let answers: [&[u8]; 4] = [
+            b"HTTP/1.1 400 Bad Request\r\n\r\n",
+            &[0x15, 0x03, 0x03, 0x00, 0x02],
+            &[0, 0, 0, 3],
+            &[0xff; 8],
+        ];
+        for mut answer in answers {
+            let mut acc = Vec::new();
+            let got: io::Result<APResponseMessage> = recv_packet(&mut answer, &mut acc).await;
+            assert_eq!(got.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(acc.len(), 4);
+        }
+    }
 }
