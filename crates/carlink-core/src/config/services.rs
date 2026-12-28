@@ -975,6 +975,28 @@ pub enum TelephonyBackend {
     Ofono,
 }
 
+/// `[pedal]`: the throttle controller between the gas pedal and the engine computer.
+///
+/// It uses the Bluetooth adapter of `[phone]`, and only while that is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PedalConfig {
+    /// Connect to the unit in use. Adding a unit on the car screen switches it on, and
+    /// removing the last one off.
+    pub enabled: bool,
+    /// The units that were added, with their serial numbers. Only the daemon can read it.
+    pub units_path: PathBuf,
+}
+
+impl Default for PedalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            units_path: PathBuf::from("/var/lib/carlink/pedal.json"),
+        }
+    }
+}
+
 /// `[vehicle]`: vehicle data sources and estimates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

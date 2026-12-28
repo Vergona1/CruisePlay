@@ -11,6 +11,7 @@ members = [
     "crates/carlink-media",
     "crates/carlink-apps",
     "crates/carlink-phone",
+    "crates/carlink-pedal",
     "crates/carlink-vehicle",
     "crates/carlink-assistant",
     "crates/carlink-shell",
@@ -36,6 +37,7 @@ carlink-airplay = { path = "crates/carlink-airplay" }
 carlink-media = { path = "crates/carlink-media" }
 carlink-apps = { path = "crates/carlink-apps" }
 carlink-phone = { path = "crates/carlink-phone" }
+carlink-pedal = { path = "crates/carlink-pedal" }
 carlink-vehicle = { path = "crates/carlink-vehicle" }
 carlink-assistant = { path = "crates/carlink-assistant" }
 

@@ -1,0 +1,540 @@
+//! Runs the [`Keeper`] with a radio: commands in, state out.
+//!
+//! [`start`] returns at once and reads its file in a task of its own: the start of CarPlay
+//! waits for nothing here. After a panic the task begins from nothing, and since a wish is
+//! only in memory nothing is sent then either.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use carlink_core::config::CurrentConfig;
+use carlink_core::task::keep_running;
+use carlink_core::{
+    PedalCommand, PedalControl, PedalLevelWish, PedalMode, PedalStatus, ServiceError,
+    ServiceResult, Shutdown,
+};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use crate::calm::{Calm, PhoneNow};
+use crate::keeper::{Act, Ask, Event, Facts, Failure, Keeper};
+use crate::units::{Address, Units};
+use crate::wire::{Order, Packet, Places, Wire, looks_like_a_unit};
+
+/// The pauses of the phone end without an event.
+const LOOK_AT_PHONE: Duration = Duration::from_secs(1);
+const STOPPED: &str = "the pedal service stopped";
+
+/// What the radio is to do. The numbers are those of the connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Job {
+    /// Listen for devices that send their name out, or stop that.
+    Scan(bool),
+    /// Connect, look for the characteristics and listen to them.
+    Connect {
+        /// Whom.
+        address: Address,
+        /// The number of this connection.
+        no: u32,
+        /// What it needs.
+        places: Places,
+    },
+    /// Give this connection up, also while it is coming up.
+    Disconnect(u32),
+    /// Write to the unit.
+    Write {
+        /// Over this connection.
+        no: u32,
+        /// What.
+        packet: Packet,
+    },
+}
+
+/// What the radio tells.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// It is on or off. It is never switched here.
+    Bluetooth(bool),
+    /// A device during a scan.
+    Seen {
+        /// Who.
+        address: Address,
+        /// The name it sends out.
+        name: String,
+        /// dBm.
+        strength: i16,
+    },
+    /// Everything is there.
+    Connected,
+    /// It did not come up.
+    Failed(Failure),
+    /// It broke.
+    Lost,
+    /// The unit says something.
+    Message {
+        /// UUID of the characteristic, lower case.
+        from: String,
+        /// The bytes.
+        bytes: Vec<u8>,
+    },
+    /// A packet was not written.
+    NotSent,
+}
+
+/// Without names and bytes.
+impl std::fmt::Debug for Heard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Bluetooth(true) => "Bluetooth(true)",
+            Self::Bluetooth(false) => "Bluetooth(false)",
+            Self::Seen { .. } => "Seen",
+            Self::Connected => "Connected",
+            Self::Failed(Failure::Away) => "Failed(Away)",
+            Self::Failed(Failure::Strange) => "Failed(Strange)",
+            Self::Lost => "Lost",
+            Self::Message { .. } => "Message",
+            Self::NotSent => "NotSent",
+        })
+    }
+}
+
+/// The Bluetooth side.
+#[async_trait]
+pub trait Radio: Send + Sync {
+    /// Works until `stop`. What it tells carries the number of its connection, or 0.
+    async fn run(
+        &self,
+        jobs: &mut mpsc::UnboundedReceiver<Job>,
+        heard: mpsc::Sender<(u32, Heard)>,
+        stop: Shutdown,
+    );
+}
+
+/// What the unit needs from the rest of the daemon.
+#[derive(Clone)]
+pub struct PedalDeps {
+    /// `[pedal]`, as it is at the moment.
+    pub settings: CurrentConfig,
+    /// How the unit is spoken to; [`crate::wire::real`] outside of tests and simulator.
+    pub wire: Option<Arc<dyn Wire>>,
+    /// `None` where there is no Bluetooth.
+    pub radio: Option<Arc<dyn Radio>>,
+    /// What the phone does.
+    pub phone: watch::Receiver<PhoneNow>,
+}
+
+impl std::fmt::Debug for PedalDeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PedalDeps").finish_non_exhaustive()
+    }
+}
+
+enum Request {
+    /// Answered when it is accepted, not when the unit has done it.
+    Command(PedalCommand, oneshot::Sender<ServiceResult<()>>),
+    /// Answered when the unit has confirmed it.
+    Change(Ask, oneshot::Sender<ServiceResult<PedalStatus>>),
+}
+
+/// The unit, for the daemon. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct Pedal {
+    requests: mpsc::Sender<Request>,
+    status: watch::Receiver<PedalStatus>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Request")
+    }
+}
+
+impl Pedal {
+    /// Does what the page asks for. `Ok` for a mode or a level means only that it is on its
+    /// way: whether the unit did it is in the status.
+    pub async fn perform(&self, command: PedalCommand) -> ServiceResult<()> {
+        self.request(|reply| Request::Command(command, reply)).await
+    }
+
+    /// The state; holds the latest value.
+    pub fn watch(&self) -> watch::Receiver<PedalStatus> {
+        self.status.clone()
+    }
+
+    async fn request<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<ServiceResult<T>>) -> Request,
+    ) -> ServiceResult<T> {
+        let stopped = || ServiceError::unavailable(STOPPED);
+        let (reply, answer) = oneshot::channel();
+        let sent = self.requests.send(make(reply)).await;
+        sent.map_err(|_| stopped())?;
+        answer.await.map_err(|_| stopped())?
+    }
+}
+
+#[async_trait]
+impl PedalControl for Pedal {
+    fn status(&self) -> PedalStatus {
+        self.status.borrow().clone()
+    }
+
+    async fn change(
+        &self,
+        mode: Option<PedalMode>,
+        level: Option<PedalLevelWish>,
+    ) -> ServiceResult<PedalStatus> {
+        let ask = Ask {
+            mode,
+            level,
+            ..Ask::default()
+        };
+        self.request(|reply| Request::Change(ask, reply)).await
+    }
+}
+
+/// Starts the service. It never fails and never waits.
+pub fn start(deps: PedalDeps, stop: Shutdown) -> Pedal {
+    let (requests, queue) = mpsc::channel(16);
+    let (status, seen) = watch::channel(PedalStatus {
+        commands_known: deps.wire.is_some(),
+        made_up: deps.wire.as_ref().is_some_and(|w| w.is_made_up()),
+        ..PedalStatus::default()
+    });
+    // There is one receiver, so it stays outside of what is started again.
+    let queue = Arc::new(Mutex::new(queue));
+    let again = stop.clone();
+    tokio::spawn(keep_running("pedal", again, move || {
+        let (deps, queue) = (deps.clone(), queue.clone());
+        let (status, stop) = (status.clone(), stop.clone());
+        async move {
+            let mut queue = queue.lock().await;
+            run(deps, &mut queue, status, stop).await;
+        }
+    }));
+    Pedal {
+        requests,
+        status: seen,
+    }
+}
+
+async fn run(
+    deps: PedalDeps,
+    requests: &mut mpsc::Receiver<Request>,
+    status: watch::Sender<PedalStatus>,
+    stop: Shutdown,
+) {
+    let (jobs, mut jobs_rx) = mpsc::unbounded_channel();
+    let (heard_tx, heard) = mpsc::channel(64);
+    let radio = deps.radio.clone();
+    let radio_stop = stop.clone();
+    let radio = async move {
+        match radio {
+            Some(radio) => radio.run(&mut jobs_rx, heard_tx, radio_stop).await,
+            None => std::future::pending().await,
+        }
+    };
+    let path = deps.settings.get().pedal.units_path.clone();
+    let from = path.clone();
+    let units = tokio::task::spawn_blocking(move || Units::load(&from)).await;
+    let units = units.unwrap_or_default();
+    let facts = deps.wire.as_ref().map(|wire| Facts {
+        abilities: wire.abilities(),
+        needs_proof: wire.needs_proof(),
+        made_up: wire.is_made_up(),
+    });
+    let mut actor = Actor {
+        keeper: Keeper::new(facts),
+        calm: Calm::default(),
+        bluetooth: false,
+        units,
+        path,
+        wire: deps.wire,
+        jobs,
+        waiting: HashMap::new(),
+        status,
+    };
+    let now = Instant::now().into_std();
+    actor.keeper.use_unit(actor.units.address(), now);
+    let serve = actor.serve(requests, heard, deps.settings, deps.phone, stop);
+    // In one task, so that both end together.
+    tokio::join!(radio, serve);
+}
+
+struct Actor {
+    keeper: Keeper,
+    calm: Calm,
+    bluetooth: bool,
+    units: Units,
+    path: PathBuf,
+    wire: Option<Arc<dyn Wire>>,
+    jobs: mpsc::UnboundedSender<Job>,
+    /// Who waits for the end of a wish, by its ticket.
+    waiting: HashMap<u64, oneshot::Sender<ServiceResult<PedalStatus>>>,
+    status: watch::Sender<PedalStatus>,
+}
+
+impl Actor {
+    async fn serve(
+        mut self,
+        requests: &mut mpsc::Receiver<Request>,
+        mut heard: mpsc::Receiver<(u32, Heard)>,
+        mut settings: CurrentConfig,
+        mut phone: watch::Receiver<PhoneNow>,
+        mut stop: Shutdown,
+    ) {
+        let mut phone_told = true;
+        loop {
+            let now = Instant::now();
+            let enabled = settings.get().pedal.enabled;
+            self.keeper.set_enabled(enabled, now.into_std());
+            let state = *phone.borrow_and_update();
+            let busy = self.calm.is_busy(self.bluetooth, state, now.into_std());
+            self.keeper.set_busy(busy, now.into_std());
+            self.act(now);
+            let mut due = self.keeper.due().map(Instant::from_std);
+            // Only what may have to wait for the phone is worth waking up for.
+            let waits = !self.units.is_empty() || self.status.borrow().looking;
+            if busy && self.bluetooth && waits {
+                let next = now + LOOK_AT_PHONE;
+                due = Some(due.map_or(next, |due| due.min(next)));
+            }
+            let alarm = async {
+                match due {
+                    Some(due) => tokio::time::sleep_until(due).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = stop.wait() => return,
+                request = requests.recv() => match request {
+                    Some(request) => self.request(request).await,
+                    None => return,
+                },
+                Some((no, news)) = heard.recv() => self.heard(no, news),
+                () = settings.changed() => {}
+                changed = phone.changed(), if phone_told => phone_told = changed.is_ok(),
+                () = alarm => {}
+            }
+        }
+    }
+
+    fn heard(&mut self, no: u32, news: Heard) {
+        let wire = self.wire.as_ref();
+        let event = match news {
+            Heard::Bluetooth(on) => {
+                self.bluetooth = on;
+                Event::Bluetooth(on)
+            }
+            Heard::Seen {
+                address,
+                name,
+                strength,
+            } => Event::Seen {
+                likely: wire.map_or_else(|| looks_like_a_unit(&name), |w| w.is_likely(&name)),
+                address,
+                name,
+                strength,
+            },
+            Heard::Connected => {
+                tracing::info!("the pedal unit is connected");
+                Event::Connected(no)
+            }
+            Heard::Failed(why) => {
+                tracing::debug!(?why, "the pedal unit was not reached");
+                Event::Failed(no, why)
+            }
+            Heard::Lost => {
+                tracing::info!("the pedal unit is gone");
+                Event::Lost(no)
+            }
+            Heard::Message { from, bytes } => {
+                let news = wire.map(|w| w.decode(&from, &bytes)).unwrap_or_default();
+                if news.is_empty() {
+                    // Its length helps to find out more; its content may be private.
+                    tracing::debug!(len = bytes.len(), "a message of the pedal unit is unknown");
+                }
+                Event::News(no, news)
+            }
+            Heard::NotSent => Event::NotSent(no),
+        };
+        self.keeper.event(event, Instant::now().into_std());
+    }
+
+    /// Does what the keeper wants, and shows the state.
+    fn act(&mut self, now: Instant) {
+        let mut settled = Vec::new();
+        loop {
+            let acts = self.keeper.take_acts();
+            if acts.is_empty() {
+                break;
+            }
+            for act in acts {
+                let job = match act {
+                    Act::Scan(on) => Job::Scan(on),
+                    Act::Connect { address, no } => Job::Connect {
+                        address,
+                        no,
+                        places: self.wire.as_ref().map(|w| w.places()).unwrap_or_default(),
+                    },
+                    Act::Disconnect(no) => Job::Disconnect(no),
+                    Act::Prove(no) => match self.proof() {
+                        Some(packet) => Job::Write { no, packet },
+                        None => continue,
+                    },
+                    Act::Send(no, order) => match self.packet(order) {
+                        Some(packet) => {
+                            tracing::info!(?order, "asking the pedal unit");
+                            Job::Write { no, packet }
+                        }
+                        None => {
+                            self.keeper.event(Event::NotSent(no), now.into_std());
+                            continue;
+                        }
+                    },
+                    Act::Settled { ticket, result } => {
+                        settled.push((ticket, result));
+                        continue;
+                    }
+                };
+                // Without a radio Bluetooth is never on, and nothing gets here.
+                let _ = self.jobs.send(job);
+            }
+        }
+        let units = &self.units;
+        let mut status = self.keeper.status(|address| units.has(address));
+        status.units = units.shown();
+        self.status.send_if_modified(|old| {
+            let changed = *old != status;
+            if changed {
+                old.clone_from(&status);
+            }
+            changed
+        });
+        for (ticket, result) in settled {
+            if let Err(e) = &result {
+                tracing::info!(error = %e, "a wish for the pedal unit was not fulfilled");
+            }
+            if let Some(reply) = self.waiting.remove(&ticket) {
+                let _ = reply.send(result.map(|()| status.clone()));
+            }
+        }
+    }
+
+    fn proof(&self) -> Option<Packet> {
+        self.wire.as_ref()?.proof(self.units.serial()?)
+    }
+
+    fn packet(&self, order: Order) -> Option<Packet> {
+        self.wire.as_ref()?.encode(order)
+    }
+
+    async fn request(&mut self, request: Request) {
+        match request {
+            Request::Change(ask, reply) => match self.keeper.ask(ask, Instant::now().into_std()) {
+                Ok(ticket) => {
+                    self.waiting.insert(ticket, reply);
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                }
+            },
+            Request::Command(command, reply) => {
+                let done = self.command(command).await;
+                // The answer must not come before the state it speaks of.
+                self.act(Instant::now());
+                let _ = reply.send(done);
+            }
+        }
+    }
+
+    async fn command(&mut self, command: PedalCommand) -> ServiceResult<()> {
+        let now = Instant::now().into_std();
+        let mut ask = Ask::default();
+        match command {
+            PedalCommand::SetMode { mode } => ask.mode = Some(mode),
+            PedalCommand::SetLevel { level } => ask.level = Some(PedalLevelWish::To(level)),
+            PedalCommand::StepLevel { by } => ask.level = Some(PedalLevelWish::By(by)),
+            PedalCommand::Apply { favourite } => {
+                ask.mode = Some(favourite.mode);
+                ask.level = Some(PedalLevelWish::To(favourite.level));
+            }
+            PedalCommand::SetBrightness { step } => ask.brightness = Some(step),
+            PedalCommand::SetControlLock { locked } => ask.control_lock = Some(locked),
+            PedalCommand::Look { on } => return self.keeper.look(on, now),
+            PedalCommand::Add {
+                found,
+                serial,
+                name,
+            } => {
+                let address = self.keeper.found_address(found);
+                let address = address.ok_or_else(|| {
+                    ServiceError::not_found("this unit is no longer in the list; look for it again")
+                })?;
+                self.units.add(address, serial, &name)?;
+                let _ = self.keeper.look(false, now);
+                self.keeper.use_unit(self.units.address(), now);
+                return self.save().await;
+            }
+            PedalCommand::Use { id } => {
+                let before = self.units.address();
+                self.units.choose(id)?;
+                return self.changed_unit(before).await;
+            }
+            PedalCommand::Remove { id } => {
+                let before = self.units.address();
+                self.units.remove(id)?;
+                return self.changed_unit(before).await;
+            }
+            PedalCommand::Rename { id, name } => {
+                self.units.rename(id, &name)?;
+                return self.save().await;
+            }
+            PedalCommand::AddFavourite { favourite } => {
+                self.units.add_favourite(favourite)?;
+                return self.save().await;
+            }
+            PedalCommand::RemoveFavourite { favourite } => {
+                self.units.remove_favourite(favourite)?;
+                return self.save().await;
+            }
+            PedalCommand::NameMode { mode, name } => {
+                self.units.name_mode(mode, name.as_deref())?;
+                return self.save().await;
+            }
+        }
+        self.keeper.ask(ask, now).map(|_| ())
+    }
+
+    async fn changed_unit(&mut self, before: Option<Address>) -> ServiceResult<()> {
+        let after = self.units.address();
+        if after != before {
+            let now = Instant::now().into_std();
+            self.keeper.use_unit(after, now);
+        }
+        self.save().await
+    }
+
+    async fn save(&self) -> ServiceResult<()> {
+        let (units, path) = (self.units.clone(), self.path.clone());
+        let saved = tokio::task::spawn_blocking(move || units.save(&path)).await;
+        match saved {
+            Ok(Ok(())) => Ok(()),
+            failed => {
+                if let Ok(Err(e)) = failed {
+                    tracing::warn!(error = %e, "the pedal units were not saved");
+                }
+                Err(ServiceError::Backend(
+                    "the change is lost at the next start".into(),
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

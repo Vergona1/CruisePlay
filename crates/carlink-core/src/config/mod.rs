@@ -33,9 +33,9 @@ pub use link::{
 pub use services::{
     AppsConfig, CaptureBackend, DistanceUnit, EncoderBackend, GeocoderConfig, GeocoderProvider,
     GpsdConfig, HttpConfig, LinkExpansionConfig, MapQuality, MediaConfig, MockLocationMethod,
-    NavConfig, NavControlConfig, ObdConfig, PhoneConfig, ShellConfig, ShellLook, SpotifyConfig,
-    StarlinkConfig, TelephonyBackend, TemperatureUnit, ThemeMode, VehicleConfig, WaydroidConfig,
-    YouTubeConfig,
+    NavConfig, NavControlConfig, ObdConfig, PedalConfig, PhoneConfig, ShellConfig, ShellLook,
+    SpotifyConfig, StarlinkConfig, TelephonyBackend, TemperatureUnit, ThemeMode, VehicleConfig,
+    WaydroidConfig, YouTubeConfig,
 };
 
 use crate::error::CoreError;
@@ -94,6 +94,8 @@ pub struct Config {
     pub http: HttpConfig,
     /// Bluetooth phone.
     pub phone: PhoneConfig,
+    /// The throttle controller at the gas pedal.
+    pub pedal: PedalConfig,
     /// Vehicle data.
     pub vehicle: VehicleConfig,
     /// Voice assistant.

@@ -405,6 +405,10 @@ bridge_audio = true
 hfp_input_node_pattern = ""
 hfp_output_node_pattern = ""
 
+[pedal]
+enabled = false
+units_path = "/var/lib/carlink/pedal.json"
+
 [vehicle]
 stale_after_ms = 5000
 max_age_ms = 10000
@@ -551,6 +555,10 @@ timeouts_ms = [
     [
     "open_app",
     30000,
+],
+    [
+    "pedal_mode",
+    12000,
 ],
     [
     "restart_app",

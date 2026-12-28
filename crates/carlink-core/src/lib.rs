@@ -15,6 +15,7 @@
 //! * [`music`]: what the music player can do beyond playing.
 //! * [`google`]: what of the owner's Google account is closed to everybody in the truck.
 //! * [`starlink`]: the state of the Starlink dish as the shell shows it.
+//! * [`pedal`]: the throttle controller as the shell shows it, and its commands.
 //! * [`services`]: the object-safe traits that decouple the crates.
 //! * [`intro`]: the start intro, and the name it greets.
 //! * [`ipc`]: daemon <-> shell messages (JSON lines on 127.0.0.1).
@@ -49,6 +50,7 @@ pub mod media;
 pub mod music;
 pub mod nav;
 pub mod patience;
+pub mod pedal;
 pub mod pictures;
 pub mod routine;
 pub mod secret;
@@ -89,6 +91,10 @@ pub use music::{
 pub use nav::{
     Destination, DestinationSource, FuelQuery, GeoPoint, NavAction, NavApp, NavDelivery,
     NavOutcome, NavRequest, NavStatus, Place, PlaceQuery, PlaceSuggestion,
+};
+pub use pedal::{
+    PedalAbilities, PedalAsked, PedalCommand, PedalControl, PedalFavourite, PedalFound, PedalLevel,
+    PedalLevelWish, PedalLink, PedalMode, PedalProof, PedalSerial, PedalStatus, PedalUnit,
 };
 pub use secret::Secret;
 pub use services::{

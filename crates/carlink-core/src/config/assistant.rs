@@ -451,6 +451,8 @@ const TOOL_TIMEOUTS_MS: &[(&str, u64)] = &[
     ("navigate", 30_000),
     ("cancel_navigation", 30_000),
     ("open_app", 30_000),
+    // A connection that is just coming up, and then the answer of the unit.
+    ("pedal_mode", 12_000),
     // It opens the app again, and its route.
     ("restart_app", 60_000),
     ("add_stop", 40_000),

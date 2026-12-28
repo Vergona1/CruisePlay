@@ -621,6 +621,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "carlink-pedal"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "carlink-core",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zbus 6.8.0",
+]
+
+[[package]]
 name = "carlink-phone"
 version = "0.1.0"
 dependencies = [
@@ -711,6 +726,7 @@ dependencies = [
  "carlink-core",
  "carlink-iap2",
  "carlink-media",
+ "carlink-pedal",
  "carlink-phone",
  "carlink-usb",
  "carlink-vehicle",
