@@ -70,6 +70,8 @@ Every library crate depends on `carlink-core` only, and `carlinkd` joins them. T
 | What did the car send? | `carlink-airplay/src/channel.rs`, `handle` |
 | Who owns the screen or the sound? | `carlink-airplay/src/modes.rs` |
 | When may turns go to the car's own displays? | `carlinkd/src/directions.rs` |
+| How does the lock speak to the pedal unit? | `carlink-pedal/src/lock.rs`, `keeper.rs` |
+| Which files are kept in two copies? | `carlink-core/src/pair.rs` |
 | When may the pedal be locked, and what is shut then? | `carlinkd/src/lock/mod.rs`, `lock/people.rs` |
 | What comes back after a start? | `carlinkd/src/resume.rs`, the intro in `intro.rs` |
 | Which lists does the iPhone give, and when is it asked again? | `carlink-phone/src/pbap.rs` |

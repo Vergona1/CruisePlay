@@ -440,6 +440,8 @@ This also opens CruisePlay when the locked pedal unit is broken, was taken out o
 `open_without_unit = true` below `[pedal_lock]` in `/etc/carlink/carlink.toml` the right PIN offers "Open without the pedal" in
 that case. It has to be set before.
 
+A unit that was locked stays under "My devices" after that and cannot be removed: remove the PIN first, then the unit.
+
 Were the files of the lock damaged, the pedal still gets its own curve back, for that is in a file of its own. Is that lost too, it
 gets a plain curve, and the screen says so.
 

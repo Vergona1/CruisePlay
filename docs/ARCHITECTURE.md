@@ -771,7 +771,8 @@ What follows:
 
 The owner can lock the throttle controller at the gas pedal, so that the truck does not drive away, and unlock it with
 a PIN. **State today: all of this is CODE with a made-up unit.** Whether his unit can be locked, and with which
-message, is not known. Until somebody attaches a real `LockUnit` the ability is `Unknown` and locking is refused.
+message, is not known. `carlink-pedal/src/lock.rs` is the `LockUnit` that `carlinkd` attaches. For a real unit its ability is `Unknown`
+while `wire::real()` gives nothing, so locking is refused. With `--simulate` it locks the made-up unit, and the screen says "Simulated".
 The page is drawn in `carlink-shell/src/ui/lock.rs`, tested with a made-up unit and not seen in the truck
 ([how it looks](design/STYLEGUIDE.md#13b-the-pedal-lock)). While `shut` holds the shell draws nothing else, closes what was open, and sends
 only what the daemon still hears. `ShellApp::open_pedal_lock()` leads to its page in the settings from any screen, and
@@ -792,11 +793,14 @@ read and write a curve. Who fills it in has to count each word of the unit about
 | With a curve | the present one is read and kept in both files first. Once for each unit a slightly softer one is written, read, and the own one put back and read; without this mark no lock, and none for a unit without `plain` |
 | A trial that broke off | the status says it (`LockNote::TrialCurve`). In P the own curve goes back by itself, but only when the curve of the trial is what the unit has; three tries while it is there. "Put back" in the settings does it in any case |
 | The curve is lost | the page says so. After the right PIN or the reset by the card the unit gets its plain curve, and the owner is told |
+| Nothing in between | `LockHold` tells `carlink-pedal` what the lock wants. While it is at work or CruisePlay is shut every `PedalCommand` and the assistant's `pedal_mode` are refused, and a wish that waited is dropped |
+| The unit is found again | while CruisePlay is shut the locked unit is searched for by itself, also beside music from the phone and with `pedal.enabled` off. A call goes first, but not after the right PIN |
+| The unit stays in the list | a unit that is or may be locked cannot be removed, also after it was opened without it: then remove the PIN first. One with the curve of a trial goes only after the page has said so (`Remove { with_trial }`). Its kept curve goes with it, and no number is given twice |
 | Unlocking | in any gear. The unit is told each second or so for 2 min, or until the page is left, and only its own word opens the screen |
 | The locked unit is not here | broken, taken out or replaced: the page stays and says which it is. With `pedal_lock.open_without_unit = true` (**off by default, the owner decides**) the right PIN then also offers "Open without the pedal". It says that the pedal may be disabled, and when that unit comes back locked the page does too. It is not unlocked by itself then, for somebody else may sit there |
 | Locked by somebody else | without a PIN, and without a trace of one (damaged files, a reset), a unit that says "locked" does not shut CruisePlay: nobody could get in again. The settings and a notice say it. Setting a PIN makes it a lock like any other |
 | After a cut | "is being locked" is on the card before the message goes out. So the page is there from the first picture on, until the unit says that it works |
-| Files | `<data_dir>/pedal_lock.json` (PIN, tries, "is locked") and `pedal_curves.json` (own curves, written only when one changes), each with a `.copy.json` beside it, 0600, with a sum and a growing number; the higher number counts. The root helper keeps good copies of the curves, and **not** of the lock: an old one would give tries back |
+| Files | `<data_dir>/pedal_lock.json` (PIN, tries, "is locked") and `pedal_curves.json` (own curves, written only when one changes), each with a `.copy.json` beside it, 0600, with a sum and a growing number; the higher number counts. The list of units (`pedal.json`) is kept the same way (`carlink-core/src/pair.rs`); with both copies damaged the page of the pedal says so. The root helper keeps good copies of the curves and the list, and **not** of the lock: an old one would give tries back |
 
 What it does not do: somebody who has the card in his hands can try all PINs on another computer, or put the reset file there
 ([README](../deploy/README.md#forgotten-pin-of-the-pedal)). It protects against the one who sits in the truck.
@@ -817,6 +821,7 @@ What it does not do: somebody who has the card in his hands can try all PINs on 
 | the car's own displays | no song and no turn |
 | last drive | waits until it is open, and is not written over |
 | start intro | none: it greets by name |
+| pedal app | its page, its state and its commands are gone, for the screen program and the assistant |
 | CarPlay, USB, power, position | as always. Nothing of the start waits for the lock |
 
 ---
@@ -1493,7 +1498,8 @@ Linux only behind `cfg`; elsewhere `start` returns a `Phone` whose telephony ans
 pub fn start(deps: PedalDeps, stop: Shutdown) -> Pedal;   // never fails, never waits
 #[derive(Clone)] pub struct Pedal;                        // perform(PedalCommand), watch() -> PedalStatus
 #[async_trait] impl PedalControl for Pedal { /* status(), change(mode, level): Ok only when the unit confirmed */ }
-pub trait Wire { /* the bytes of the unit; wire::real() is None: not known yet */ }
+#[async_trait] impl LockUnit for Pedal { /* for the pedal lock, 3.11 */ }
+pub trait Wire { /* the bytes of the unit; wire::real() is None: not known yet. Lock and curves are optional */ }
 pub trait Radio { /* linux::Bluez, or made_up::MadeUpUnit */ }
 ```
 
@@ -1814,7 +1820,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 | `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules, `suggest_places = true`, `look_up_streets = false`; `.control`: operating the apps by voice (`enabled`), `turns = true` (reading the next turn), corrected Waze labels (`waze_labels`), `diagnostic` |
 | `[http]` | apps | interface / bind address, port 8787, hostname, pairing code TTL and lockout, token store, rate limits, body limits |
 | `[phone]` | phone | backend (`auto`, `pipewire_telephony`, `ofono`), adapter, `alias = "CruisePlay"`, pairing timeout, `bluetooth`, `bluetooth_with_car = false`, `auto_connect`, `play_audio` and `to_spotify` (switches in Settings), `music_buffer_ms`, PBAP and its refresh, ringtone, `bridge_audio`, `hfp_input_node_pattern` / `hfp_output_node_pattern` |
-| `[pedal]` | pedal | `enabled = false` (the switch in Settings > Vehicle; adding a unit switches it on), `units_path` (serial numbers, names and favourites, mode 0600) |
+| `[pedal]` | pedal | `enabled = false` (the switch in Settings > Vehicle; adding a unit switches it on), `units_path` (serial numbers, names and favourites, mode 0600, with a `.copy.json` beside it) |
 | `[vehicle]`, `.obd`, `.gpsd` | vehicle | staleness, tank size, default consumption, range estimate, low-range threshold, iAP2 unit knobs (`iap2_range_unit`, `iap2_temperature_divisor`, `iap2_temperature_unit`), NMEA FIFO, ELM327 device / baud / protocol / intervals (`engine_off_interval_ms`) / extra PIDs, gpsd address |
 | `[assistant]`, `.pricing`, `.transcription`, `.vad`, `.responses`, `.tts`, `.live`, `.realtime`, `.tools` | assistant | `backend = "live"` (or `pipeline`), `daily_budget_usd`, `usage_path` and the prices behind the estimate, `.live`: URL, model, voice, `speech_eagerness`, `start_timeout_ms`, `fallback_to_pipeline`, `hold_reply_until_quiet`; `api_key_file`, `allowed_hosts`, sample rate, half duplex, timers; transcription model `gpt-live-transcribe` and its WebSocket URL, delay, languages, keywords; local VAD (`end_silence_ms = 2000`); Responses model `gpt-6-luna`, URL, reasoning effort, web search, tool rounds, instructions; TTS mode, voice, models and URLs; Realtime back end (not implemented); tool timeouts, call confirmation, disabled tools |
 | `[mcp]` | assistant | optional loopback HTTP transport for the tool server |

@@ -24,7 +24,13 @@ depend on another one, and so that the rules can be tested without Bluetooth.
    2 minutes apart. While music from the phone plays over the same radio no search begins by itself; the page, its
    button and a spoken wish start one.
 8. Bluetooth is never switched here. Away from the car it is off, and this waits.
-9. The motion of the vehicle plays no part.
+9. The motion of the vehicle plays no part. The one exception, that the pedal is **locked** only in Park, is in the
+   [pedal lock](../../docs/ARCHITECTURE.md#311-the-pedal-lock) and not here.
+10. An order of the lock goes out alone, over the connection of that moment, or never. Its permission is asked directly
+    before the write. After it the unit is asked whether it is locked, and only that answer counts. Without a
+    connection it is unknown.
+11. While CruisePlay is shut nothing but unlocking goes to the unit, and the locked unit is searched for by itself, also
+    beside music.
 
 ## Files
 
@@ -33,14 +39,15 @@ depend on another one, and so that the rules can be tested without Bluetooth.
 | `keeper.rs` | The rules, without input or output: time and events in, acts out |
 | `wire.rs` | `Wire`: the open place for the bytes |
 | `made_up.rs` | A made-up unit with made-up bytes. Nothing in it says anything about a real one |
-| `units.rs` | The added units, kept in `pedal.units_path` with mode 0600 |
+| `lock.rs` | The unit as the pedal lock sees it (`LockUnit`) |
+| `units.rs` | The added units, kept in `pedal.units_path` and a `.copy.json` beside it with mode 0600 |
 | `calm.rs` | When the radio belongs to the phone |
 | `writes.rs` | What waits to be written, and when it is too late |
 | `service.rs` | `start`, `Pedal`, the `Radio` trait |
 | `linux/` | BlueZ as a GATT client, and the read-only look |
 | `capture.rs` | Reads recorded Bluetooth logs |
 
-The serial number and the address of a unit stand only in the 0600 file. They are never logged or sent to the
+The serial number and the address of a unit stand only in the 0600 files. They are never logged or sent to the
 screen, and removing the unit deletes them together with its name, favourites and names of modes.
 
 ## Finding the commands
@@ -73,6 +80,7 @@ other devices: they stay outside of the repository.
 | `Wire::proof` | Is the serial number sent to the unit at all, and how? Until that is known it is only checked for six digits |
 | `Wire::is_likely` | Which name does a unit send out? |
 | `Wire::abilities` | Can it set the brightness of its lights and lock its buttons? The page shows these only then |
+| `Wire::anti_theft`, `Wire::curves`, `Wire::ask_lock` | Can it be locked, how, and does it say whether it is? Empty: "not known", and nothing is locked. `has_no_lock` is for a unit that certainly cannot. A function that the maker sells is used only if the unit allows it by itself |
 | `linux/mod.rs` | Does it want a Bluetooth pairing? Nothing is paired now |
 | `linux/mod.rs` | ASSUMED: BlueZ gives up an order that hangs when the connection is ended. How long that takes was not measured |
 | `linux/mod.rs` | ASSUMED: BlueZ lets a new start of the daemon go on with a connection that the last one left |
@@ -80,8 +88,8 @@ other devices: they stay outside of the repository.
 
 Its page and all that it can show: [style guide, 9b](../../docs/design/STYLEGUIDE.md#9b-pedal).
 
-Not here on purpose: anti-theft (it takes the gas pedal away), curves of one's own, and updates of the
-unit's software.
+Not here on purpose: a page for curves of one's own, and updates of the unit's software. Curves are read and written
+only for the lock. The made-up unit can be locked, so that the lock can be tried out; that says nothing about a real one.
 
 ## Tests
 

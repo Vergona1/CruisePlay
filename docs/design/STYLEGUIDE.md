@@ -543,7 +543,10 @@ The ground, the light letters and the thin lines are those of [Starlink](#9a-sta
   digits are in no log. Too few of them: how many are missing is said at once.
 - Every page behind the first has Back and a cross; the cross leads to the first page. Until there is a unit there is
   no such page, so the cross is not there, and "Add a device" is the first page.
-- The lights and the control lock of the unit are listed only when its commands can do them.
+- The lights and the control lock of the unit are listed only when its commands can do them. "Pedal lock" is always
+  there with its state in a word, and leads to [its page](#13b-the-pedal-lock); Back leads to the options again. With all seven rows the list just fits.
+- **My devices:** a unit that is or may be locked says so, and "Remove" is only an outline that takes no tap. One that may still
+  have the curve of a trial says that before the second tap.
 - **What moves**: the curve and its colour glide for 300 ms, the mark of the mode comes from 48 px away at most. With less
   motion both are there at once.
 
