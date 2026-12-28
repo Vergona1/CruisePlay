@@ -253,12 +253,13 @@ picture in picture. With `quiet_apps = false` under `[apps.waydroid]` and a rest
 are again as they were before `carlinkd` first changed them, also when you had switched them off
 yourself. What you change in Android while `quiet_apps` is on is not kept.
 
-**The Google account.** Nobody in the truck can open the mail, files, photos, calendar, contacts or account
-page of the Google account that is signed in for Google Play and YouTube. Gmail, Drive, Chrome, the Google
-app and others are switched off in Android, and the browser refuses the sites of Google. To open them for
+**The Google account.** The apps and websites of Google that show the mail, files, photos, calendar, contacts or
+account page of the account that is signed in for Google Play and YouTube stay closed for everybody in the truck.
+Gmail, Drive, Chrome, the Google app and others are switched off in Android, and the browser refuses the sites of
+Google. Google Play stays open: another mail program that somebody installs there is not stopped. To open all for
 everybody, set `google_account = "shared"` under `[apps]`, run `sudo bash deploy/install.sh --steps browser`
 and restart the Pi. What this does not cover, and why a Google account of its own for the truck is better:
-[README of carlink-apps](../crates/carlink-apps/README.md#the-google-account-of-the-owner).
+[README of carlink-apps](../crates/carlink-apps/README.md#what-this-does-not-cover).
 
 To see at home that the browser holds to it, with an empty profile that is signed in nowhere:
 

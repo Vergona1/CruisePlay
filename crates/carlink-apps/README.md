@@ -805,8 +805,11 @@ less than 5 s remain); the daemon waits 20 s for it.
 ## The Google account of the owner
 
 One Google account is signed in for Google Play and, if the owner did that, for YouTube. Everybody in the
-truck can touch the screen, so `google_account = "private"` (the default, under `[apps]`) keeps its mail,
-files, photos, calendar, contacts, passwords and account page closed for everybody. `"shared"` opens them.
+truck can touch the screen, so `google_account = "private"` (the default, under `[apps]`) closes the apps and
+the websites of Google that show its mail, files, photos, calendar, contacts, passwords and account page.
+`"shared"` opens them. **The account itself is not closed**: it stays signed in, and Google Play stays open for
+everybody. A mail program of another maker that somebody installs there may get at the mail
+([what is not covered](#what-this-does-not-cover)).
 There is no switch on the screen, and moving or parked makes no difference. Which app is closed is decided
 in one place, `may_open` in `carlink-core/src/google.rs`. All of this is CODE: it has not run on a Pi yet.
 
@@ -815,7 +818,9 @@ Chrome, the Google app and others) get no tile, and the launcher, the assistant 
 open them, nor their pages in Google Play. `carlink-intent private-apps on` also switches them off with
 `pm disable-user`, which is what "Disable" in Android's settings does: nothing is deleted. That happens
 after each start of Android, when one is new in the list of apps, and when one runs (looked at every 2 s),
-because Google Play lets anybody install or enable one and tap "Open". No app and no start waits for it. A
+because Google Play lets anybody install or enable one and tap "Open". No app and no start waits for it. An app
+that Android does not switch off is tried again after 5 s, 30 s and then every 5 min; a new one at once. With a
+helper from before this, nothing is switched off, and the log has a warning at each start of Android. A
 note in Android's settings, `carlink_private_apps`, names those that we switched off, so that `"shared"`
 brings back these and not one that the owner had switched off himself.
 
@@ -830,14 +835,15 @@ What stops working: the Google app is where Android apps get their voice input f
 button in Google Maps may do nothing (ASSUMED). Buying something on YouTube and the help pages of Google
 do not open.
 
-**What this does not cover**
+### What this does not cover
 
+- **Google Play.** It has a tile, and `ACCOUNT_APPS` is a fixed list. Any other app that somebody installs there
+  and connects with the account is not stopped, for example another mail program: the account is on the device
+  already, so it may ask for no password (ASSUMED, not tried). Nor is another browser in which somebody signs in.
 - Pages that Google's own parts show inside an app: the account page in Google Play, Google Maps and
   Android's settings (Google Play services), and the saved places and the timeline in Google Maps. Android
   needs these parts, so they are never switched off.
 - YouTube itself: its history, playlists and subscriptions.
-- Another app that somebody installs and connects with the account, for example another mail program, or
-  another browser in which somebody signs in with the password.
 - Two or three seconds: an app that was just enabled in Google Play can be seen until it is switched off.
 - Somebody who takes the SD card, or who can sign in to the Pi. The card is not encrypted.
 

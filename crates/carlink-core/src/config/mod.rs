@@ -61,10 +61,11 @@ const REFERENCE_HEADER: &str = "\
 
 /// What the reference file says about the one key whose meaning nobody can guess.
 const GOOGLE_NOTE: &str = "\
-# \"private\": nobody in the truck can open the mail, files, photos, calendar, contacts or
-# account page of the Google account that is signed in for Google Play and YouTube.
-# \"shared\": everybody can. There is no switch for this on the screen. After a change:
-# sudo bash deploy/install.sh --steps browser, and restart the Pi.
+# \"private\": the apps and websites of Google with the mail, files, photos, calendar, contacts
+# or account page of the account that is signed in for Google Play and YouTube stay closed.
+# Google Play stays open: another mail program that somebody installs there is not stopped.
+# \"shared\": everybody can open all of it. There is no switch for this on the screen.
+# After a change: sudo bash deploy/install.sh --steps browser, and restart the Pi.
 ";
 
 /// The whole configuration.
