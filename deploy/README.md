@@ -425,7 +425,7 @@ sudo cruiseplay logs        # live log
 
 ### Forgotten PIN of the pedal
 
-The button on the pedal unit is the quick way (as its owner tells; not tried with CruisePlay). To set a new PIN:
+The button on the pedal unit may be a quick way (as its owner tells; **not tried**, do not rely on it). To set a new PIN:
 
 1. Take the SD card out and put it in a PC, or use the console of the Pi.
 2. On the small partition that a PC can read (`/boot/firmware` on the Pi) make a text file with the name
@@ -435,6 +435,13 @@ The button on the pedal unit is the quick way (as its owner tells; not tried wit
 4. Set a new PIN, and delete the file. It counts only once; for another reset change or write it again.
 
 Whoever has the card can do this. Without the card or the console nobody can.
+
+This also opens CruisePlay when the locked pedal unit is broken, was taken out or replaced: then the right PIN alone does not. With
+`open_without_unit = true` below `[pedal_lock]` in `/etc/carlink/carlink.toml` the right PIN offers "Open without the pedal" in
+that case. It has to be set before.
+
+Were the files of the lock damaged, the pedal still gets its own curve back, for that is in a file of its own. Is that lost too, it
+gets a plain curve, and the screen says so.
 
 ## What happens when something fails
 

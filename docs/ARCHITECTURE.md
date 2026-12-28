@@ -778,18 +778,25 @@ only what the daemon still hears. `ShellApp::open_pedal_lock()` leads to its pag
 `ShellApp::pedal_lock_says()` is the value for a row that leads there.
 
 **The lock is in the unit, not in the Pi.** It holds without the Pi too, and the button on the unit is a second way back (ASSUMED,
-as the owner tells it). `carlink-core/src/pedal_lock.rs` has the contract: `LockAbility`, the unit's own word `UnitLock`, lock, unlock, and
-read and write a curve. What the unit has not said is never shown as true, and there is no lock of the screen alone. No licence of the maker is worked around: what the unit does not allow counts as `None`.
+as the owner tells it: the screen says "try the button", and before locking it promises only the PIN). `carlink-core/src/pedal_lock.rs` has the contract: `LockAbility`, the unit's own word `UnitLock`, lock, unlock, and
+read and write a curve. Who fills it in has to count each word of the unit about its lock (`word`), also one that repeats the last, and to ask the unit for its state after each write. `plain` says that
+`unlock` works without a saved curve. What the unit has not said is never shown as true, and there is no lock of the screen alone. No licence of the maker is worked around: what the unit does not allow counts as `None`.
 
 | Rule | How |
 | --- | --- |
 | PIN | 4 to 8 digits, typed twice, changed or removed with the old one. PBKDF2-HMAC-SHA256 with a salt; the rounds are measured for 0.3 s when it is set, on a thread of its own. The time on a Pi 5 is not measured yet |
 | Wrong tries | five are free, the fifth begins 30 s, then 1 min, 5 min, 15 min, 1 h, 1 h ... A try is on the card before it is looked at. During a wait nothing is looked at or counted. No clock of the wall is asked: after a start the present wait begins again |
+| A wait that has ended | is noted on the card (`served`): the next start does not begin it again. The next wrong PIN still gets the next longer one |
 | Locking | hold the button, then the PIN within 60 s, with P told by the truck itself (iAP2 or CarPlay) at most 3 s ago and no speed. `MayWrite` asks again directly before the bytes go out and runs out after 5 s, so nothing is sent late. Not by voice, MCP, the web page (nor its finger on the screen), a start or a reconnect |
-| With a curve | the present one is read and kept in both files first. Once for each unit a slightly softer one is written, read, and the own one put back and read; without this mark no lock. A trial that broke off begins with the kept curve |
+| The unit's word after a write | only one that came after the write counts. Without it the pedal may be off: the page stays, unconfirmed. When the unit says "works" after the lock message, it is told once to work, and only its answer to that ends the matter |
+| With a curve | the present one is read and kept in both files first. Once for each unit a slightly softer one is written, read, and the own one put back and read; without this mark no lock, and none for a unit without `plain` |
+| A trial that broke off | the status says it (`LockNote::TrialCurve`). In P the own curve goes back by itself, but only when the curve of the trial is what the unit has; three tries while it is there. "Put back" in the settings does it in any case |
+| The curve is lost | the page says so. After the right PIN or the reset by the card the unit gets its plain curve, and the owner is told |
 | Unlocking | in any gear. The unit is told each second or so for 2 min, or until the page is left, and only its own word opens the screen |
+| The locked unit is not here | broken, taken out or replaced: the page stays and says which it is. With `pedal_lock.open_without_unit = true` (**off by default, the owner decides**) the right PIN then also offers "Open without the pedal". It says that the pedal may be disabled, and when that unit comes back locked the page does too. It is not unlocked by itself then, for somebody else may sit there |
+| Locked by somebody else | without a PIN, and without a trace of one (damaged files, a reset), a unit that says "locked" does not shut CruisePlay: nobody could get in again. The settings and a notice say it. Setting a PIN makes it a lock like any other |
 | After a cut | "is being locked" is on the card before the message goes out. So the page is there from the first picture on, until the unit says that it works |
-| Files | `<data_dir>/pedal_lock.json` and `pedal_lock.copy.json`, 0600, with a sum and a growing number; the higher number counts. They are **not** in the good copies of the root helper: an old one would give tries back |
+| Files | `<data_dir>/pedal_lock.json` (PIN, tries, "is locked") and `pedal_curves.json` (own curves, written only when one changes), each with a `.copy.json` beside it, 0600, with a sum and a growing number; the higher number counts. The root helper keeps good copies of the curves, and **not** of the lock: an old one would give tries back |
 
 What it does not do: somebody who has the card in his hands can try all PINs on another computer, or put the reset file there
 ([README](../deploy/README.md#forgotten-pin-of-the-pedal)). It protects against the one who sits in the truck.
@@ -798,7 +805,7 @@ What it does not do: somebody who has the card in his hands can try all PINs on 
 
 | Way | Answer |
 | --- | --- |
-| commands of the screen program | only `Hello`, `Ping`, unlocking, and "home is in front"; also those that waited in a queue |
+| commands of the screen program | only `Hello`, `Ping`, unlocking, opening without the unit, and "home is in front"; also those that waited in a queue |
 | what the screen program gets | the lock status first, then link, sizes, day and night. Nothing with a name, a place or a song; late answers are dropped. All of it again when it opens |
 | finger on the screen | only while a screen of ours is in front; an app that comes to the front is sent back within a second |
 | voice button, dictation, assistant | not taken; a conversation that runs is ended |
@@ -1796,6 +1803,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 |---|---|---|
 | `[general]` | all | `data_dir`, `runtime_dir`, `secrets_dir`, `enforce_secret_permissions`, `log_level`, `log_dir`, `units`, `locale`, `pick_up = true` (go on where the last drive stopped), `play_at_start = true` (the last song after each start of the car) |
 | `[safety]` | daemon, shell, assistant, apps | `allow_video_in_motion = true`, `allow_keyboard_in_motion = true`, `moving_threshold_mps` |
+| `[pedal_lock]` | daemon | `open_without_unit = false` ([3.11](#311-the-pedal-lock)) |
 | `[usb]`, `[usb.identity]`, `[usb.power]` | usb | identity (VID/PID/bcdDevice/strings/serial format and rotation), configfs paths, UDC and role-switch method/path, `uac1_*`, `hide_carplay`, `usbmux_mode_reply`, `unknown_vendor_out`, `role_switch_on_any_value`, all timers of spec 01 §8.4, when to present the phone again (`role_switch_quiet_ms = 3000`, `role_switch_grace_ms = 45000`), `ncm = "userspace" \| "kernel"`, TAP name, NCM alt-setting delay and NTB caps, `car_device_ids`, `reattach_wait_ms`, `reattach_max`, `transfer_retries`, `known_cars_path`, probe log and sampling, brown-out loop limit, `supply = "car_vbus" \| "car_vbus_holdup" \| "separate5v"` |
 | `[iap2]`, `[iap2.link]` | iap2 | `start_strategy = "reject_start_session" \| "modern"`, strategy persistence, `device_name = "CruisePlay"`, device UUID and its file, optional transport identifiers, the UNCONFIRMED protocol switches (`send_gate`, `auth_first`, `advertised_*`, `ack_session_mode`, `echo_detect_when_open`, `eak_without_unacked_is_fatal`, `challenge_ladder_rsa`), time update and offsets, location sentences, vehicle status request, fake battery, deadlines, link parameters, `guidance = true` (turns on the car's own displays), `guidance_demo = false`, trace switches |
 | `[carplay]`, `.identity`, `.video`, `.audio`, `.voice` | airplay | identity constants of spec 03 §13, `security_order`, `pairing_pin = "3939"`, pairing store, `start_trigger`, `setup_path`, `record_before_streams`, `initial_screen_sync`, `audio_sync_packets`, `view_areas`, `always_content_length`, `identity.name = "CruisePlay"`, forced size / fps / bitrate / keyframe interval / `extended_video_config = false`, RTP packet size, rate preferences, jitter, gesture and speech timers, `single_speech_mode` |

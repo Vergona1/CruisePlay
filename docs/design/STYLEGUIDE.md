@@ -667,7 +667,7 @@ calm, dark by day and by night, and shows nothing that tells something about the
 | Dots | 24 px, only for digits that were typed. Nothing says how long the PIN is, only "4 to 8 digits" where it is chosen |
 
 - **It never says more than the unit.** "Pedal disabled" needs its word. Without one the page says "CruisePlay locked" and
-  "The pedal may be disabled". "Unlocking" stays until the unit confirms. If it is silent, the sentence names the button on the unit.
+  "The pedal may be disabled". "Unlocking" stays until the unit confirms. If it is silent, or another unit is there, the sentence says which, and at most "try the button on the unit".
 - **The ring says what goes on.** Faint at rest. In a wait the bright part runs out from tick to tick, and the sentence has
   the time. While the unit is asked a light goes round in 2 s, for a minute at most. It fills green when it opens.
 - **A wrong PIN** shakes the dots for 433 ms, 20 px at first, in the colour of danger. No notice, no window.
@@ -676,7 +676,7 @@ calm, dark by day and by night, and shows nothing that tells something about the
 - `reduce_motion`: a fade of 200 ms, no shake, an even ring in place of the moving light.
 - **No digit in a log, in `Debug` or in a text for accessibility.** The digits that were typed are wiped.
 - **Settings > Pedal lock** has the state of the unit, the PIN, and the button that is held for 1.2 s. When it cannot be
-  used it is faint, and the sentence below says why. These pages follow day and night. A made-up unit is always called "Simulated".
+  used it is faint, and the sentence below says why. "Locking…" stands on it only while the pedal is being locked, never during a trial. These pages follow day and night. A made-up unit is always called "Simulated".
 - To look at it: screens `lock`, `pedal-lock` and those with their endings of the example `snapshot`, and
   `lock-film` with `SNAPSHOT_FILM=250`.
 
