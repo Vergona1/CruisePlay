@@ -38,7 +38,9 @@ use crate::settings::Settings;
 use crate::tasks::Tasks;
 use crate::watch::Sources;
 use crate::wifi::{self, Wifi};
-use crate::{audio, calls, flush, input, ipc, link, setup, shell, simulate, watch, watchdog};
+use crate::{
+    audio, calls, flush, input, ipc, link, pedal, setup, shell, simulate, watch, watchdog,
+};
 
 /// Longest wait for the USB side to give the port back. systemd allows 15 s
 /// for the whole stop.
@@ -384,6 +386,18 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         Err(e) => return Err(give_up(&stop, usb, vec![carplay_task], e).await),
     };
 
+    let pedal = pedal::start(
+        &settings,
+        &phone.telephony,
+        &phone.bluetooth,
+        options.simulate,
+        &shutdown,
+    );
+    let (screen, unit, stop_rx) = (hub.clone(), pedal.clone(), shutdown.clone());
+    restarting("pedal state", &shutdown, move || {
+        pedal::show(screen.clone(), unit.clone(), stop_rx.clone())
+    });
+
     let sound = PhoneSound::new(phone_sound::Deps {
         hub: hub.clone(),
         phone: phone.music.clone(),
@@ -427,6 +441,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         launcher: apps.launcher.clone(),
         vehicle: vehicle_bus.clone(),
         events: events.clone(),
+        pedal: Some(Arc::new(pedal.clone())),
     };
     let assistant_task = tokio::spawn(run_assistant(
         settings.watch(),
@@ -444,6 +459,8 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
                 telephony: phone.telephony.clone(),
                 launcher: apps.launcher.clone(),
                 vehicle: vehicle_bus.clone(),
+                // Only a tap and the voice of somebody in the vehicle change the unit.
+                pedal: None,
             },
         );
         let (tools, cfg, stop) = (Arc::new(tools), cfg.clone(), shutdown.clone());
@@ -693,6 +710,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         spotify: apps.spotify,
         android: apps.android,
         wifi,
+        pedal,
         places,
         directions: directions.clone(),
         removed,

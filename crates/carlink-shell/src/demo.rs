@@ -766,6 +766,8 @@ impl FakeDaemon {
             ShellCommand::Pairing(cmd) => self.pairing_cmd(cmd),
             ShellCommand::Wifi(cmd) => self.wifi_cmd(cmd),
             ShellCommand::Routine(cmd) => self.routine_cmd(cmd),
+            // The demo has no unit; the simulator of the daemon has a made-up one.
+            ShellCommand::Pedal(_) => {}
             ShellCommand::Assistant { start } => {
                 if start {
                     self.assistant_active = true;

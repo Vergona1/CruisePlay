@@ -15,9 +15,9 @@ use carlink_core::vehicle::{MotionState, VehicleState};
 use carlink_core::{
     AndroidStatus, AppId, AppInfo, AssistantUiState, CallKind, CallState, CallStatus, Contact,
     Destination, DictationPhase, DictationState, DisplayInfo, LinkStatus, MusicItem, MusicPage,
-    NavOutcome, NavStatus, NowPlaying, PhoneLists, Place, PlaceSuggestion, ServiceError,
-    ShellEvent, SpotifyStatus, StarlinkHistory, StarlinkMap, StarlinkStatus, TextField, ToastLevel,
-    VideoItem, VideoStatus,
+    NavOutcome, NavStatus, NowPlaying, PedalStatus, PhoneLists, Place, PlaceSuggestion,
+    ServiceError, ShellEvent, SpotifyStatus, StarlinkHistory, StarlinkMap, StarlinkStatus,
+    TextField, ToastLevel, VideoItem, VideoStatus,
 };
 
 use crate::music_pages::{MusicPages, PageKey};
@@ -330,6 +330,8 @@ pub struct ShellState {
     pub starlink_history: StarlinkHistory,
     /// Its map of the sky. Empty while nothing is known.
     pub starlink_map: StarlinkMap,
+    /// The throttle controller at the gas pedal.
+    pub pedal: PedalStatus,
     /// Latest YouTube search results.
     pub video_results: Vec<VideoItem>,
     /// The newest search was answered without a video.
@@ -429,6 +431,7 @@ impl Default for ShellState {
             starlink: StarlinkStatus::default(),
             starlink_history: StarlinkHistory::default(),
             starlink_map: StarlinkMap::default(),
+            pedal: PedalStatus::default(),
             video_results: Vec::new(),
             no_videos: false,
             call: CallState::default(),
@@ -626,6 +629,7 @@ impl ShellState {
             ShellEvent::Starlink(status) => self.starlink = status,
             ShellEvent::StarlinkHistory(history) => self.starlink_history = history,
             ShellEvent::StarlinkMap(map) => self.starlink_map = map,
+            ShellEvent::Pedal(status) => self.pedal = status,
             ShellEvent::VideoResults { request_id, items } => {
                 if self.expected.videos == Some(request_id) {
                     self.expected.videos = None;

@@ -25,7 +25,10 @@ use carlink_core::services::{AppLauncher, MusicPlayer, Navigator, Telephony, Vid
 use carlink_core::shutdown::ShutdownHandle;
 use carlink_core::time::Stamp;
 use carlink_core::vehicle::{DataSource, VehicleBus, VehicleReading, VehicleSample};
-use carlink_core::{AppId, ServiceError, ServiceResult};
+use carlink_core::{
+    AppId, PedalControl, PedalLevelWish, PedalLink, PedalMode, PedalStatus, PedalUnit,
+    ServiceError, ServiceResult,
+};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -478,6 +481,101 @@ fn rig(cfg: Config, slow_music: bool) -> Rig {
 }
 
 fn rig_with(cfg: Config, music: FakeMusic) -> Rig {
+    rig_and_pedal(cfg, music, FakePedal::default())
+}
+
+/// A pedal unit that takes every wish, or is away.
+#[derive(Default)]
+struct FakePedal(Mutex<PedalStatus>);
+
+#[async_trait]
+impl PedalControl for FakePedal {
+    fn status(&self) -> PedalStatus {
+        self.0.lock().unwrap().clone()
+    }
+
+    async fn change(
+        &self,
+        mode: Option<PedalMode>,
+        level: Option<PedalLevelWish>,
+    ) -> ServiceResult<PedalStatus> {
+        let mut status = self.0.lock().unwrap();
+        if status.link != PedalLink::Ready {
+            return Err(ServiceError::unavailable("the unit is away"));
+        }
+        status.mode = mode.or(status.mode);
+        let before = status.level.unwrap_or_default();
+        status.level = Some(match level {
+            Some(PedalLevelWish::To(to)) => to,
+            Some(PedalLevelWish::By(by)) => before.step(by),
+            None => before,
+        });
+        Ok(status.clone())
+    }
+}
+
+fn pedal_unit(link: PedalLink) -> FakePedal {
+    FakePedal(Mutex::new(PedalStatus {
+        link,
+        mode: Some(PedalMode::City),
+        units: vec![PedalUnit {
+            id: 1,
+            name: "Truck".into(),
+            in_use: true,
+            favourites: Vec::new(),
+            mode_names: [(PedalMode::Eco, "Snow".to_owned())].into(),
+        }],
+        ..PedalStatus::default()
+    }))
+}
+
+#[tokio::test]
+async fn the_pedal_unit_is_set_by_voice_only_when_there_is_one() {
+    let offered = |tools: &CarTools| tools.defs().iter().any(|d| d.name == "pedal_mode");
+    let none = rig(Config::default(), false);
+    assert!(!offered(&none.tools));
+    let with = |link| rig_and_pedal(Config::default(), FakeMusic::default(), pedal_unit(link));
+
+    let r = with(PedalLink::Ready);
+    assert!(offered(&r.tools));
+    assert!(!offered(&r.immediate), "not for clients on the network");
+    let schema = r.tools.defs().iter().find(|d| d.name == "pedal_mode");
+    assert!(schema.unwrap().input_schema.to_string().contains("Snow"));
+    let call = async |args: Value| r.tools.invoke("pedal_mode", &args).await;
+    let done = call(json!({"mode": "sport_plus", "more_sensitive": 1})).await;
+    assert_eq!(done["mode"], json!("Sport+"), "{done}");
+    assert_eq!(
+        (&done["changed"], &done["level"]),
+        (&json!(true), &json!(1))
+    );
+    let done = call(json!({"mode": "eco", "level": -2})).await;
+    assert_eq!(
+        (&done["mode"], &done["level"]),
+        (&json!("Snow"), &json!(-2))
+    );
+    let told = call(json!({})).await;
+    assert_eq!(
+        (&told["changed"], &told["mode"]),
+        (&json!(false), &json!("Snow"))
+    );
+    for bad in [
+        json!({"level": 5}),
+        json!({"level": 1, "more_sensitive": 1}),
+    ] {
+        assert_eq!(kind_of(&call(bad).await), "invalid_argument");
+    }
+
+    let away = with(PedalLink::Gone);
+    for args in [json!({}), json!({"mode": "sport"})] {
+        let told = away.tools.invoke("pedal_mode", &args).await;
+        assert_eq!(
+            (&told["ok"], kind_of(&told)),
+            (&json!(false), "unavailable")
+        );
+    }
+}
+
+fn rig_and_pedal(cfg: Config, music: FakeMusic, pedal: FakePedal) -> Rig {
     let settings = watch::Sender::new(Arc::new(cfg));
     let cfg = CurrentConfig::from(settings.subscribe());
     let music = Arc::new(music);
@@ -486,6 +584,7 @@ fn rig_with(cfg: Config, music: FakeMusic) -> Rig {
     let phone = Arc::new(FakePhone::new());
     let vehicle = VehicleBus::new(5_000);
     let nav = Arc::new(FakeNav::default());
+    let pedal = Arc::new(pedal);
     let deps = ToolDeps {
         navigator: Arc::clone(&nav) as Arc<dyn Navigator>,
         music: Arc::clone(&music) as Arc<dyn MusicPlayer>,
@@ -493,6 +592,7 @@ fn rig_with(cfg: Config, music: FakeMusic) -> Rig {
         telephony: Arc::clone(&phone) as Arc<dyn Telephony>,
         launcher: Arc::clone(&launcher) as Arc<dyn AppLauncher>,
         vehicle: vehicle.clone(),
+        pedal: Some(Arc::clone(&pedal) as Arc<dyn PedalControl>),
     };
     Rig {
         tools: Arc::new(CarTools::new(cfg.clone(), deps.clone())),

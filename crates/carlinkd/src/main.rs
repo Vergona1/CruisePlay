@@ -17,6 +17,7 @@ mod link;
 mod logging;
 mod media;
 mod pair;
+mod pedal;
 mod phone_sound;
 mod places;
 mod relay;
@@ -69,6 +70,13 @@ struct Args {
     /// Pair a phone from this terminal; the daemon must be running.
     #[arg(long)]
     pair_phone: bool,
+    /// List the services of a pedal unit over Bluetooth. Writes nothing to it, and the
+    /// daemon may run. Only on the Pi, while Bluetooth is on.
+    #[arg(long)]
+    pedal_look: bool,
+    /// The same, with every device that is heard in the list.
+    #[arg(long)]
+    pedal_look_all: bool,
 }
 
 fn main() -> ExitCode {
@@ -118,6 +126,17 @@ fn start(args: Args) -> anyhow::Result<()> {
             .enable_all()
             .build()?
             .block_on(pair::run(&cfg.shell.ipc_addr));
+    }
+
+    if args.pedal_look || args.pedal_look_all {
+        let look = pedal::look(&cfg.phone.adapter, args.pedal_look_all);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let done = runtime.block_on(look);
+        // The question for the number may still wait for an answer.
+        runtime.shutdown_background();
+        return Ok(done?);
     }
 
     logging::init(&cfg.general.log_level);

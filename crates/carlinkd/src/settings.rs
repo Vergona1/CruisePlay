@@ -37,6 +37,9 @@ pub const GREET_NAME: &str = "shell.greet_name";
 /// after [`crate::directions`] has stopped them.
 pub const CAR_DIRECTIONS: &str = "iap2.guidance";
 
+/// Connect to the pedal unit. [`crate::pedal`] switches it with the first and the last unit.
+pub const PEDAL_ENABLED: &str = "pedal.enabled";
+
 type Saved = BTreeMap<String, Value>;
 
 /// Where a setting is kept.
@@ -82,6 +85,7 @@ fn apply(cfg: &mut Config, key: &str, value: &Value) -> ServiceResult<()> {
         "phone.auto_connect" => cfg.phone.auto_connect = typed(key, value)?,
         "phone.play_audio" => cfg.phone.play_audio = typed(key, value)?,
         "phone.to_spotify" => cfg.phone.to_spotify = typed(key, value)?,
+        PEDAL_ENABLED => cfg.pedal.enabled = typed(key, value)?,
         "shell.theme" => cfg.shell.theme = typed(key, value)?,
         "shell.app_size_pct" => cfg.shell.app_size_pct = typed::<u16>(key, value)?.clamp(50, 200),
         "shell.map_quality" => cfg.shell.map_quality = typed(key, value)?,

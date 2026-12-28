@@ -19,6 +19,7 @@ use carlink_core::ipc::{
     PairingCommand, SpotifyCommand, VideoCommand, decode_line, encode_line,
 };
 use carlink_core::nav::MapTurn;
+use carlink_core::pedal::PedalCommand;
 use carlink_core::routine::RoutineCommand;
 use carlink_core::wifi::WifiCommand;
 use carlink_core::{
@@ -27,6 +28,7 @@ use carlink_core::{
     ServiceResult, ShellCommand, ShellEvent, Shutdown, Telephony, ToastLevel, VideoPlayer,
     VoiceTrigger, contact_photo,
 };
+use carlink_pedal::Pedal;
 use carlink_phone::{BluetoothPairing, Phones};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
@@ -74,6 +76,7 @@ pub struct Services {
     /// Hears of the colours the owner chose.
     pub android: Arc<dyn AndroidHost>,
     pub wifi: Wifi,
+    pub pedal: Pedal,
     pub places: Arc<Places>,
     pub directions: Arc<Directions>,
     /// Told when the owner has removed something that has good copies.
@@ -263,6 +266,8 @@ enum Lane {
     Music,
     Video,
     Phone,
+    /// The pedal unit: the last of several quick taps has to win.
+    Pedal,
     /// Apps and Home: a newer tap replaces the one before.
     Front,
     /// Navigation and typing.
@@ -322,6 +327,7 @@ fn lane(command: &ShellCommand) -> Lane {
         C::Music(_) => Lane::Music,
         C::Video(_) => Lane::Video,
         C::Call(_) => Lane::Phone,
+        C::Pedal(_) => Lane::Pedal,
         C::Launch { .. } | C::RestartApp { .. } | C::GoHome => Lane::Front,
         C::Navigate { .. }
         | C::CancelNavigation
@@ -408,6 +414,7 @@ fn trouble(name: &str) -> &'static str {
         "call.read_lists" => "Could not ask the phone",
         "pairing" => "Pairing did not work",
         "wifi" => "Could not change the Wi-Fi",
+        "pedal" => "Could not change the pedal unit",
         "set_setting" => "Setting not saved",
         music if music.starts_with("music.") => "Could not control the music",
         video if video.starts_with("video.") => "Could not control the video",
@@ -507,6 +514,7 @@ fn name(command: &ShellCommand) -> &'static str {
         C::Spotify(SpotifyCommand::GetStatus) => "spotify.get_status",
         C::Pairing(_) => "pairing",
         C::Wifi(_) => "wifi",
+        C::Pedal(_) => "pedal",
         C::Routine(RoutineCommand::Go { .. }) => "routine.go",
         C::Routine(_) => "routine",
         C::Assistant { .. } => "assistant",
@@ -642,6 +650,7 @@ struct Lanes {
     music: mpsc::Sender<Queued>,
     video: mpsc::Sender<Queued>,
     phone: mpsc::Sender<Queued>,
+    pedal: mpsc::Sender<Queued>,
     front: mpsc::Sender<Option<Queued>>,
     screen: mpsc::Sender<Queued>,
     route: LastRoute,
@@ -675,6 +684,7 @@ impl Lanes {
             music,
             video: queue(),
             phone: queue(),
+            pedal: queue(),
             front,
             screen: queue(),
             setup: queue(),
@@ -704,6 +714,7 @@ impl Lanes {
             Lane::Music => &self.music,
             Lane::Video => &self.video,
             Lane::Phone => &self.phone,
+            Lane::Pedal => &self.pedal,
             Lane::Front => {
                 let what = name(&command);
                 if self.front.try_send(Some((command, front))).is_err() {
@@ -914,6 +925,18 @@ async fn perform(
                 to.hub.tell(ShellEvent::Wifi(wifi));
             }
             return done;
+        }
+        ShellCommand::Pedal(command) => {
+            let typed = matches!(
+                command,
+                PedalCommand::Add { .. }
+                    | PedalCommand::Rename { .. }
+                    | PedalCommand::NameMode { name: Some(_), .. }
+            );
+            if typed {
+                gate(&to.hub, |g| g.0, "The keyboard")?;
+            }
+            return crate::pedal::perform(&to.pedal, &to.settings, command).await;
         }
         ShellCommand::Routine(command) => {
             // The card asks for no list, and the settings for one after each change.
@@ -1469,6 +1492,7 @@ pub(crate) mod tests {
         cfg.general.data_dir = dir.to_path_buf();
         cfg.nav.recents_path = dir.join("recents.json");
         cfg.phone.contacts_cache_path = dir.join("contacts.json");
+        cfg.pedal.units_path = dir.join("pedal.json");
         cfg.phone.enabled = false;
         cfg.http.enabled = false;
         cfg.apps.waydroid.enabled = false;
@@ -1507,7 +1531,7 @@ pub(crate) mod tests {
                 audio: Arc::new(crate::audio::NoAudio),
                 settings: cfg.clone().into(),
             },
-            shutdown,
+            shutdown.clone(),
         )
         .await
         .unwrap();
@@ -1525,6 +1549,8 @@ pub(crate) mod tests {
             maps: apps.maps.clone(),
             file: dir.join("usual_places.json"),
         });
+        let calls = &phone.telephony;
+        let pedal = crate::pedal::start(&settings, calls, &phone.bluetooth, true, &shutdown);
         let services = Services {
             hub,
             events,
@@ -1544,6 +1570,7 @@ pub(crate) mod tests {
             spotify: apps.spotify,
             android: apps.android,
             wifi: Wifi::default(),
+            pedal,
             places,
             directions: Directions::load(
                 dir,

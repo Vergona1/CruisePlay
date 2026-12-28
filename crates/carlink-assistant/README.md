@@ -95,7 +95,7 @@ VoiceTrigger::Activate
 | `budget` | `Usage` (what is billed), `SpendMeter` (totals per local day, `assistant.usage_path`), `spend` |
 | `openai/live` | the GPT-Live socket: `session.start`, events, usage, closing |
 | `openai` | `HostPolicy`, `OpenAi` client, `SseParser`, `TranscriptionSession`, `TtsSession`, `Liveness` (WebSocket keep-alive) |
-| `tools` | `definitions()` / `definitions_for(cfg)` (45 tools + hosted web search), `CarTools::{new, immediate}`, `is_read_only`, `asks_first`, `McpServer` (rmcp `ServerHandler`) |
+| `tools` | `definitions()` / `definitions_for(cfg)` (46 tools, `pedal_mode` only with a pedal unit, + hosted web search), `CarTools::{new, immediate}`, `is_read_only`, `asks_first`, `McpServer` (rmcp `ServerHandler`) |
 | `bridge` | `ToolBridge`: in-process rmcp client, OpenAI function list, timeouts, truncation |
 | `schema` | JSON Schema subset validator for tool arguments |
 | `vad` | `EnergyVad` (adaptive noise floor, min speech, end silence, steady-noise end) |
@@ -116,7 +116,7 @@ the preemption watch and the microphone queue (`MicQueue`: recorded audio first,
 ## Usage (daemon)
 
 ```rust
-let assistant = carlink_assistant::Assistant::new(cfg.clone(), AssistantDeps { speech, navigator, music, video, telephony, launcher, vehicle, events });
+let assistant = carlink_assistant::Assistant::new(cfg.clone(), AssistantDeps { speech, navigator, music, video, telephony, launcher, vehicle, events, pedal });
 tokio::spawn(assistant.run(voice_triggers_rx, shutdown));
 ```
 

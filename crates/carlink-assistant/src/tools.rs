@@ -34,7 +34,10 @@ use carlink_core::nav::{
 use carlink_core::services::{AppLauncher, MusicPlayer, Navigator, Telephony, VideoPlayer};
 use carlink_core::time::Stamp;
 use carlink_core::vehicle::VehicleBus;
-use carlink_core::{AppId, NavApp, ServiceError, ServiceResult, Shutdown};
+use carlink_core::{
+    AppId, NavApp, PedalControl, PedalLevel, PedalLevelWish, PedalLink, PedalMode, PedalStatus,
+    PedalUnit, ServiceError, ServiceResult, Shutdown,
+};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, Tool,
@@ -124,7 +127,7 @@ pub enum Group {
     Navigation,
     /// Calls and contacts.
     Phone,
-    /// Vehicle state.
+    /// Vehicle state, and the throttle controller at the gas pedal.
     Vehicle,
     /// Launcher and screens.
     Apps,
@@ -240,6 +243,30 @@ pub fn definitions_for(cfg: &Config) -> Vec<ToolDef> {
         defs.retain(|d| d.name != "spotify_set_volume");
     }
     defs
+}
+
+/// The tool for the throttle controller. Offered only when a unit was added, see
+/// [`ToolDeps::pedal`].
+const PEDAL_TOOL: &str = "pedal_mode";
+/// The names of the modes for the model, as [`PedalMode`] is written.
+const PEDAL_MODES: [&str; 4] = ["eco", "city", "sport", "sport_plus"];
+
+/// `unit`: for the names that its owner gave to the modes.
+fn pedal_schema(unit: Option<&PedalUnit>) -> Value {
+    let mut mode = "Mode, from the softest to the sharpest.".to_owned();
+    for (own, name) in unit.iter().flat_map(|unit| &unit.mode_names) {
+        mode.push_str(&format!(" The driver calls {} {name:?}.", own.name()));
+    }
+    let level = "Sensitivity within the mode; 0 is its base.";
+    let steps = "Steps more sensitive, negative for less. \"A bit\" is 1.";
+    object(
+        vec![
+            ("mode", choice(&mode, &PEDAL_MODES)),
+            ("level", integer(level, -4, 4)),
+            ("more_sensitive", integer(steps, -8, 8)),
+        ],
+        &[],
+    )
 }
 
 /// The built-in screens that have nothing to start anew.
@@ -747,6 +774,14 @@ fn build_definitions() -> Vec<ToolDef> {
             empty(),
         ),
         t(
+            PEDAL_TOOL,
+            Group::Vehicle,
+            "Set or read the throttle controller at the gas pedal, such as \"sport mode\" or \
+             \"a bit more sensitive\". Without arguments it only reports. Give level or \
+             more_sensitive, not both. It is done only when the result says so.",
+            pedal_schema(None),
+        ),
+        t(
             "open_app",
             Group::Apps,
             "Bring an app to the car screen.",
@@ -792,6 +827,9 @@ pub struct ToolDeps {
     pub launcher: Arc<dyn AppLauncher>,
     /// Latest vehicle state.
     pub vehicle: VehicleBus,
+    /// The throttle controller at the gas pedal. `None` for clients that must not change
+    /// how the vehicle responds. Without a unit there is no tool for it.
+    pub pedal: Option<Arc<dyn PedalControl>>,
 }
 
 /// What the driver is asked before it is done. Only one question is open at a time, so that a yes
@@ -935,7 +973,17 @@ impl CarTools {
 
     fn build(current: CurrentConfig, deps: ToolDeps, in_session: bool) -> Self {
         let cfg = current.get();
-        let defs = definitions_for(&cfg);
+        let mut defs = definitions_for(&cfg);
+        let pedal = deps.pedal.as_ref().filter(|_| in_session);
+        let pedal = pedal.map(|pedal| pedal.status());
+        match pedal.as_ref().and_then(PedalStatus::unit) {
+            Some(unit) => {
+                if let Some(def) = defs.iter_mut().find(|d| d.name == PEDAL_TOOL) {
+                    def.input_schema = pedal_schema(Some(unit));
+                }
+            }
+            None => defs.retain(|d| d.name != PEDAL_TOOL),
+        }
         Self {
             cfg,
             current,
@@ -1271,6 +1319,7 @@ impl CarTools {
                     crate::prompt::vehicle_json_full(&state, &self.current.get(), Stamp::now());
                 Ok(ok_with(value))
             }
+            PEDAL_TOOL => self.pedal_mode(args).await,
             "open_app" => self.open_app(args).await,
             "restart_app" => self.restart_app(args).await,
             "go_home" => {
@@ -1279,6 +1328,47 @@ impl CarTools {
             }
             other => Err(ServiceError::not_found(format!("unknown tool {other}"))),
         }
+    }
+
+    /// Sets or reports the pedal unit. An answer with `changed` comes only after the unit
+    /// has confirmed it.
+    async fn pedal_mode(&self, args: &Value) -> ServiceResult<Value> {
+        let pedal = self.deps.pedal.as_ref();
+        let pedal = pedal.ok_or_else(|| ServiceError::not_found("there is no pedal unit"))?;
+        let mode = opt_str(args, "mode")
+            .and_then(|name| PEDAL_MODES.iter().position(|known| *known == name))
+            .map(|n| PedalMode::ALL[n]);
+        let number = |key| {
+            let number = args.get(key).and_then(Value::as_i64);
+            number.and_then(|n| i8::try_from(n).ok())
+        };
+        let level = match (number("level"), number("more_sensitive")) {
+            (Some(_), Some(_)) => {
+                return Err(ServiceError::invalid("give level or more_sensitive"));
+            }
+            (Some(to), None) => PedalLevel::new(to).map(PedalLevelWish::To),
+            (None, by) => by.map(PedalLevelWish::By),
+        };
+        let changed = mode.is_some() || level.is_some();
+        let status = if changed {
+            pedal.change(mode, level).await?
+        } else {
+            pedal.status()
+        };
+        if !changed && status.link != PedalLink::Ready {
+            let why = status.trouble.as_deref();
+            let why = why.unwrap_or("the pedal unit is not connected");
+            return Err(ServiceError::unavailable(why.to_owned()));
+        }
+        let unit = status.unit();
+        let name = |mode: PedalMode| unit.map_or(mode.name(), |unit| unit.mode_name(mode));
+        Ok(ok_with(json!({
+            "changed": changed,
+            "mode": status.mode.map(name),
+            "level": status.level.map(PedalLevel::get),
+            // Something asked for on the screen may still be on its way.
+            "confirmed": !status.asked.any(),
+        })))
     }
 
     async fn youtube_search(&self, args: &Value) -> ServiceResult<Value> {
@@ -2425,7 +2515,7 @@ mod tests {
         let defs = definitions();
         let names: HashSet<&str> = defs.iter().map(|d| d.name).collect();
         assert_eq!(names.len(), defs.len());
-        assert_eq!(defs.len(), 13 + 14 + 14 + 5 + 1 + 3);
+        assert_eq!(defs.len(), 13 + 14 + 14 + 5 + 2 + 3);
         for d in defs {
             assert_eq!(
                 d.input_schema["additionalProperties"],

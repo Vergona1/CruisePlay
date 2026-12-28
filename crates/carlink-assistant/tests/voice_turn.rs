@@ -921,6 +921,7 @@ async fn harness_with(format: AudioFormat, mock: Mock, tweak: impl FnOnce(&mut C
         launcher: Arc::new(FakeLauncher),
         vehicle: VehicleBus::new(5_000),
         events: events.clone(),
+        pedal: None,
     };
     Harness {
         seen,

@@ -790,6 +790,7 @@ impl Runtime {
             telephony: Arc::clone(&self.deps.telephony),
             launcher: Arc::clone(&self.deps.launcher),
             vehicle: self.deps.vehicle.clone(),
+            pedal: self.deps.pedal.clone(),
         }
     }
 }

@@ -37,7 +37,7 @@ use carlink_core::event::EventBus;
 use carlink_core::services::{
     AppLauncher, MusicPlayer, Navigator, SpeechAudio, Telephony, VideoPlayer,
 };
-use carlink_core::{ServiceError, Shutdown, ToastLevel, VehicleBus, VoiceTrigger};
+use carlink_core::{PedalControl, ServiceError, Shutdown, ToastLevel, VehicleBus, VoiceTrigger};
 
 pub use crate::budget::spend;
 
@@ -130,6 +130,8 @@ pub struct AssistantDeps {
     pub launcher: Arc<dyn AppLauncher>,
     /// Latest vehicle state, fed by `carlink-vehicle` and the CarPlay link.
     pub vehicle: VehicleBus,
+    /// The throttle controller at the gas pedal, implemented by `carlink-pedal`.
+    pub pedal: Option<Arc<dyn PedalControl>>,
     /// Daemon event bus; assistant state and toasts are published here.
     pub events: EventBus,
 }
