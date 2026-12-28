@@ -1574,8 +1574,8 @@ mod tests {
         /// When the last frame was handed out.
         taken_at: Arc<Mutex<Option<Instant>>>,
         data: Vec<u8>,
-        /// The grey value of the last frame.
-        last: u8,
+        /// Each frame carries how many follow it, see [`numbered`].
+        counts_down: bool,
     }
 
     impl FrameSource for FakeSource {
@@ -1594,8 +1594,8 @@ mod tests {
             self.budget -= 1;
             self.taken.fetch_add(1, Ordering::SeqCst);
             *self.taken_at.lock().unwrap() = Some(Instant::now());
-            if self.budget == 0 {
-                self.data.fill(self.last);
+            if self.counts_down {
+                self.data = numbered(self.budget);
             }
             Ok(Some(picture(self.size, self.data.clone())))
         }
@@ -1733,12 +1733,12 @@ mod tests {
         encoder: impl H264Encoder + 'static,
         calls: Arc<Mutex<Vec<bool>>>,
     ) -> Harness {
-        run_fake_sized((W, H), 255, budget, capacity, encoder, calls)
+        run_fake_sized((W, H), false, budget, capacity, encoder, calls)
     }
 
     fn run_fake_sized(
         size: (u32, u32),
-        last: u8,
+        counts_down: bool,
         budget: u32,
         capacity: usize,
         mut encoder: impl H264Encoder + 'static,
@@ -1755,7 +1755,7 @@ mod tests {
             taken: taken.clone(),
             taken_at: taken_at.clone(),
             data: vec![255u8; (size.0 * size.1 * 4) as usize],
-            last,
+            counts_down,
         };
         let thread = std::thread::spawn(move || {
             let settings = loop_settings();
@@ -1852,9 +1852,10 @@ mod tests {
         assert!(is_key(&next_unit(&mut h.out, SURELY).unwrap()));
         // The loop goes into its idle wait right after a picture. Asked for soon after that,
         // the IDR takes the rest of the wait: a wait that is too long is always seen.
+        // Not even a few may be late.
         for after in [2, 9, 16].map(Duration::from_millis) {
             let mut seen = Vec::new();
-            let good = crate::in_one_run(|| {
+            let good = crate::in_most_runs(8, 10, || {
                 let rest = after.saturating_sub(encoded.lock().unwrap().elapsed());
                 std::thread::sleep(rest);
                 assert!(h.out.try_recv().is_err(), "an idle screen sends nothing");
@@ -1865,7 +1866,8 @@ mod tests {
                 let took = asked.elapsed();
                 assert!(is_key(&idr));
                 seen.push((late, took));
-                late < after + Duration::from_millis(15) && took < Duration::from_millis(50)
+                let in_time = late < after + Duration::from_millis(15);
+                in_time.then_some(took < Duration::from_millis(50))
             });
             assert!(good, "asked {after:?} after a picture: {seen:?}");
         }
@@ -1876,14 +1878,15 @@ mod tests {
     #[test]
     fn a_lagging_encoder_is_flushed_within_three_frame_intervals() {
         let interval = Duration::from_micros(frame_interval_us(loop_settings().fps));
-        let mut best = Duration::MAX;
-        crate::in_one_run(|| {
-            best = best.min(lagging_flush_time());
-            best <= interval * 3
+        let mut seen = Vec::new();
+        let good = crate::in_most_runs(8, 10, || {
+            let took = lagging_flush_time();
+            seen.push(took);
+            Some(took <= interval * 3)
         });
         assert!(
-            best <= interval * 3,
-            "the captured frame took {best:?} to come out (frame interval {interval:?})"
+            good,
+            "the captured frame took {seen:?} to come out (frame interval {interval:?})"
         );
     }
 
@@ -1979,10 +1982,6 @@ mod tests {
         last: usize,
     }
 
-    /// The last picture of the screen when a test has to know it, and its first byte.
-    const LAST: u8 = 0;
-    const LAST_LUMA: u8 = 16;
-
     /// Encoder that swallows some pictures, can refuse IDRs for a while, and records what
     /// it is given.
     struct ScriptedEncoder {
@@ -2008,7 +2007,7 @@ mod tests {
             let last = {
                 let mut pictures = self.pictures.lock().unwrap();
                 pictures.push((frame.pts_us, frame.data.to_vec()));
-                pictures.iter().filter(|p| p.1[0] == LAST_LUMA).count()
+                pictures.iter().filter(|p| number_of(&p.1) == 0).count()
             };
             let number = calls.len();
             if !(self.swallow)(Call { number, last }) {
@@ -2051,13 +2050,13 @@ mod tests {
             done: Arc::default(),
             idr_after,
         };
-        let harness = run_fake_sized(size, 255, budget, 256, encoder, calls);
+        let harness = run_fake_sized(size, false, budget, 256, encoder, calls);
         (harness, pictures)
     }
 
     /// Runs `budget` captured frames, lets the screen go idle, and returns how often the
-    /// last of them was encoded again. What happened before that says nothing: on a busy
-    /// computer frames are replaced, and one that is late is repeated meanwhile.
+    /// last of them was encoded again. On a busy computer earlier ones are repeated too, but
+    /// only when the encoder swallowed them and the next one is late.
     fn extra_calls(budget: u32, swallow: fn(Call) -> bool) -> usize {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let pictures = Pictures::default();
@@ -2069,14 +2068,26 @@ mod tests {
             done: done.clone(),
             idr_after: 0,
         };
-        let h = run_fake_sized((W, H), LAST, budget, 256, encoder, calls);
+        let h = run_fake_sized((W, H), true, budget, 256, encoder, calls);
         wait_for(|| done.load(Ordering::SeqCst));
         std::thread::sleep(Duration::from_millis(400));
-        let last = |p: &&(u64, Vec<u8>)| p.1[0] == LAST_LUMA;
+        let last = |p: &&(u64, Vec<u8>)| number_of(&p.1) == 0;
         let extra = pictures.lock().unwrap().iter().filter(last).count() - 1;
         h.commands.send(WorkerCommand::Stop).unwrap();
         assert!(h.thread.join().unwrap().is_ok());
         let pictures = pictures.lock().unwrap();
+        let interval = frame_interval_us(loop_settings().fps);
+        let mut last = 0;
+        for (i, pair) in pictures.windows(2).enumerate() {
+            let [before, now] = [&pair[0], &pair[1]].map(|p| number_of(&p.1));
+            last += usize::from(before == 0);
+            if before == now {
+                let number = i + 1;
+                assert!(swallow(Call { number, last }), "{now} was out already");
+                let waited = pair[1].0 - pair[0].0;
+                assert!(waited >= interval * 3 / 2, "{now} again after {waited} us");
+            }
+        }
         assert!(
             pictures.windows(2).all(|p| p[0].0 <= p[1].0),
             "time stamps never go backwards"
@@ -2355,12 +2366,12 @@ mod tests {
 
     #[test]
     fn a_moving_screen_reaches_the_car_at_full_rate() {
-        // A pipeline that works step by step spoils every run.
+        // A run is 90 pictures, so what is late now and then spoils it already.
         let mut seen = Vec::new();
-        let good = crate::in_one_run(|| {
+        let good = crate::in_most_runs(2, 3, || {
             let (fps, p95) = moving_screen();
             seen.push((fps, p95));
-            fps >= 29.0 && p95 < Duration::from_millis(40)
+            Some(fps >= 29.0 && p95 < Duration::from_millis(40))
         });
         let fps = seen.last().map_or(0.0, |s| s.0);
         assert!(fps < 32.0, "more than the car asked for: {fps}");
@@ -2500,7 +2511,7 @@ mod tests {
                 taken: Arc::default(),
                 taken_at: Arc::default(),
                 data: vec![255u8; (size.0 * size.1 * 4) as usize],
-                last: 255,
+                counts_down: false,
             }))
         };
         let settings = loop_settings();
@@ -2568,7 +2579,7 @@ mod tests {
             taken: Arc::default(),
             taken_at: Arc::default(),
             data: vec![255u8; (W * H * 4) as usize],
-            last: 255,
+            counts_down: false,
         };
         let thread = std::thread::spawn(move || {
             with_capture(

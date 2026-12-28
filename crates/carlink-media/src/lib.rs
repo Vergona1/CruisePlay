@@ -47,6 +47,8 @@ pub use video::run_video;
 /// Tries until one run is good, for at most a minute. A busy computer spoils a run now and
 /// then; what is too slow by itself is so in every run. So `run` has to be one that code
 /// which waits too long can never pass by luck.
+///
+/// For what may not even be late now and then there is [`in_most_runs`].
 #[cfg(test)]
 pub(crate) fn in_one_run(mut run: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -58,4 +60,23 @@ pub(crate) fn in_one_run(mut run: impl FnMut() -> bool) -> bool {
             return false;
         }
     }
+}
+
+/// Whether `good` of `of` runs are good, so that something which is late only now and then is
+/// seen. `None` is a run that the computer spoiled in a way that `run` can tell; it does not
+/// count. A busy computer gets three goes, a minute at most.
+#[cfg(test)]
+pub(crate) fn in_most_runs(good: u32, of: u32, mut run: impl FnMut() -> Option<bool>) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    (0..3).any(|_| {
+        let (mut well, mut badly) = (0, 0);
+        while well < good && badly <= of - good && std::time::Instant::now() < until {
+            match run() {
+                Some(true) => well += 1,
+                Some(false) => badly += 1,
+                None => {}
+            }
+        }
+        well >= good
+    })
 }
