@@ -26,6 +26,11 @@ carlink-pedal.workspace = true
 carlink-vehicle.workspace = true
 carlink-assistant.workspace = true
 log = "0.4"
+# The PIN of the pedal lock. These versions are in the tree already, for the Spotify
+# player; `pbkdf2` 0.12 goes with `sha2` 0.10.
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+subtle.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 clap.workspace = true

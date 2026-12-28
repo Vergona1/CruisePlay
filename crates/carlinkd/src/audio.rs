@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use carlink_core::patience::{Patience, Say};
-use carlink_core::{AudioFormat, LocalAudio, PcmChunk, ServiceError, ServiceResult, Shutdown};
+use carlink_core::{
+    AudioFormat, LocalAudio, PcmChunk, ServiceError, ServiceResult, Shut, Shutdown,
+};
 use carlink_media::audio::{DropCounter, Gate, SilenceGate};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -68,13 +70,15 @@ const QUIET_MS: u32 = 2_000;
 
 /// Captures `sink` into `out` until shutdown. PipeWire may come later than the
 /// daemon and may restart, so an ended capture is opened again. `sounds` tells
-/// whether anything is heard.
+/// whether anything is heard. While `mute` is shut nothing goes out.
+#[allow(clippy::too_many_arguments)]
 pub async fn pump(
     graph: Arc<dyn LocalAudio>,
     sink: String,
     silence_gate_ms: u32,
     out: mpsc::Sender<PcmChunk>,
     sounds: Arc<AtomicBool>,
+    mute: Shut,
     mut shutdown: Shutdown,
 ) {
     let mut pause = RETRY.0;
@@ -82,7 +86,7 @@ pub async fn pump(
     loop {
         tokio::select! {
             () = shutdown.wait() => return,
-            got = capture(graph.as_ref(), &sink, silence_gate_ms, &out, &sounds) => match got {
+            got = capture(graph.as_ref(), &sink, silence_gate_ms, &out, &sounds, &mute) => match got {
                 Ok(true) => {
                     tracing::info!(sink, "audio capture ended; opening it again");
                     pause = RETRY.0;
@@ -114,6 +118,7 @@ async fn capture(
     silence_gate_ms: u32,
     out: &mpsc::Sender<PcmChunk>,
     sounds: &AtomicBool,
+    mute: &Shut,
 ) -> ServiceResult<bool> {
     let mut chunks = graph.capture(sink, AudioFormat::MEDIA).await?;
     let mut gate = SilenceGate::new(silence_gate_ms);
@@ -122,6 +127,10 @@ async fn capture(
     let mut any = false;
     while let Some(chunk) = chunks.recv().await {
         any = true;
+        if mute.is_shut() {
+            sounds.store(false, Ordering::Relaxed);
+            continue;
+        }
         if let Some(dropped) = drops.due(Instant::now()) {
             tracing::info!(
                 sink,
@@ -218,11 +227,23 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(16);
         let sounds = AtomicBool::new(false);
         let gate = alert_gate_ms(3_000);
-        capture(graph.as_ref(), "s", gate, &tx, &sounds)
+        capture(graph.as_ref(), "s", gate, &tx, &sounds, &Shut::default())
             .await
             .unwrap();
         assert_eq!(rx.try_recv().unwrap().samples[0], 3);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_heard_while_the_pedal_is_locked() {
+        let graph = Scripted(Mutex::new(vec![vec![chunk(3); 5]]));
+        let (tx, mut rx) = mpsc::channel(16);
+        let sounds = AtomicBool::new(true);
+        let (_switch, shut) = Shut::new(true);
+        capture(&graph, "s", 3_000, &tx, &sounds, &shut)
+            .await
+            .unwrap();
+        assert!(rx.try_recv().is_err() && !sounds.load(Ordering::Relaxed));
     }
 
     #[tokio::test]
@@ -243,7 +264,9 @@ mod tests {
         let graph = Scripted(Mutex::new(vec![vec![chunk(0); 5]]));
         let (tx, _rx) = mpsc::channel(16);
         let sounds = AtomicBool::new(false);
-        capture(&graph, "s", 3_000, &tx, &sounds).await.unwrap();
+        capture(&graph, "s", 3_000, &tx, &sounds, &Shut::default())
+            .await
+            .unwrap();
         assert!(!sounds.load(Ordering::Relaxed));
     }
 
@@ -254,7 +277,15 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(16);
         let (stop, shutdown) = carlink_core::ShutdownHandle::new();
         let sounds = Arc::new(AtomicBool::new(false));
-        let task = tokio::spawn(pump(graph, "s".into(), 30, tx, sounds.clone(), shutdown));
+        let task = tokio::spawn(pump(
+            graph,
+            "s".into(),
+            30,
+            tx,
+            sounds.clone(),
+            Shut::default(),
+            shutdown,
+        ));
         let mut got = Vec::new();
         for _ in 0..4 {
             got.push(rx.recv().await.unwrap().samples[0]);

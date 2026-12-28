@@ -271,6 +271,7 @@ struct Bench {
     /// A destination is being sent.
     under_way: Arc<AtomicBool>,
     boot: String,
+    lock: (watch::Sender<bool>, Shut),
 }
 
 impl Bench {
@@ -307,6 +308,7 @@ impl Bench {
             wishes: Wishes::default(),
             under_way: Arc::default(),
             boot: "new".into(),
+            lock: Shut::new(false),
             log,
             dir,
         };
@@ -350,6 +352,7 @@ impl Bench {
             car: self.car.clone(),
             clock: self.clock.clone(),
             sounds: self.sounds.clone(),
+            shut: self.lock.1.clone(),
             wishes: self.wishes.clone(),
             boot: Some(self.boot.clone()),
         });
@@ -611,6 +614,28 @@ async fn an_app_of_android_comes_back_and_nothing_covers_it() {
     pass(30).await;
     assert!(b.saved().trying.is_empty());
     assert_eq!(b.saved().front, AppId::Waze);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_pedal_keeps_the_last_drive_back_until_it_is_open() {
+    let b = Bench::new();
+    b.lock.0.send_replace(true);
+    b.save(&Saved {
+        music: song(Player::Spotify),
+        ..last(AppId::Waze)
+    });
+    let before = b.saved();
+    let (_stop, _task) = b.start();
+    b.streams(true);
+    // The fingers on the keypad.
+    b.touch();
+    pass(120).await;
+    assert!(b.log().is_empty(), "{:?}", b.log());
+    assert_eq!(b.saved().front, before.front, "and it is not written over");
+    b.touch();
+    b.lock.0.send_replace(false);
+    pass(60).await;
+    assert!(b.said("start com.waze") && b.said("song"), "{:?}", b.log());
 }
 
 #[tokio::test(start_paused = true)]

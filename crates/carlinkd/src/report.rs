@@ -103,6 +103,11 @@ fn calls(state: &CallState) -> Vec<CallStateUpdate> {
         .collect()
 }
 
+/// While the pedal is locked the truck shows that there is a call, and not with whom.
+fn without_name(call: &mut CallStateUpdate) {
+    (call.name, call.number) = (None, None);
+}
+
 /// Reports changes until the link ends.
 pub async fn run(hub: Arc<Hub>, commands: mpsc::Sender<Iap2Command>) {
     let mut tick = tokio::time::interval(EVERY);
@@ -111,8 +116,18 @@ pub async fn run(hub: Arc<Hub>, commands: mpsc::Sender<Iap2Command>) {
     let mut playing: Option<(NowPlayingUpdate, Instant)> = None;
     loop {
         tick.tick().await;
-        let (state, track) = hub.read(|s| (s.call.clone(), now_playing(s, unix_ms())));
-        let now = calls(&state);
+        let (state, track, shut) = hub.read(|s| {
+            let shut = s.pedal_lock.shut;
+            (
+                s.call.clone(),
+                now_playing(s, unix_ms()).filter(|_| !shut),
+                shut,
+            )
+        });
+        let mut now = calls(&state);
+        if shut {
+            now.iter_mut().for_each(without_name);
+        }
         if now != told {
             told = now.clone();
             if commands.send(Iap2Command::Calls(now)).await.is_err() {

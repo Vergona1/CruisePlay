@@ -14,6 +14,7 @@ mod input;
 mod intro;
 mod ipc;
 mod link;
+mod lock;
 mod logging;
 mod media;
 mod pair;

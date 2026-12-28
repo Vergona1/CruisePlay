@@ -684,6 +684,7 @@ mod tests {
                 vehicle: vehicle_bus.clone(),
                 events: events.clone(),
                 pictures: Arc::default(),
+                shut: Default::default(),
             },
             shutdown.clone(),
         )

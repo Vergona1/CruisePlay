@@ -151,9 +151,10 @@ impl Rules {
     }
 }
 
-/// Nothing that is in front would be covered.
+/// Nothing that is in front would be covered, such as the page of the pedal lock.
 fn is_quiet(now: &Snapshot) -> bool {
-    now.front().is_shell_screen()
+    !now.pedal_lock.shut
+        && now.front().is_shell_screen()
         && !now.call.status.is_in_call()
         && matches!(
             now.assistant.phase,

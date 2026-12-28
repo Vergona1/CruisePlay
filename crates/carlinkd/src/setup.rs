@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::hub::{Hub, Snapshot};
+use crate::lock::PedalLock;
 use crate::settings::{GREET_NAME, Settings};
 
 /// How many warnings the page shows.
@@ -73,6 +74,8 @@ pub struct Host {
     pub hints: Arc<Hints>,
     /// The picture of the car screen and the way into it.
     pub screen: Screen,
+    /// The pedal is never locked from here.
+    pub lock: Arc<PedalLock>,
 }
 
 /// Longest time for one picture of the screen.
@@ -222,10 +225,12 @@ impl SetupHost for Host {
     }
 
     async fn pair_phone(&self) -> ServiceResult<()> {
+        self.lock.shut().check()?;
         self.bluetooth.start_pairing().await
     }
 
     async fn answer_phone(&self, code: &str, accept: bool) -> ServiceResult<()> {
+        self.lock.shut().check()?;
         let waits = self
             .hub
             .read(|now| phone_asks(&now.pairing).is_some_and(|phone| phone.code == code));
@@ -238,14 +243,17 @@ impl SetupHost for Host {
     }
 
     async fn screen(&self) -> ServiceResult<Vec<u8>> {
-        self.screen.picture().await
+        self.lock.shut().open_for(self.screen.picture()).await
     }
 
     async fn touch(&self, from: (f32, f32), to: (f32, f32)) -> ServiceResult<()> {
+        self.lock.shut().check()?;
+        self.lock.touched_from_afar();
         self.screen.touch(from, to).await
     }
 
     async fn type_text(&self, text: &str) -> ServiceResult<()> {
+        self.lock.shut().check()?;
         match self.hub.read(Snapshot::front) {
             AppId::YouTube => self.screen.video.type_text(text).await,
             AppId::Waze | AppId::GoogleMaps | AppId::Android(_) => {
@@ -263,6 +271,7 @@ impl SetupHost for Host {
     }
 
     async fn press(&self, key: ScreenKey) -> ServiceResult<()> {
+        self.lock.shut().check()?;
         let typed = match key {
             ScreenKey::Home => return self.screen.launcher.go_home().await,
             ScreenKey::Store => {
@@ -281,6 +290,7 @@ impl SetupHost for Host {
     }
 
     async fn greet(&self, name: GreetName) -> ServiceResult<()> {
+        self.lock.shut().check()?;
         let saved = self.settings.set(GREET_NAME, name.expose().into()).await;
         // The shell gets it with the settings, also one that could not be saved.
         self.refresh.notify_one();

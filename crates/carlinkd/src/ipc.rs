@@ -25,7 +25,7 @@ use carlink_core::wifi::WifiCommand;
 use carlink_core::{
     AppId, AppLauncher, CoreError, Destination, DestinationSource, EventBus, FuelQuery, IntroStep,
     MusicPlayer, MusicTarget, NavDelivery, NavOutcome, NavRequest, Navigator, ServiceError,
-    ServiceResult, ShellCommand, ShellEvent, Shutdown, Telephony, ToastLevel, VideoPlayer,
+    ServiceResult, ShellCommand, ShellEvent, Shut, Shutdown, Telephony, ToastLevel, VideoPlayer,
     VoiceTrigger, contact_photo,
 };
 use carlink_pedal::Pedal;
@@ -38,6 +38,7 @@ use tokio::sync::{Notify, Semaphore, broadcast, mpsc};
 
 use crate::directions::Directions;
 use crate::hub::{Hub, Snapshot};
+use crate::lock::{PedalLock, people};
 use crate::places::{Places, without_place};
 use crate::settings::Settings;
 use crate::watch::gate;
@@ -52,6 +53,9 @@ const QUEUE: usize = 16;
 
 const RECENTS: usize = 50;
 const RESULTS: usize = 20;
+
+/// The name of the commands of the pedal lock.
+pub const PEDAL_LOCK: &str = "pedal_lock";
 
 /// Everything a command can reach.
 pub struct Services {
@@ -81,6 +85,16 @@ pub struct Services {
     pub directions: Arc<Directions>,
     /// Told when the owner has removed something that has good copies.
     pub removed: Arc<Notify>,
+    pub lock: Arc<PedalLock>,
+}
+
+/// The page with the keypad goes with the connection: nobody waits for the pedal then.
+struct Page(Arc<PedalLock>);
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.0.stop_trying();
+    }
 }
 
 /// Opens the listener. Only a loopback address is accepted: the protocol has
@@ -162,11 +176,22 @@ async fn connection(to: Arc<Services>, stream: TcpStream) -> Result<(), CoreErro
 
     let (reply, replies) = mpsc::channel(64);
     let lanes = Lanes::start(&to, &reply);
-    lanes.dispatch(ShellCommand::GetRecents).await;
+    let _page = Page(to.lock.clone());
+    let shut = to.lock.shut();
+    let mut open = !shut.is_shut();
+    if open {
+        lanes.dispatch(ShellCommand::GetRecents).await;
+    }
     let hub = to.hub.clone();
-    let mut sender = tokio::spawn(send(hub, writer, replies));
+    let mut sender = tokio::spawn(send(hub, writer, replies, shut.clone()));
     loop {
         tokio::select! {
+            () = shut.until(open) => {
+                open = !open;
+                if open {
+                    lanes.dispatch(ShellCommand::GetRecents).await;
+                }
+            }
             ended = &mut sender => {
                 return ended.unwrap_or_else(|e| Err(CoreError::Ipc(e.to_string())));
             }
@@ -194,27 +219,46 @@ async fn connection(to: Arc<Services>, stream: TcpStream) -> Result<(), CoreErro
     }
 }
 
-/// Writes the state, then every change and every answer.
+/// Writes the state, then every change and every answer. While CruisePlay is shut only
+/// what [`people::shown`] lets through, and the whole state again when it opens.
 async fn send(
     hub: Arc<Hub>,
     mut writer: OwnedWriteHalf,
     mut replies: mpsc::Receiver<ShellEvent>,
+    shut: Shut,
 ) -> Result<(), CoreError> {
-    let mut changes = replay(&hub, &mut writer, None).await?;
+    let mut closed = shut.is_shut();
+    let mut changes = replay(&hub, &mut writer, None, closed).await?;
     loop {
         tokio::select! {
+            biased;
+            () = shut.until(!closed) => {
+                closed = !closed;
+                let over = ShellEvent::Intro(IntroStep::Off);
+                changes = replay(&hub, &mut writer, Some(over), closed).await?;
+            }
             reply = replies.recv() => match reply {
+                Some(event) if closed => {
+                    if let Some(event) = people::shown(&event) {
+                        write(&mut writer, &event).await?;
+                    }
+                }
                 Some(event) => write(&mut writer, &event).await?,
                 None => return Ok(()),
             },
             change = changes.recv() => match change {
+                Ok(event) if closed => {
+                    if let Some(event) = people::shown(&event) {
+                        write(&mut writer, &event).await?;
+                    }
+                }
                 Ok(event) => write(&mut writer, &event).await?,
                 Err(RecvError::Lagged(lost)) => {
                     tracing::warn!(lost, "the shell is behind; sending the whole state");
                     // The intro may have ended there long ago, or missed its start: as in
                     // `intro.rs`, one that lost something is over.
                     let over = ShellEvent::Intro(IntroStep::Off);
-                    changes = replay(&hub, &mut writer, Some(over)).await?;
+                    changes = replay(&hub, &mut writer, Some(over), closed).await?;
                 }
                 Err(RecvError::Closed) => return Ok(()),
             },
@@ -227,11 +271,15 @@ async fn replay(
     hub: &Hub,
     writer: &mut OwnedWriteHalf,
     intro: Option<ShellEvent>,
+    closed: bool,
 ) -> Result<broadcast::Receiver<Arc<ShellEvent>>, CoreError> {
     let (mut state, changes) = hub.attach();
     if let Some(intro) = intro {
         state.retain(|event| !matches!(event, ShellEvent::Intro(_)));
         state.insert(0, intro);
+    }
+    if closed {
+        state = people::state(&state);
     }
     for event in &state {
         write(writer, event).await?;
@@ -284,6 +332,7 @@ fn lane(command: &ShellCommand) -> Lane {
         | C::Assistant { .. }
         | C::Dictate { .. }
         | C::GetSettings
+        | C::PedalLock(_)
         | C::Spotify(SpotifyCommand::GetStatus) => Lane::Now,
         C::Suggest { .. }
         | C::FindFuel { .. }
@@ -416,6 +465,7 @@ fn trouble(name: &str) -> &'static str {
         "wifi" => "Could not change the Wi-Fi",
         "pedal" => "Could not change the pedal unit",
         "set_setting" => "Setting not saved",
+        PEDAL_LOCK => "The pedal lock",
         music if music.starts_with("music.") => "Could not control the music",
         video if video.starts_with("video.") => "Could not control the video",
         _ => "That did not work",
@@ -522,6 +572,7 @@ fn name(command: &ShellCommand) -> &'static str {
         C::SetSetting { .. } => "set_setting",
         C::GetSettings => "get_settings",
         C::Ping => "ping",
+        C::PedalLock(_) => PEDAL_LOCK,
     }
 }
 
@@ -693,6 +744,20 @@ impl Lanes {
     }
 
     async fn dispatch(&self, command: ShellCommand) {
+        if self.to.lock.shut().is_shut() && !people::hears(&command) {
+            tracing::debug!(command = name(&command), "not taken: the pedal is locked");
+            return;
+        }
+        if let ShellCommand::PedalLock(command) = command {
+            // Beside everything: no search that hangs may keep the pedal off.
+            let (lock, reply) = (self.to.lock.clone(), self.reply.clone());
+            tokio::spawn(async move {
+                if let Err(error) = lock.perform(command).await {
+                    let _ = reply.send(failure(PEDAL_LOCK, error)).await;
+                }
+            });
+            return;
+        }
         let front = self.to.hub.read(Snapshot::front);
         if replaces_launch(&command) {
             let _ = self.front.try_send(None);
@@ -792,6 +857,10 @@ async fn run(
     reply: &mpsc::Sender<ShellEvent>,
 ) {
     let what = name(&command);
+    // It waited in a queue while the pedal was locked.
+    if to.lock.shut().is_shut() {
+        return;
+    }
     let removes = removes(&command);
     let result = match command {
         // The answers of these carry the failure themselves.
@@ -980,6 +1049,7 @@ async fn perform(
         // Done in `at_once` and `run`.
         ShellCommand::Hello { .. }
         | ShellCommand::Ping
+        | ShellCommand::PedalLock(_)
         | ShellCommand::ScreenChanged { .. }
         | ShellCommand::Assistant { .. }
         | ShellCommand::Dictate { .. }
@@ -1352,7 +1422,12 @@ pub(crate) mod tests {
         let shell = TcpStream::connect(listener.local_addr().unwrap());
         let (shell, daemon) = tokio::join!(shell, listener.accept());
         let (_keep, replies) = mpsc::channel(1);
-        let sending = tokio::spawn(send(hub.clone(), daemon.unwrap().0.into_split().1, replies));
+        let sending = tokio::spawn(send(
+            hub.clone(),
+            daemon.unwrap().0.into_split().1,
+            replies,
+            Shut::default(),
+        ));
         let mut lines = BufReader::new(shell.unwrap()).lines();
         let mut steps = async |count: usize| {
             let mut steps = Vec::new();
@@ -1382,6 +1457,99 @@ pub(crate) mod tests {
             [IntroStep::Off, IntroStep::Wait { greet: false }]
         );
         sending.abort();
+    }
+
+    /// Reads until `wanted` comes and gives back all before it too.
+    async fn read_until(
+        lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>>,
+        wanted: impl Fn(&ShellEvent) -> bool,
+    ) -> Vec<ShellEvent> {
+        let mut seen = Vec::new();
+        let read = async {
+            while !seen.last().is_some_and(&wanted) {
+                let line = lines.next_line().await.unwrap().unwrap();
+                seen.extend(decode_line::<ShellEvent>(&line).unwrap());
+            }
+        };
+        let in_time = tokio::time::timeout(Duration::from_secs(20), read).await;
+        assert!(in_time.is_ok(), "{seen:?}");
+        seen
+    }
+
+    #[tokio::test]
+    async fn a_locked_pedal_shuts_the_connection_for_everything_else() {
+        use crate::lock::made_up::MadeUpUnit;
+        use carlink_core::{LockAbility, UnitLock};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let (to, stop) = services(dir.path()).await;
+        let mut to = Arc::into_inner(to).unwrap();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        to.music = people::Closed::new(
+            Arc::new(SlowMusic(asked.clone())) as Arc<dyn MusicPlayer>,
+            to.lock.shut(),
+        );
+        let to = Arc::new(to);
+        let unit = Arc::new(MadeUpUnit::new(LockAbility::AntiTheft, Duration::ZERO));
+        unit.say(|u| u.lock = UnitLock::Locked);
+        to.lock.attach(unit.clone());
+        tokio::spawn(to.lock.clone().run(stop.listener()));
+        to.lock.shut().until(true).await;
+        // The name is made up.
+        to.hub.show(ShellEvent::Call(carlink_core::CallState {
+            name: Some("Example Person".into()),
+            ..Default::default()
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shell = TcpStream::connect(listener.local_addr().unwrap());
+        let (shell, daemon) = tokio::join!(shell, listener.accept());
+        let served = tokio::spawn(connection(to.clone(), daemon.unwrap().0));
+        let (reader, mut writer) = shell.unwrap().into_split();
+        let mut lines = BufReader::new(reader).lines();
+        let next = || ShellCommand::Music(MusicCommand::Next);
+        let hello = ShellCommand::Hello {
+            version: IPC_VERSION,
+        };
+        let line = encode_line(&hello).unwrap();
+        writer.write_all(line.as_bytes()).await.unwrap();
+        let mut seen = read_until(&mut lines, |e| matches!(e, ShellEvent::Hello { .. })).await;
+        for command in [
+            next(),
+            ShellCommand::Launch { app: AppId::Waze },
+            ShellCommand::GetRecents,
+            ShellCommand::GetSettings,
+            ShellCommand::Assistant { start: true },
+            ShellCommand::Ping,
+        ] {
+            let line = encode_line(&command).unwrap();
+            writer.write_all(line.as_bytes()).await.unwrap();
+        }
+        seen.extend(read_until(&mut lines, |e| matches!(e, ShellEvent::Pong)).await);
+        assert!(matches!(&seen[1], ShellEvent::PedalLock(s) if s.shut));
+        assert!(!format!("{seen:?}").contains("Example"));
+        assert!(asked.lock().unwrap().is_empty());
+        // A command that waited in a queue, and one that comes past the connection.
+        let (reply, _replies) = mpsc::channel(8);
+        run(&to, next(), &AppId::Home, &reply).await;
+        assert!(to.music.next().await.is_err());
+        assert!(asked.lock().unwrap().is_empty());
+        assert!(to.music.pause().await.is_ok(), "quiet is always allowed");
+        asked.lock().unwrap().clear();
+
+        // Its own button: the screen opens and gets everything.
+        unit.say(|u| u.lock = UnitLock::Enabled);
+        let call = |e: &ShellEvent| matches!(e, ShellEvent::Call(c) if c.name.is_some());
+        read_until(&mut lines, call).await;
+        let line = encode_line(&next()).unwrap();
+        writer.write_all(line.as_bytes()).await.unwrap();
+        for _ in 0..500 {
+            if !asked.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(*asked.lock().unwrap(), ["next"]);
+        served.abort();
     }
 
     #[tokio::test]
@@ -1510,6 +1678,7 @@ pub(crate) mod tests {
                 vehicle: vehicle.clone(),
                 events: events.clone(),
                 pictures: Arc::default(),
+                shut: Default::default(),
             },
             shutdown.clone(),
         )
@@ -1544,6 +1713,7 @@ pub(crate) mod tests {
         });
         let settings = Arc::new(Settings::new(cfg, std::collections::BTreeMap::new()));
         let bus = carlink_core::VehicleBus::new(5_000);
+        let bus_of_lock = bus.clone();
         let places = Places::new(crate::places::Deps {
             hub: hub.clone(),
             settings: settings.clone(),
@@ -1555,6 +1725,7 @@ pub(crate) mod tests {
         let calls = &phone.telephony;
         let (pairing, music) = (&phone.bluetooth, &phone.music);
         let pedal = crate::pedal::start(&settings, calls, pairing, music, true, &shutdown);
+        let lock = PedalLock::load(hub.clone(), bus_of_lock, dir);
         let services = Services {
             hub,
             events,
@@ -1583,6 +1754,7 @@ pub(crate) mod tests {
                 carlink_core::ShutdownHandle::new().1,
             ),
             removed: Arc::default(),
+            lock,
         };
         (Arc::new(services), stop)
     }

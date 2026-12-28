@@ -15,9 +15,9 @@ use carlink_core::nav::Guidance;
 use carlink_core::wifi::WifiState;
 use carlink_core::{
     AndroidStatus, AppId, AppInfo, AssistantUiState, CallState, CoreEvent, Destination,
-    DisplayInfo, EventBus, IntroStep, LinkStatus, MotionState, NavStatus, NowPlaying, PedalStatus,
-    PhoneLists, ShellEvent, SpotifyStatus, StarlinkHistory, StarlinkMap, StarlinkStatus, TextField,
-    VehicleState, VideoStatus,
+    DisplayInfo, EventBus, IntroStep, LinkStatus, MotionState, NavStatus, NowPlaying,
+    PedalLockStatus, PedalStatus, PhoneLists, ShellEvent, SpotifyStatus, StarlinkHistory,
+    StarlinkMap, StarlinkStatus, TextField, VehicleState, VideoStatus,
 };
 use tokio::sync::broadcast;
 use tokio::time::Instant;
@@ -52,6 +52,8 @@ pub struct IntroNow {
 pub struct Snapshot {
     pub link: LinkStatus,
     pub intro: Option<IntroNow>,
+    /// See [`crate::lock`].
+    pub pedal_lock: PedalLockStatus,
     pub display: Option<DisplayInfo>,
     pub night: Option<bool>,
     pub vehicle: Option<(Box<VehicleState>, MotionState)>,
@@ -125,6 +127,7 @@ impl Snapshot {
                 out.extend(run.map(ShellEvent::Intro));
             }
         }
+        out.push(ShellEvent::PedalLock(self.pedal_lock.clone()));
         out.push(ShellEvent::Link(self.link.clone()));
         if let Some(display) = self.display {
             out.push(ShellEvent::Display { display });
@@ -338,6 +341,7 @@ impl Hub {
                 (IntroStep::Run { .. }, _) => false,
                 (IntroStep::Off, intro) => intro.take().is_some(),
             },
+            ShellEvent::PedalLock(v) => put(&mut now.pedal_lock, v.clone()),
             ShellEvent::Display { display } => put(&mut now.display, Some(*display)),
             ShellEvent::NightMode { night } => put(&mut now.night, Some(*night)),
             ShellEvent::Vehicle { state, motion } => {

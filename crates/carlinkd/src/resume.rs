@@ -18,7 +18,7 @@
 //! The file says where the driver was going. Its content is never logged.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ use carlink_core::intro::BAR_MS;
 use carlink_core::time::unix_ms;
 use carlink_core::{
     AppId, AppLauncher, CallStatus, CoreEvent, Destination, EventBus, MusicPlayer, NavApp,
-    NowPlaying, ServiceError, Shutdown, Stamp, VehicleBus,
+    NowPlaying, ServiceError, Shut, Shutdown, Stamp, VehicleBus,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
@@ -495,6 +495,8 @@ pub struct Deps {
     /// Changes when the driver chooses who plays.
     pub wishes: Wishes,
     pub boot: Option<String>,
+    /// While it is shut nothing comes back, and nothing of this drive is written down.
+    pub shut: Shut,
 }
 
 /// Who has the screen.
@@ -512,6 +514,8 @@ enum Hands {
 pub struct Resume {
     d: Deps,
     store: Store,
+    /// So often the screen was used to type the PIN: that is no wish for another app.
+    before: AtomicU64,
     /// Only the first run brings anything back.
     began: AtomicBool,
     /// The app is back, or will not come.
@@ -537,6 +541,7 @@ impl Resume {
             d,
             store: Store::new(path),
             began: AtomicBool::new(false),
+            before: AtomicU64::new(0),
             hands_off: AtomicBool::new(false),
             asked: AtomicBool::new(false),
             skipped: StdMutex::default(),
@@ -553,10 +558,22 @@ impl Resume {
         } else {
             None
         };
-        let music = self.play_at_each_start(last.clone());
+        let shut = &self.d.shut;
+        let opened = async {
+            if shut.is_shut() {
+                shut.until(false).await;
+                self.before.store(self.d.car.uses(), Ordering::SeqCst);
+            }
+        };
+        let music_last = last.clone();
         let back = async {
             if let Some(last) = last.filter(|_| self.is_on()) {
-                self.bring_back(last).await;
+                // Shut in the middle of it: what is left does not come later.
+                let back = async {
+                    self.bring_back(last).await;
+                    Ok(())
+                };
+                let _ = shut.open_for(back).await;
             }
             self.hands_off.store(true, Ordering::SeqCst);
             self.asked.store(true, Ordering::SeqCst);
@@ -564,7 +581,13 @@ impl Resume {
         };
         tokio::select! {
             () = stop.wait() => {}
-            _ = async { tokio::join!(back, music, self.follow(), self.ask_android()) } => {}
+            _ = async {
+                let all = async {
+                    opened.await;
+                    tokio::join!(back, self.play_at_each_start(music_last))
+                };
+                tokio::join!(all, self.follow(), self.ask_android())
+            } => {}
         }
         if self.keeps() {
             // A regular stop: nothing crashed.
@@ -594,7 +617,8 @@ impl Resume {
     }
 
     fn hands(&self) -> Hands {
-        let uses = self.d.car.uses();
+        let before = self.before.load(Ordering::SeqCst);
+        let uses = self.d.car.uses().saturating_sub(before);
         let (asks, answered) = self
             .d
             .hub
@@ -645,7 +669,7 @@ impl Resume {
             was_on = true;
             let seen = self.d.hub.read(Seen::of);
             // With the car gone, what ends now ends because of that.
-            if !self.d.car.streams() {
+            if !self.d.car.streams() || self.d.shut.is_shut() {
                 ear.disturbed();
                 continue;
             }

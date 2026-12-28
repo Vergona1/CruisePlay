@@ -15,8 +15,8 @@ use carlink_core::config::CurrentConfig;
 use carlink_core::pictures::PictureMeter;
 use carlink_core::task::keep_running;
 use carlink_core::{
-    Config, CoreEvent, EventBus, LocalAudio, MusicPlayer, Shutdown, ShutdownHandle, ToastLevel,
-    VehicleBus, VoiceTrigger,
+    Config, CoreEvent, EventBus, LocalAudio, LockAbility, MusicPlayer, Shut, Shutdown,
+    ShutdownHandle, ToastLevel, VehicleBus, VoiceTrigger,
 };
 use carlink_media::AudioGraph;
 use carlink_phone::PhoneDeps;
@@ -30,6 +30,9 @@ use crate::directions::Directions;
 use crate::hub::Hub;
 use crate::intro::Intro;
 use crate::link::{Link, Milestones, Notes};
+use crate::lock::PedalLock;
+use crate::lock::made_up::MadeUpUnit;
+use crate::lock::people::{self, Closed};
 use crate::media::Media;
 use crate::phone_sound::{self, EitherMusic, PhoneSound};
 use crate::places::{self, Places};
@@ -105,6 +108,7 @@ async fn run_assistant(
     cfg: CurrentConfig,
     deps: AssistantDeps,
     triggers: mpsc::Receiver<VoiceTrigger>,
+    shut: Shut,
     stop: Shutdown,
 ) {
     let triggers = Arc::new(tokio::sync::Mutex::new(triggers));
@@ -117,13 +121,28 @@ async fn run_assistant(
                 .publish(CoreEvent::Assistant(Default::default()));
         }
         let (cfg, deps) = (cfg.clone(), deps.clone());
-        let (triggers, stop) = (triggers.clone(), stop.clone());
+        let (triggers, stop, shut) = (triggers.clone(), stop.clone(), shut.clone());
         async move {
             let (press, presses) = mpsc::channel(1);
             let run = Assistant::new(cfg, deps).run(presses, stop);
             let pass_on = async move {
                 let mut triggers = triggers.lock().await;
-                while let Some(trigger) = triggers.recv().await {
+                let mut open = !shut.is_shut();
+                loop {
+                    let trigger = tokio::select! {
+                        // What is being said ends when the pedal is locked.
+                        () = shut.until(open) => {
+                            open = !open;
+                            VoiceTrigger::Cancel
+                        }
+                        trigger = triggers.recv() => match trigger {
+                            Some(trigger) => trigger,
+                            None => break,
+                        },
+                    };
+                    if shut.is_shut() && !people::ends(&trigger) {
+                        continue;
+                    }
                     if press.send(trigger).await.is_err() {
                         break;
                     }
@@ -196,6 +215,15 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let vehicle_bus = VehicleBus::new(cfg.vehicle.max_age_ms);
     let (stop, shutdown) = ShutdownHandle::new();
     let hub = Hub::new(cfg.shell.arrival_banner_s);
+    // Two small files, read before anything can be shown or asked for.
+    let lock = PedalLock::load(hub.clone(), vehicle_bus.clone(), &cfg.general.data_dir);
+    let shut = lock.shut();
+    if options.simulate {
+        lock.attach(Arc::new(MadeUpUnit::new(
+            LockAbility::Curve,
+            Duration::from_millis(300),
+        )));
+    }
     let vitals = Arc::new(watchdog::Vitals::default());
     let (tasks, mut lost) = Tasks::new(shutdown.clone(), vitals.clone());
     if let Some(notifier) = options.watchdog {
@@ -209,6 +237,10 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let hub_events = events.subscribe();
     let display_events = events.subscribe();
     let judge_events = events.subscribe();
+    let (keeper, stop_rx) = (lock.clone(), shutdown.clone());
+    restarting("pedal lock", &shutdown, move || {
+        keeper.clone().run(stop_rx.clone())
+    });
     let intro = Intro::new(hub.clone(), &events, settings.clone());
     let stop_rx = shutdown.clone();
     restarting("start intro", &shutdown, move || {
@@ -255,7 +287,18 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     let (media_tx, media_audio) = mpsc::channel(16);
     let (nav_tx, nav_audio) = mpsc::channel(16);
     let (alert_tx, alert_audio) = mpsc::channel(16);
-    let (input_tx, input_rx) = mpsc::channel(64);
+    let (input_tx, fingers) = mpsc::channel(64);
+    let (allowed, input_rx) = mpsc::channel(64);
+    tasks.needed(
+        "touch while locked",
+        people::fingers(
+            shut.clone(),
+            hub.clone(),
+            fingers,
+            allowed,
+            shutdown.clone(),
+        ),
+    );
     let (passthrough_tx, passthrough) = mpsc::channel(16);
     let pictures = Arc::new(PictureMeter::default());
     let standby = watch::standby(&hub, &cfg);
@@ -317,14 +360,21 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
                 vehicle: vehicle_bus.clone(),
                 events: events.clone(),
                 pictures,
+                shut: shut.clone(),
             },
             shutdown.clone(),
         ),
     );
-    let apps = match apps.context("starting the apps") {
+    let mut apps = match apps.context("starting the apps") {
         Ok(apps) => apps,
         Err(e) => return Err(give_up(&stop, usb, vec![carplay_task], e).await),
     };
+    // Whoever comes after this can only get at the closed ones.
+    apps.navigator = Closed::new(apps.navigator, shut.clone());
+    apps.music = Closed::new(apps.music, shut.clone());
+    apps.video = Closed::new(apps.video, shut.clone());
+    apps.launcher = Closed::new(apps.launcher, shut.clone());
+    apps.turns = (apps.turns).map(|turns| people::turns(shut.clone(), turns, shutdown.clone()));
     let graph: Arc<dyn LocalAudio> = match graph {
         Ok(graph) => graph,
         Err(e) => {
@@ -357,6 +407,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         ),
     ] {
         let (graph, sink, stop) = (graph.clone(), sink.clone(), shutdown.clone());
+        let mute = shut.clone();
         restarting_on(&sound_runtime, name, &shutdown, move || {
             audio::pump(
                 graph.clone(),
@@ -364,12 +415,13 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
                 gate_ms,
                 out.clone(),
                 sounds.clone(),
+                mute.clone(),
                 stop.clone(),
             )
         });
     }
     let speech = Arc::new(carplay.clone());
-    let phone = match carlink_phone::start(
+    let mut phone = match carlink_phone::start(
         cfg.clone(),
         PhoneDeps {
             events: events.clone(),
@@ -398,6 +450,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
     restarting("pedal state", &shutdown, move || {
         pedal::show(screen.clone(), unit.clone(), stop_rx.clone())
     });
+    phone.telephony = Closed::new(phone.telephony, shut.clone());
 
     let sound = PhoneSound::new(phone_sound::Deps {
         hub: hub.clone(),
@@ -411,6 +464,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         settings: settings.watch(),
     });
     let music: Arc<dyn MusicPlayer> = Arc::new(EitherMusic(sound.clone()));
+    let music: Arc<dyn MusicPlayer> = Closed::new(music, shut.clone());
     let (moves, stop_rx) = (sound.clone(), shutdown.clone());
     restarting("phone music to Spotify", &shutdown, move || {
         moves.clone().move_music(stop_rx.clone())
@@ -448,6 +502,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         settings.watch(),
         deps,
         triggers_rx,
+        shut.clone(),
         shutdown.clone(),
     ));
     if cfg.mcp.http_enabled {
@@ -465,9 +520,11 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
             },
         );
         let (tools, cfg, stop) = (Arc::new(tools), cfg.clone(), shutdown.clone());
+        let shut = shut.clone();
         restarting("mcp", &shutdown, move || {
             let (tools, cfg, stop) = (tools.clone(), cfg.clone(), stop.clone());
-            async move { log_end("mcp", serve_http(tools, &cfg.mcp, stop).await) }
+            let shut = shut.clone();
+            async move { log_end("mcp", serve_http(tools, &cfg.mcp, shut, stop).await) }
         });
     }
 
@@ -626,6 +683,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
             drawing: tokio::sync::Mutex::default(),
             finger: tokio::sync::Mutex::default(),
         },
+        lock: lock.clone(),
     }));
     let (screen, bus, stop_rx) = (hub.clone(), events.clone(), shutdown.clone());
     restarting("power supply", &shutdown, move || {
@@ -686,11 +744,27 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         sounds: media_sounds,
         wishes: apps.wishes.clone(),
         boot: resume::boot_id(),
+        shut: shut.clone(),
     });
     let stop_rx = shutdown.clone();
     let last_drive = tokio::spawn(keep_running("last drive", shutdown.clone(), move || {
         last_drive.clone().run(stop_rx.clone())
     }));
+    let (hub_, music_, stop_rx) = (hub.clone(), music.clone(), shutdown.clone());
+    let (video_, launcher_) = (apps.video.clone(), apps.launcher.clone());
+    let (pairing_, bluetooth_) = (apps.pairing.clone(), phone.bluetooth.clone());
+    restarting("quiet while locked", &shutdown, move || {
+        let quiet = people::Quiet {
+            shut: shut.clone(),
+            hub: hub_.clone(),
+            music: music_.clone(),
+            video: video_.clone(),
+            launcher: launcher_.clone(),
+            pairing: pairing_.clone(),
+            bluetooth: bluetooth_.clone(),
+        };
+        people::keep(quiet, stop_rx.clone())
+    });
     let account_window = apps.account_window;
     let services = Arc::new(ipc::Services {
         hub: hub.clone(),
@@ -715,6 +789,7 @@ pub async fn run(cfg: Config, options: Options) -> anyhow::Result<()> {
         places,
         directions: directions.clone(),
         removed,
+        lock,
     });
     tasks.needed(
         "screen connection",
