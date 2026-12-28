@@ -89,7 +89,7 @@ cargo run -p carlink-shell --example snapshot -- 1920x720 home night home.ppm
 
 Screens: `home`, `arrange`, `arrange-bar`, `arrange-order`, `arrange-off`, `side-bar`, `opening` (and `opening-youtube`, `opening-failed` and more, see the example), `assistant`, `arrival`, `badge`, `setup`, `setup-expired`, the settings
 pages `apps`, `apps-asks`, `driving`, `spotify`, `vehicle`, `about`, `startup` and `startup-name`, the start intro ([style guide, 13a](../../docs/design/STYLEGUIDE.md#13a-the-start)), `wifi` and its pages (`wifi-password`, `wifi-wrong` and more, see `PAGES` in the example), `phone-keypad`, `phone-filter`, `spotify-sound`, the music (`music-player`, `music-more`, `music-queue`, `music-list`, `music-library`, `music-lyrics`, `music-devices` and more, see `PAGES`), the calls
-(`call-active`, `call-map` and more, see the example) and the names of `--screen`.
+(`call-active`, `call-map` and more, see the example), the pedal (`pedal`, `pedal-asked`, `pedal-off`, `pedal-digits` and more, see `PAGES`) and the names of `--screen`.
 
 ## Layout
 
@@ -293,9 +293,14 @@ Settings:
 - Usual places (`ui::places`): the card over a map answers with `RoutineCommand::Go` or `Close`; a card that has just
   come takes no tap for 0.4 s. The settings ask for the list when their page opens and after each change. Pictures:
   `place`, `place-named`, `place-alone`, `places` and its pages.
+- Pedal (`ui/pedal.rs` and the files in `ui/pedal/`, [style guide, 9b](../../docs/design/STYLEGUIDE.md#9b-pedal)): `curve.rs`
+  draws the curve and keeps it while nothing changes, `add.rs` has the three steps of adding, `pages.rs` all other pages. A tap
+  sends `Pedal(PedalCommand)`; what counts is `ShellState::pedal`, never the tap. What is drawn in common with Starlink is
+  in `ui/ink.rs`. The serial number is in memory only while it is typed, `Debug` does not show it, and it is wiped. The demo
+  has a made-up unit (`demo/pedal.rs`) that confirms after a second.
 - One level per page, each with Back: Driving, Spotify, Display, Bluetooth, Vehicle (outside temperature,
-  range and fuel, "Not known" when the car says nothing, and the switch "Directions on the car's displays") and
-  About. That switch is off, with a line that says why, after the daemon stopped the turns by itself; a tap tries again.
+  range and fuel, "Not known" when the car says nothing, and the switches "Directions on the car's displays" and
+  "Pedal Commander", which brings the tile of the pedal) and About. The first switch is off, with a line that says why, after the daemon stopped the turns by itself; a tap tries again.
 - The Assistant line shows the estimated cost of today and of the month and the daily
   budget, in the warning colour once the budget is used up.
 

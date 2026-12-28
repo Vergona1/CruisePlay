@@ -32,12 +32,12 @@ our own drawings in the look of those apps; their names and logos belong to thei
 | Control | 38 | Names one decides by: playlist, contact, place, tab, button |
 | Body, small | 34 | Values, second lines, app names, times, album |
 | Keys | 44 | Keyboard |
-| Instrument | 92, 76 or 58 light | Numbers of the [Starlink page](#9a-starlink), and only there |
+| Instrument | 92, 76 or 58 light | Numbers of the [Starlink page](#9a-starlink), and only there. The mode of the [pedal](#9b-pedal): 92, on a wide screen 120 |
 | Clock | 38 bold | In a pill of 128 x 52; at most 116 wide, a wider font gets smaller |
 
 - At most three sizes on a screen, besides the side bar and the keys. Only the lyrics have two more: 60 bold for the line
   that is sung and 44 for the others. The Starlink page is the other exception: it is a panel of instruments, and the size
-  of a number says which one it belongs to.
+  of a number says which one it belongs to. The first page of the pedal has the mode in one large size of its own.
 - No text is smaller than 31 px, in the settings 28. If it does not fit, use fewer words, then an
   ellipsis.
 - The figures of a clock or a running time stand in cells as wide as the widest figure.
@@ -47,7 +47,7 @@ our own drawings in the look of those apps; their names and logos belong to thei
   24 between tiles, 32 between groups.
 - On another height: at least 20 px for text and 48 px for controls.
 - One finger, one tap. The font is Inter, from the package `fonts-inter`, in Medium and Bold. Light
-  is for numbers and words of 52 px and more on the Starlink page; where its file is missing they are Medium.
+  is for numbers and words of 52 px and more on the Starlink and pedal pages; where its file is missing they are Medium.
 
 ## 3. Colour
 
@@ -72,7 +72,7 @@ our own drawings in the look of those apps; their names and logos belong to thei
 - `text` on every plain ground: at least 7:1. All other text: at least 4.5:1. Unit tests enforce this.
 - Red only for ending, missed calls and faults. Green only for answering. Amber only for the assistant
   and warnings. No coloured text on a chosen tile: plain text and a sign.
-- The curves of the home picture are behind every page of ours but Starlink: 20 % strong behind lists and small text, 50 %
+- The curves of the home picture are behind every page of ours but Starlink and the pedal: 20 % strong behind lists and small text, 50 %
   behind a call. Cards are solid, so that nothing shows through behind their words.
 - Glass is a flat, see-through fill with a thin light edge. There is no live blur.
 - Status is never colour alone. Day and night cross over once, in 400 ms: the grounds fade, and words and
@@ -110,8 +110,9 @@ our own drawings in the look of those apps; their names and logos belong to thei
 | Assistant | purple `#9478F8` to `#4632C8` | two white stars |
 | Settings | blue grey `#7F86B4` to `#434871` | white gear |
 | Starlink | black `#1B1C22` to `#000000` | white satellite above the earth, no mark of the company |
+| Pedal | night blue `#242A52` to `#0B0E22` | white gas pedal under a light blue curve, no mark of the maker. There only while its switch in Settings is on |
 
-- Assistant, Settings, Spotify and Starlink have an edge of 1 px, white 22 %, because they are close to the
+- Assistant, Settings, Spotify, Starlink and Pedal have an edge of 1 px, white 22 %, because they are close to the
   colours of the home picture.
 - App colours are the same day and night.
 - Icon source: a PNG the owner put in the icon folder, else our own drawing. Other Android apps have the icon
@@ -120,7 +121,7 @@ our own drawings in the look of those apps; their names and logos belong to thei
   lies on it under the finger or around it has the same form.
 - The tile gets darker from top to bottom, with a light of 1 px along the top (white
   22 %) and a soft shadow. A plain sign has 54 % of its width; the drawings of Waze, Google Maps,
-  Spotify, YouTube and Starlink have their own size. An app with its own picture gets a plain tile
+  Spotify, YouTube, Starlink and Pedal have their own size. An app with its own picture gets a plain tile
   in the colour of the picture's edge.
 - Every sign is our own drawing on a grid of 24: stroke 2, round ends, round corners. It is made once per
   size and kept as a texture. No file of a brand is used, and no mark of a standard: Bluetooth is a phone with waves.
@@ -510,6 +511,39 @@ and no curves**, and its ground goes on behind the side bar. The code has the ex
   in 500 ms. Numbers change at once. Nothing moves without an end, and with less motion nothing of this moves.
 - **The account** is the website, as large as YouTube's, dark where the site can be. A bar at the right edge has
   the start page and "load again", both 90 or larger; it goes away while the page moves down.
+
+## 9b. Pedal
+
+The unit at the gas pedal. One idea carries the page: a large, quiet curve that bends when the mode or the level
+changes. It is a picture and no measurement, so it has no scale and no numbers. The dashed line is the pedal without the
+unit. The ground, the light letters and the thin lines are those of [Starlink](#9a-starlink). The code: `ui/pedal/`.
+
+| Mode | Night | Day |
+|---|---|---|
+| Eco | `#46D0C8` | `#006A68` |
+| City | `#68A6FF` | `#1254CC` |
+| Sport | `#B08CFF` | `#6436C8` |
+| Sport+ | `#FF70B2` | `#B21264` |
+
+- The colour of the mode is on the curve, the level, and the mark of what is chosen. Nothing else has it; it never
+  stands alone, because the mode is also written.
+- **From top to bottom**: name and state, the curve with the mode in its lower corner, the four modes, the nine levels
+  between minus and plus, the favourites, one line of words. From 1700 px on the favourites stand beside the curve.
+- **Asked, not yet confirmed**: a thin curve and a hollow mark, and "Asking" with an open ring at the top. Only what the
+  unit confirmed has the thick curve, the filled mark and the full dot. Nothing spins. When the unit does not confirm, all
+  goes back, and one amber sentence says so.
+- **The unit does not answer**: the curve lies flat, the controls stand there pale and take no tap, and two short sentences say
+  why and what to do. No mode is shown that nobody confirmed. The same while the commands of the unit are not known.
+- A tap is enough for everything. A finger may also move over the levels; it is asked once, where it is lifted.
+- The star keeps what is set now, and drops it again. A favourite is one tap. Six have room.
+- "Lift off the gas before you change this" is a hint in quiet words, no lock.
+- **Adding** has three steps: the unit, its six digits on keys like those of the phone, its name. Back keeps what was typed. The
+  digits are in no log. Too few of them: how many are missing is said at once.
+- Every page behind the first has Back and a cross; the cross leads to the first page. Until there is a unit there is
+  no such page, so the cross is not there, and "Add a device" is the first page.
+- The lights and the control lock of the unit are listed only when its commands can do them.
+- **What moves**: the curve and its colour glide for 300 ms, the mark of the mode comes from 48 px away at most. With less
+  motion both are there at once.
 
 ## 10. Android apps
 

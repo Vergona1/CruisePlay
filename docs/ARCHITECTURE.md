@@ -1446,8 +1446,8 @@ pub trait Radio { /* linux::Bluez, or made_up::MadeUpUnit */ }
 ```
 
 The page sends `ShellCommand::Pedal(PedalCommand)` and gets `ShellEvent::Pedal(PedalStatus)`, also after
-`Hello`. `carlinkd/src/pedal.rs` starts it, tells it what the phone does, and switches `pedal.enabled` with the first and
-the last unit. With `--simulate` it has a made-up unit (`made_up = true` in the status). The rules, the open places and the
+`Hello`. `carlinkd/src/pedal.rs` starts it, tells it what the phone does, and switches `pedal.enabled` on with a unit
+that is added. The switch in Settings > Vehicle does the same by hand, and only while it is on the app is in `ShellEvent::Apps`. With `--simulate` it has a made-up unit (`made_up = true` in the status). The rules, the open places and the
 way to find the commands: [README](../crates/carlink-pedal/README.md).
 
 ### 5.7 `carlink-vehicle`
@@ -1760,7 +1760,7 @@ is optional. The generated reference with all defaults is `deploy/carlink.exampl
 | `[nav]`, `.geocoder`, `.link_expansion`, `.control` | apps | default app, arrival policy, recents, home / work, provider order, base URLs and key files, short-link allow-list and limits, fuel radius rules, `suggest_places = true`, `look_up_streets = false`; `.control`: operating the apps by voice (`enabled`), `turns = true` (reading the next turn), corrected Waze labels (`waze_labels`), `diagnostic` |
 | `[http]` | apps | interface / bind address, port 8787, hostname, pairing code TTL and lockout, token store, rate limits, body limits |
 | `[phone]` | phone | backend (`auto`, `pipewire_telephony`, `ofono`), adapter, `alias = "CruisePlay"`, pairing timeout, `bluetooth`, `bluetooth_with_car = false`, `auto_connect`, `play_audio` and `to_spotify` (switches in Settings), `music_buffer_ms`, PBAP and its refresh, ringtone, `bridge_audio`, `hfp_input_node_pattern` / `hfp_output_node_pattern` |
-| `[pedal]` | pedal | `enabled = false` (comes on with the first unit and goes off with the last), `units_path` (serial numbers, names and favourites, mode 0600) |
+| `[pedal]` | pedal | `enabled = false` (the switch in Settings > Vehicle; adding a unit switches it on), `units_path` (serial numbers, names and favourites, mode 0600) |
 | `[vehicle]`, `.obd`, `.gpsd` | vehicle | staleness, tank size, default consumption, range estimate, low-range threshold, iAP2 unit knobs (`iap2_range_unit`, `iap2_temperature_divisor`, `iap2_temperature_unit`), NMEA FIFO, ELM327 device / baud / protocol / intervals (`engine_off_interval_ms`) / extra PIDs, gpsd address |
 | `[assistant]`, `.pricing`, `.transcription`, `.vad`, `.responses`, `.tts`, `.live`, `.realtime`, `.tools` | assistant | `backend = "live"` (or `pipeline`), `daily_budget_usd`, `usage_path` and the prices behind the estimate, `.live`: URL, model, voice, `speech_eagerness`, `start_timeout_ms`, `fallback_to_pipeline`, `hold_reply_until_quiet`; `api_key_file`, `allowed_hosts`, sample rate, half duplex, timers; transcription model `gpt-live-transcribe` and its WebSocket URL, delay, languages, keywords; local VAD (`end_silence_ms = 2000`); Responses model `gpt-6-luna`, URL, reasoning effort, web search, tool rounds, instructions; TTS mode, voice, models and URLs; Realtime back end (not implemented); tool timeouts, call confirmation, disabled tools |
 | `[mcp]` | assistant | optional loopback HTTP transport for the tool server |

@@ -66,6 +66,8 @@ other devices: they stay outside of the repository.
 | `Wire::abilities` | Can it set the brightness of its lights and lock its buttons? The page shows these only then |
 | `linux/mod.rs` | Does it want a Bluetooth pairing? Nothing is paired now |
 
+Its page and all that it can show: [style guide, 9b](../../docs/design/STYLEGUIDE.md#9b-pedal).
+
 Not here on purpose: anti-theft (it takes the gas pedal away), curves of one's own, and updates of the
 unit's software.
 
