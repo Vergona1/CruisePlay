@@ -818,10 +818,15 @@ impl ShellApp {
             android.drawing.is_some() && (changes || self.seen_drawing != android.drawing);
         self.seen_fitting.clone_from(&android.fitting);
         self.seen_drawing.clone_from(&android.drawing);
-        let covered = self.opening.as_ref().map(|o| &o.app);
+        // The picture of an app that was tapped meanwhile stays.
+        let covered = |app: &AppId| {
+            self.opening
+                .as_ref()
+                .is_some_and(|o| o.app == *app || o.covers(now_ms))
+        };
         let empty = front.filter(|app| {
-            (fitting && covered.is_none() && android.fitting.as_ref() == Some(app))
-                || (drawing && covered != Some(app) && android.drawing.as_ref() == Some(app))
+            let fits = fitting && self.opening.is_none() && android.fitting.as_ref() == Some(app);
+            fits || (drawing && android.drawing.as_ref() == Some(app) && !covered(app))
         });
         if let Some(app) = empty {
             let mut opening = Opening::new(app, now_ms, self.stack.current(), &self.state);
@@ -3263,7 +3268,8 @@ mod tests {
             let mut app = with_a_quiet_daemon();
             app.apply(UiAction::OpenApp(AppId::YouTube));
             at(&mut app, 1_000);
-            android(&mut app, None, Some(AppId::YouTube));
+            let empty = AppId::YouTube;
+            android(&mut app, None, Some(empty.clone()));
             let front = |app| ShellEvent::Foreground { app };
             inject(&mut app, front(AppId::YouTube));
             at(&mut app, 2_000);
@@ -3280,8 +3286,11 @@ mod tests {
             // No gap, and a bar of its own.
             assert_eq!(app.opening_share_at(3_050), 1.0);
             assert!(app.opening.as_ref().unwrap().bar_at(3_050) < first);
-            if the_first_draws {
-                android(&mut app, None, None);
+            android(&mut app, None, None);
+            at(&mut app, 4_000);
+            if !the_first_draws {
+                // Its page begins anew: that is no reason to come back.
+                android(&mut app, None, Some(empty));
             }
             at(&mut app, 9_000);
             assert!(app.window_needs_full(), "YouTube is not uncovered");
