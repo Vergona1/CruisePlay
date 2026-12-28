@@ -117,6 +117,7 @@ librespot = { version = "0.8", default-features = false }
 [patch.crates-io]
 librespot-audio = { path = "vendor/librespot-audio" }
 librespot-connect = { path = "vendor/librespot-connect" }
+librespot-core = { path = "vendor/librespot-core" }
 librespot-playback = { path = "vendor/librespot-playback" }
 
 [workspace.lints.rust]
