@@ -1215,6 +1215,7 @@ mod tests {
             "Car power dropped. Reconnecting",
             "Spotify sign-in could not be saved",
             "Spotify needs Premium. The sign-in was not kept",
+            "This Spotify account has no Premium",
             "Spotify is not signed in: open Settings",
             "Too little power. Use a stronger 5 V supply",
             "Pair Demo iPhone again in Settings",

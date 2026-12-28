@@ -53,7 +53,7 @@ const HELP: [(&str, &str); 40] = [
 
 /// Starts of reasons that the music player writes for the driver. They are said as they
 /// are; those that begin with [`REFUSED`] say all of it.
-const SAID: [&str; 14] = [
+const SAID: [&str; 15] = [
     REFUSED,
     "Spotify found ",
     "It is already in this playlist",
@@ -68,10 +68,14 @@ const SAID: [&str; 14] = [
     "Spotify has no ",
     "The music plays on another device",
     "Spotify plays on another device",
+    NO_PREMIUM,
 ];
 
 /// The service does not let this player do something.
 const REFUSED: &str = "Spotify does not ";
+
+/// Nothing plays from this account. What helps comes after it, for a page.
+const NO_PREMIUM: &str = "This Spotify account has no Premium";
 
 /// The driver wanted something else before it was done: there is nothing to say of it.
 pub fn is_out_of_date(error: &ServiceError) -> bool {
@@ -96,6 +100,9 @@ pub fn failure(error: &ServiceError) -> String {
         Some((tried, reason)) if says_what(tried) => (tried, reason),
         _ => (DID_NOT_WORK, message),
     };
+    if reason.starts_with(NO_PREMIUM) {
+        return format!("{tried}. {NO_PREMIUM}");
+    }
     if SAID.iter().any(|start| reason.starts_with(start)) {
         return match reason.starts_with(REFUSED) {
             true => reason.to_owned(),
@@ -247,6 +254,10 @@ mod tests {
                 "Spotify plays on another device. Restart it there",
             ),
             (
+                "This Spotify account has no Premium",
+                "This Spotify account has no Premium",
+            ),
+            (
                 "Only songs, episodes and albums can be added",
                 "Only songs, episodes and albums can be added",
             ),
@@ -272,6 +283,14 @@ mod tests {
                 format!("Could not control the music. {words}")
             );
         }
+        // A page has the room for what helps.
+        let page = "This Spotify account has no Premium. Once it has, tap play. Or sign in with another account in Settings";
+        assert_eq!(reason(&ServiceError::denied(page)), page);
+        let toast = failure(&ServiceError::denied(format!("Could not add it: {page}")));
+        assert_eq!(
+            toast,
+            "Could not add it. This Spotify account has no Premium"
+        );
         let error = "Could not play the music: Something else was wanted meanwhile";
         assert!(is_out_of_date(&ServiceError::unavailable(error)));
     }

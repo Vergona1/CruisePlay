@@ -1461,6 +1461,37 @@ mod tests {
     }
 
     #[test]
+    fn an_account_without_premium_is_told_as_a_whole() {
+        for no_premium in [
+            "This Spotify account has no Premium. Once it has, tap play. Or sign in with another account in Settings",
+            "This Spotify account has no Premium. Sign in again once it has, or with another account in Settings",
+        ] {
+            for size in SIZES {
+                let mut app = demo();
+                app.open(Screen::Settings);
+                app.stack.open_page(SettingsPage::Spotify);
+                app.state.spotify.connect_device = SignInState::SignedIn;
+                app.state.spotify.detail = Some(no_premium.into());
+                let l = app.layout(size.0, size.1);
+                let palette = app.palette();
+                let ctx = egui::Context::default();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.draw_settings(ui, &l, &palette, &mut Vec::new());
+                });
+                out.textures_delta.clear();
+                let told = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == no_premium => Some(t),
+                    _ => None,
+                });
+                let told = told.expect("it is on the page");
+                assert!(!told.galley.elided, "{size:?}");
+                let bottom = told.pos.y + told.galley.size().y;
+                assert!(bottom <= size.1 as f32, "{size:?}: {bottom}");
+            }
+        }
+    }
+
+    #[test]
     fn a_sign_in_that_is_not_available_does_nothing() {
         let mut app = demo();
         app.open(Screen::Settings);
