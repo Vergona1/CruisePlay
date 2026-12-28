@@ -8,13 +8,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::CoreError;
 use carlink_core::config::MapQuality;
 use carlink_core::nav::NavApp;
 use carlink_core::pictures::Pictures;
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 /// Below this the letters of the maps get soft. It is also the least that the
 /// configuration allows.
@@ -769,7 +770,7 @@ mod tests {
         for second in 1..=600 {
             let until = start + Duration::from_secs(second);
             while at < until {
-                meter.drawn(at);
+                meter.drawn(at.into_std());
                 at += Duration::from_millis(*gaps.next().unwrap());
             }
             drive.look.scale = Some(drive.wanted());

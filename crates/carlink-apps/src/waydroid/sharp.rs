@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::config::MapQuality;
 use carlink_core::nav::NavApp;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::Waydroid;
 use super::opening::{Announced, Mark};
@@ -216,7 +217,7 @@ mod tests {
         f.android.remember_scales_in(file, NavApp::Waze);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_first_map_opens_with_the_scale_that_was_found_for_it() {
         let f = Fakes::new();
         found(
@@ -247,7 +248,7 @@ mod tests {
         assert!(!f.android.has_other_scale());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_new_scale_comes_under_the_picture_of_the_app() {
         let f = Fakes::new();
         found(&f, "{}");
@@ -270,7 +271,7 @@ mod tests {
         assert_eq!(f.android.map_scale(), Some(60));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_scale_that_android_refuses_covers_the_map_only_once() {
         let f = Fakes::new();
         f.android.set_map_quality(MapQuality::Automatic).await;
@@ -294,7 +295,7 @@ mod tests {
         assert!(marks.has_changed().unwrap());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_decision_is_told_and_kept() {
         use carlink_core::pictures::Pictures;
 
@@ -341,7 +342,7 @@ mod tests {
         assert_eq!(Sharpness::new(kept, 80, 70).wanted(key), 60);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn choosing_automatic_again_forgets_what_was_found() {
         let f = Fakes::new();
         let text = r#"{"found":{"waze usual":{"scale":60,"stuck":true}},"loses_route":["waze"]}"#;

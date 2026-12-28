@@ -2,10 +2,11 @@
 //! again when it was lost. What is decided is in [`crate::android_health`].
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::ServiceError;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::{LAUNCH, Waydroid, helper_detail};
 use crate::android_health::{Look, Phase, Seen, Socket};
@@ -395,7 +396,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_app_waits_until_android_is_really_up() {
         let f = Fakes::new();
         f.state(STARTS);
@@ -417,7 +418,7 @@ mod tests {
         assert!(at("quiet-bar") < at("open"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_helper_that_cannot_wait_is_asked_the_old_way() {
         let f = Fakes::new();
         f.flag("old");
@@ -433,7 +434,7 @@ mod tests {
         assert_eq!(f.calls("open").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_app_waits_for_the_user_of_android() {
         let f = Fakes::new();
         f.state(&format!("{GOOD}user=locked\n"));
@@ -446,7 +447,7 @@ mod tests {
         assert_eq!(f.calls("open").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn settings_that_were_refused_do_not_hold_up_an_app() {
         let f = Fakes::new();
         f.flag("loud");
@@ -459,7 +460,7 @@ mod tests {
         assert_eq!(f.calls("quiet-bar").len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_new_compositor_starts_android_again() {
         let f = Fakes::with_screen();
         f.screen("one");
@@ -482,7 +483,7 @@ mod tests {
         assert!(!f.android.lock().opened);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_dead_android_that_is_found_is_no_android_to_open_apps_in() {
         let f = Fakes::new();
         f.state(DEAD);
@@ -494,7 +495,7 @@ mod tests {
         assert!(f.calls("session stop").is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_android_that_does_not_end_is_not_started_twice() {
         let f = Fakes::with_screen();
         f.screen("one");
@@ -514,7 +515,7 @@ mod tests {
         assert_eq!(f.phase(), Phase::Up);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_restart_that_was_broken_off_is_taken_up_again() {
         let f = Fakes::with_screen();
         f.screen("one");
@@ -530,7 +531,7 @@ mod tests {
         assert_eq!(f.phase(), Phase::Up);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_first_start_waits_for_the_compositor() {
         let f = Fakes::with_screen();
         f.flag("down");
@@ -545,7 +546,7 @@ mod tests {
         assert_eq!(f.calls("session start").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_session_that_the_owner_ended_is_left_alone() {
         let f = Fakes::with_screen();
         f.screen("one");
@@ -557,7 +558,7 @@ mod tests {
         assert!(f.calls("session start").is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_session_that_went_with_the_compositor_is_not_left_alone() {
         let f = Fakes::with_screen();
         f.screen("one");

@@ -379,7 +379,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_screen_is_told_of_every_app_that_opens() {
         let f = crate::waydroid::tests::Fakes::new();
         let events = EventBus::new(16);

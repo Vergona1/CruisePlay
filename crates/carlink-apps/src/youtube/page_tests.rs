@@ -12,7 +12,9 @@ use tokio::net::TcpListener;
 
 use super::*;
 
-const BUDGET: Duration = Duration::from_secs(10);
+/// Only for a browser that hangs: an answer ends the waiting, on a busy computer later than
+/// on an idle one. No test measures time with it.
+const BUDGET: Duration = Duration::from_secs(60);
 /// The middle of our button that leaves the full screen.
 const BACK: (f64, f64) = (220.0, 76.0);
 /// The page is 1.5 times as large as its own pixels.
@@ -113,7 +115,7 @@ impl Bench {
             devtools_port: port,
             profile_dir: dir.path().join("profile"),
             home_url: format!("http://127.0.0.1:{site}{path}"),
-            command_timeout_ms: 5_000,
+            command_timeout_ms: 60_000,
             chromium_args: [
                 "--headless=new",
                 // The side bar.
@@ -163,7 +165,8 @@ impl Bench {
 
     /// Waits until a script says so.
     async fn until(&mut self, script: &str) {
-        for _ in 0..100 {
+        let began = std::time::Instant::now();
+        while began.elapsed() < BUDGET {
             if self.page.evaluate(script, BUDGET).await == Ok(Value::Bool(true)) {
                 return;
             }
@@ -1009,15 +1012,14 @@ async fn an_advertisement_or_a_dead_short_does_not_stop_the_others() {
         b.status().await;
         b.fill().await;
         b.until("window.went.join() === 'a,b'").await;
-        // It gets its time, and no more.
-        b.stays_for(6).await;
-        for _ in 0..3 {
-            if b.js("window.went.length").await == 3 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
-        assert_eq!(b.js("window.went.join()").await, "a,b,c", "{what}");
+        b.until("window.went.join() === 'a,b,c'").await;
+        // It got its ten seconds and no more, by the clock of the page.
+        let had = b.js("came[2] - came[1]").await.as_f64().unwrap();
+        let lost = b.js("lost").await.as_f64().unwrap();
+        assert!(
+            had > 9_000.0 && had - lost < 15_000.0,
+            "{what}: {had} {lost}"
+        );
         b.is_there("c").await;
         b.picture_alone().await;
         b.end().await;

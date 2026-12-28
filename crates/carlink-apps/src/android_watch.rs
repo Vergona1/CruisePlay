@@ -485,7 +485,7 @@ mod tests {
     }
 
     /// Automatic: the other map has a scale of its own, and nothing else wakes the task.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_scale_of_another_map_comes_when_no_route_runs() {
         use crate::nav_control::NavControl;
         use crate::waydroid::tests::Fakes;
@@ -532,7 +532,7 @@ mod tests {
     }
 
     /// The Spotify app of Android was opened last.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_driver_is_told_what_a_new_map_quality_waits_for() {
         use crate::nav_control::NavControl;
         use crate::waydroid::tests::Fakes;

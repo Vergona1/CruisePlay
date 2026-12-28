@@ -3,10 +3,11 @@
 //! are checked by systemd before their programs start; their copies are asked for here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::nav::NavApp;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::{Waydroid, heal, helper_detail};
 
@@ -235,7 +236,7 @@ mod tests {
     use super::super::tests::Fakes;
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_files_are_checked_before_the_first_app_and_after_a_stop() {
         let f = Fakes::new();
         let cures = f.android.cures();
@@ -258,7 +259,7 @@ mod tests {
         assert_eq!(*cures.borrow(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_check_without_an_answer_is_made_again_before_waze_opens() {
         assert!(is_sure("tiles=large\nuser=ok\n"), "it stays so");
         for said in ["busy\n", "tiles=unknown\nuser=ok\n"] {
@@ -284,7 +285,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn waze_that_was_stopped_is_mended_without_being_opened() {
         let f = Fakes::new();
         let files = f.dir.path().join("files");
@@ -305,7 +306,7 @@ mod tests {
         assert_eq!(*f.android.cures().borrow(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn good_copies_are_made_while_waze_runs_and_no_app_is_touched() {
         let f = Fakes::new();
         let files = f.dir.path().join("files");
@@ -331,7 +332,7 @@ mod tests {
         assert_eq!(f.android.keep_waze(false).await, KEEP_NEVER);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_other_files_are_copied_also_without_android_and_rest_as_they_ask() {
         let f = Fakes::new();
         let files = f.dir.path().join("files");
@@ -362,7 +363,7 @@ mod tests {
         assert_eq!(news(said), "user=saved config=poorer");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_check_that_fails_keeps_no_app_from_opening() {
         let f = Fakes::new();
         f.flag("blind");

@@ -4,7 +4,9 @@
 //! saying so when Android has lost the screen and starts over and over. This module
 //! only decides, from what [`crate::waydroid`] sees; the time is always passed in.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 /// How far Android is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

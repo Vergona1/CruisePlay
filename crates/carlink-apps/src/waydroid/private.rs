@@ -8,12 +8,13 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::ServiceError;
 use carlink_core::google::GoogleAccount;
 use carlink_core::shutdown::Shutdown;
 use carlink_core::task::keep_running;
+use tokio::time::Instant;
 
 use super::heal::{PREPARE_TRIES, is_too_old, told};
 use super::{PRIVATE_APP, Waydroid, valid_package};
@@ -242,7 +243,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn they_go_off_once_for_each_start_and_hold_up_no_app() {
         let f = Fakes::new();
         f.android.close_private_apps().await;
@@ -258,7 +259,7 @@ mod tests {
         assert_eq!(f.calls("private-apps").len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_android_that_refuses_is_not_asked_for_ever() {
         let f = Fakes::new();
         f.android.ensure_ready().await.unwrap();
@@ -292,14 +293,12 @@ mod tests {
     }
 
     /// One app that cannot be switched off must not cost a call every few seconds.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_app_that_stays_is_tried_less_and_less_often() {
         for listed in [false, true] {
             let f = Fakes::new();
             let programs = tempfile::tempdir().unwrap();
             let look = async || {
-                // The programs here may take their time.
-                f.android.mark_ready();
                 if listed {
                     f.android.look_for_apps().await;
                 } else {
@@ -317,7 +316,6 @@ mod tests {
                 }
             };
             let calls = || f.calls("private-apps").len();
-            // That may be longer than the first pause.
             let pause = |on: bool| {
                 let next = &mut f.android.lock().private.next;
                 assert!(next.is_some());
@@ -347,7 +345,6 @@ mod tests {
             assert_eq!(calls(), 5, "{listed}");
             // It worked in the end: the next time it is quick again.
             f.unflag("refuse");
-            f.android.mark_ready();
             f.android.close_private_apps().await;
             assert_eq!(calls(), 6);
             look().await;
@@ -357,17 +354,14 @@ mod tests {
     }
 
     /// A good answer, and the app runs all the same.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_app_that_runs_on_after_a_good_answer_is_not_told_every_time() {
         let f = Fakes::new();
         let programs = tempfile::tempdir().unwrap();
         let dir = programs.path().join("80");
         std::fs::create_dir(&dir).unwrap();
         let run = |app: &str| std::fs::write(dir.join("cmdline"), app).unwrap();
-        let look = async || {
-            f.android.mark_ready();
-            f.android.end_private_apps(programs.path()).await
-        };
+        let look = async || f.android.end_private_apps(programs.path()).await;
         f.android.ensure_ready().await.unwrap();
         run(GMAIL);
         assert!(look().await);
@@ -388,7 +382,7 @@ mod tests {
         assert_eq!(f.calls("private-apps").len(), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_helper_that_is_too_old_is_asked_once_for_each_start() {
         let f = Fakes::new();
         let programs = tempfile::tempdir().unwrap();
@@ -399,7 +393,6 @@ mod tests {
         for starts in 1..=2 {
             f.android.ensure_ready().await.unwrap();
             for _ in 0..3 {
-                f.android.mark_ready();
                 f.android.close_private_apps().await;
                 f.android.look_for_apps().await;
                 assert!(!f.android.end_private_apps(programs.path()).await);
@@ -409,7 +402,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn nothing_opens_them() {
         let f = Fakes::new();
         for app in [GMAIL, DRIVE, "com.android.chrome"] {
@@ -428,7 +421,7 @@ mod tests {
         f.android.launch(STORE).await.unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_that_was_installed_gets_no_tile_and_goes_off() {
         let f = Fakes::new();
         f.android.ensure_ready().await.unwrap();
@@ -461,7 +454,7 @@ mod tests {
         assert_eq!(f.android.tiles().len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn one_that_runs_ends_at_once() {
         let f = Fakes::new();
         let programs = tempfile::tempdir().unwrap();
@@ -490,7 +483,7 @@ mod tests {
         assert_eq!(f.calls("private-apps").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_shared_account_opens_everything_again() {
         let f = Fakes::new();
         f.android.set_google_account(GoogleAccount::Shared);

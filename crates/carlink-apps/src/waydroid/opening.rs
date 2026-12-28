@@ -2,10 +2,11 @@
 //! whether it has drawn anything yet. And the share of the Pi that Android gets.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use carlink_core::{AndroidStatus, ServiceError};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::heal::is_too_old;
 use super::{Waydroid, says};
@@ -178,7 +179,7 @@ mod tests {
         marks.borrow().as_ref().map(|(_, p)| p.clone())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_app_is_announced_until_it_is_open() {
         let f = Fakes::new();
         let opening = f.android.opening();
@@ -217,7 +218,7 @@ mod tests {
         assert_eq!(package(&opening), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_app_behind_our_screens_is_not_announced() {
         let f = Fakes::new();
         let mut told = f.android.opening();
@@ -231,7 +232,7 @@ mod tests {
         told.borrow_and_update();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn only_an_app_that_starts_from_nothing_is_asked_for_its_picture() {
         let f = Fakes::new();
         let drawing = f.android.drawing();
@@ -261,7 +262,7 @@ mod tests {
         assert_eq!(package(&drawing), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_slow_first_picture_is_awaited_and_a_ready_app_is_not_held_back() {
         let f = Fakes::new();
         f.android.ensure_ready().await.unwrap();
@@ -295,7 +296,7 @@ mod tests {
         assert_eq!(f.android.first_picture("com.waze").await, "blank");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_share_of_android_is_set_when_it_has_a_container() {
         let f = Fakes::new();
         assert!(!f.android.set_pace(true).await.unwrap());

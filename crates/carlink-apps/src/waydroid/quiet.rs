@@ -45,7 +45,7 @@ mod tests {
     use super::super::tests::Fakes;
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn banners_and_floating_maps_go_once_for_each_start() {
         let f = Fakes::new();
         f.android.quiet_apps().await;
@@ -61,7 +61,7 @@ mod tests {
         assert_eq!(f.calls("quiet-apps").len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_map_app_that_was_installed_later_is_told() {
         let f = Fakes::new();
         // Waze is always in the list of this Android.
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(beat().await, 4);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_switch_takes_it_back_and_a_refusal_is_not_repeated_for_ever() {
         let f = Fakes::with_config(|cfg| cfg.quiet_apps = false);
         f.android.ensure_ready().await.unwrap();

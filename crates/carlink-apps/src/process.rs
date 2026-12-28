@@ -112,6 +112,10 @@ pub async fn run_capped(
     timeout: Duration,
     cap: usize,
 ) -> Result<CmdOutput, ServiceError> {
+    #[cfg(test)]
+    if let Some(answer) = crate::waydroid::stand_in::run(program, args).await {
+        return Ok(answer);
+    }
     let mut cmd = Command::new(program);
     cmd.args(args)
         .envs(env.pairs())
@@ -159,6 +163,52 @@ pub async fn run_capped(
 /// Starts `program` and leaves it running (sessions and windows).
 pub fn spawn_detached(program: &str, args: &[&str], env: &ChildEnv) -> Result<Child, ServiceError> {
     spawn(program, args, env, false)
+}
+
+/// A program that runs on beside this one.
+#[derive(Debug)]
+pub enum Running {
+    /// Its process.
+    Process(Child),
+    /// What a test has in its place.
+    #[cfg(test)]
+    StandIn(crate::waydroid::stand_in::Left),
+}
+
+impl Running {
+    /// It has ended, or nothing is known of it.
+    pub fn is_over(&mut self) -> bool {
+        match self {
+            Self::Process(child) => !matches!(child.try_wait(), Ok(None)),
+            #[cfg(test)]
+            Self::StandIn(left) => left.is_over(),
+        }
+    }
+
+    /// Ends it, and waits until it is gone.
+    pub async fn kill(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Process(child) => child.kill().await,
+            #[cfg(test)]
+            Self::StandIn(left) => {
+                left.kill();
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The same as [`spawn_detached`], for a program that is only looked after.
+pub fn leave_running(
+    program: &str,
+    args: &[&str],
+    env: &ChildEnv,
+) -> Result<Running, ServiceError> {
+    #[cfg(test)]
+    if let Some(left) = crate::waydroid::stand_in::leave(program, args) {
+        return Ok(Running::StandIn(left));
+    }
+    spawn_detached(program, args, env).map(Running::Process)
 }
 
 /// Starts `program`; it is killed when the returned handle is dropped.

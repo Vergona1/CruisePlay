@@ -462,7 +462,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_route_that_the_driver_ended_in_the_app_is_not_started_again() {
         const REPORT: (&str, &str) = ("mapReportButtonView", "Report");
         const ARRIVAL: (&str, &str) = ("lblArrivalTime", "9:02 PM");

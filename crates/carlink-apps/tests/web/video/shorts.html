@@ -27,8 +27,17 @@
   <div id="navigation-button-down"><button>down</button></div></div>
 <script>
   window.taps = 0;
-  // Every Short that was there, in this order.
+  // Every Short that was there, in this order, and when it came, ms.
   window.went = [];
+  window.came = [];
+  // What a busy computer took from this page, ms: it did not get its turn when it was due.
+  window.lost = 0;
+  let turnAt = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    window.lost += Math.max(0, now - turnAt - 200);
+    turnAt = now;
+  }, 100);
   const asked = new URLSearchParams(location.search);
   const by = asked.get('by') ?? 'scroll';
   const names = ['a', 'b', 'c', 'd'].slice(0, asked.has('own') ? 4 : 3);
@@ -69,6 +78,7 @@
     }
     if (asked.has('many') && window.went.length) { v = player(); }
     window.went.push(names[to]);
+    window.came.push(performance.now());
     if (asked.get('ad') === names[to]) { v.pause(); return; }
     list.children[to].firstChild.querySelector('.still').after(v);
     history.replaceState({}, '', `/shorts/${names[to]}${location.search}`);

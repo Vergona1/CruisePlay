@@ -13,20 +13,20 @@
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use carlink_core::config::{MapQuality, ThemeMode, WaydroidConfig};
 use carlink_core::google::GoogleAccount;
 use carlink_core::nav::{GeoPoint, NavApp};
 use carlink_core::{AndroidStatus, ServiceError};
-use tokio::process::Child;
 use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::time::Instant;
 
 use crate::android_health::{Health, Phase};
 use crate::android_size::scale_for;
 use crate::app_link::LinkToken;
-use crate::process::{self, APP_LIST_CAPTURE, ChildEnv, CmdOutput};
+use crate::process::{self, APP_LIST_CAPTURE, ChildEnv, CmdOutput, Running};
 use crate::sharpness::{Memory, Sharpness};
 use crate::uri;
 use crate::windows::AndroidPlace;
@@ -38,6 +38,8 @@ mod opening;
 pub(crate) mod private;
 mod quiet;
 mod sharp;
+#[cfg(test)]
+pub(crate) mod stand_in;
 
 /// Where the root helper is installed (see `src/bin/carlink-intent.rs`).
 pub const HELPER_PATH: &str = "/usr/libexec/carlink-intent";
@@ -437,8 +439,8 @@ struct Screen {
 #[derive(Debug, Default)]
 struct State {
     apps: Option<Vec<String>>,
-    session: Option<Child>,
-    ui: Option<Child>,
+    session: Option<Running>,
+    ui: Option<Running>,
     ready_seen: Option<Instant>,
     /// Android was ready in this session.
     was_ready: bool,
@@ -676,7 +678,7 @@ impl Waydroid {
     fn is_up(&self) -> bool {
         let mut st = self.lock();
         let lives = match st.session.as_mut() {
-            Some(child) => matches!(child.try_wait(), Ok(None)),
+            Some(session) => !session.is_over(),
             // Started before this daemon was.
             None => true,
         };
@@ -726,7 +728,7 @@ impl Waydroid {
             // Only a session of our own, in which nothing was opened yet. When another
             // one runs already, the process we start ends at once.
             let ours = st.session.as_mut();
-            let ours = ours.is_some_and(|s| matches!(s.try_wait(), Ok(None)));
+            let ours = ours.is_some_and(|s| !s.is_over());
             let may_restart = ours && !st.opened;
             let screen = st.screen.filter(|_| !st.fitted);
             let known = |s: Screen| {
@@ -1276,8 +1278,8 @@ impl Waydroid {
             (st.was_ready, st.mended, st.mend_tries) = (false, false, 0);
             [st.session.take(), st.ui.take()]
         };
-        for mut child in left.into_iter().flatten() {
-            let _ = tokio::time::timeout(QUICK, child.kill()).await;
+        for mut program in left.into_iter().flatten() {
+            let _ = tokio::time::timeout(QUICK, program.kill()).await;
         }
     }
 
@@ -1287,11 +1289,11 @@ impl Waydroid {
         let command = self.command();
         let mut st = self.lock();
         let gone = match st.session.as_mut() {
-            Some(child) => child.try_wait().map(|s| s.is_some()).unwrap_or(true),
+            Some(session) => session.is_over(),
             None => true,
         };
         if gone {
-            let session = process::spawn_detached(&command, &["session", "start"], &self.env);
+            let session = process::leave_running(&command, &["session", "start"], &self.env);
             st.session = Some(session.map_err(plain)?);
             // A new session may have different apps; forget the cached list.
             st.apps = None;
@@ -1323,7 +1325,7 @@ impl Waydroid {
         let mut st = self.lock();
         st.frozen = frozen;
         if st.ui.is_none() || frozen {
-            let ui = process::spawn_detached(&command, &["show-full-ui"], &self.env);
+            let ui = process::leave_running(&command, &["show-full-ui"], &self.env);
             st.ui = Some(ui.map_err(plain)?);
         }
         Ok(())
@@ -2250,7 +2252,8 @@ pub(crate) mod tests {
         assert!(w.lock().session.is_none());
     }
 
-    /// Android, its `waydroid` and its root helper, which write down each call.
+    /// Android, its `waydroid` and its root helper (`stand_in.rs`), which write down each
+    /// call. Meant for a paused clock.
     /// With `deaf` the process of the session stays when Android is down.
     /// The files `down` (no session) and `broken` (no answer about its state)
     /// change what they say; the size properties are files as well. With `foreign`
@@ -2276,114 +2279,9 @@ pub(crate) mod tests {
         }
 
         fn in_env(screen: bool, change: impl FnOnce(&mut WaydroidConfig)) -> Self {
-            // Two of them may run at once, and Windows lets only one write to the file.
-            #[cfg(windows)]
-            let scripts = [
-                (
-                    "waydroid.cmd",
-                    "@echo off\r\n\
-                     :log\r\n\
-                     2>nul (>>\"%~dp0calls\" echo %*) || goto log\r\n\
-                     if \"%1 %2\"==\"session start\" del \"%~dp0down\" 2>nul\r\n\
-                     if \"%1 %2\"==\"session stop\" >\"%~dp0down\" echo x\r\n\
-                     if \"%1\"==\"status\" if exist \"%~dp0broken\" exit /b 1\r\n\
-                     if \"%1\"==\"status\" if not exist \"%~dp0down\" echo Session: RUNNING\r\n\
-                     if \"%1\"==\"status\" if not exist \"%~dp0down\" echo Container: RUNNING\r\n\
-                     if \"%2\"==\"set\" >\"%~dp0%3\" echo %4\r\n\
-                     if \"%2\"==\"get\" if exist \"%~dp0%3\" type \"%~dp0%3\"\r\n\
-                     if \"%2\"==\"list\" echo packageName: com.waze\r\n\
-                     if \"%2\"==\"list\" if exist \"%~dp0apps\" type \"%~dp0apps\"\r\n\
-                     if not \"%1 %2\"==\"session start\" exit /b 0\r\n\
-                     if exist \"%~dp0foreign\" exit /b 0\r\n\
-                     for /l %%i in (1,1,20) do (if exist \"%~dp0calls\" \
-                     if not exist \"%~dp0down\" ping -n 2 127.0.0.1 >nul) & \
-                     (if exist \"%~dp0deaf\" ping -n 2 127.0.0.1 >nul)\r\n\
-                     exit /b 0\r\n",
-                ),
-                (
-                    "helper.cmd",
-                    "@echo off\r\n\
-                     :log\r\n\
-                     2>nul (>>\"%~dp0calls\" echo %*) || goto log\r\n\
-                     if exist \"%~dp0refuse\" exit /b 1\r\n\
-                     if exist \"%~dp0old\" if \"%1\"==\"drawn\" goto old\r\n\
-                     if exist \"%~dp0old\" if \"%2\"==\"wait\" goto old\r\n\
-                     if exist \"%~dp0old\" if \"%1\"==\"private-apps\" goto old\r\n\
-                     if \"%1\"==\"quiet-bar\" if exist \"%~dp0loud\" exit /b 1\r\n\
-                     if \"%1\"==\"android-stop\" if exist \"%~dp0undead\" exit /b 1\r\n\
-                     if \"%1\"==\"android-state\" if exist \"%~dp0state\" type \"%~dp0state\"\r\n\
-                     if \"%1\"==\"area\" if exist \"%~dp0window\" type \"%~dp0window\"\r\n\
-                     if \"%1\"==\"area\" if not exist \"%~dp0window\" echo session=1920x882\r\n\
-                     if \"%1\"==\"density\" if exist \"%~dp0density\" type \"%~dp0density\"\r\n\
-                     if \"%1\"==\"redraw\" if exist \"%~dp0redraws\" type \"%~dp0redraws\"\r\n\
-                     if \"%1\"==\"heal-files\" if exist \"%~dp0blind\" exit /b 1\r\n\
-                     if \"%1\"==\"look-files\" if exist \"%~dp0blind\" exit /b 1\r\n\
-                     if \"%1\"==\"heal-files\" if exist \"%~dp0files\" type \"%~dp0files\"\r\n\
-                     if \"%1\"==\"look-files\" if exist \"%~dp0files\" type \"%~dp0files\"\r\n\
-                     if \"%1\"==\"keep-files\" if exist \"%~dp0blind\" goto old\r\n\
-                     if \"%1\"==\"keep-files\" if exist \"%~dp0files\" type \"%~dp0files\"\r\n\
-                     if \"%1\"==\"open\" echo opened\r\n\
-                     if \"%1\"==\"open\" if exist \"%~dp0cold\" echo cold=1\r\n\
-                     if \"%1\"==\"drawn\" if exist \"%~dp0picture\" type \"%~dp0picture\"\r\n\
-                     if \"%1\"==\"drawn\" if not exist \"%~dp0picture\" echo drawn\r\n\
-                     if \"%1\"==\"pace\" if exist \"%~dp0group\" echo set\r\n\
-                     if \"%1\"==\"fire\" type \"%~dp0answer\"\r\n\
-                     exit /b 0\r\n\
-                     :old\r\n\
-                     echo usage: 1>&2\r\n\
-                     exit /b 1\r\n",
-                ),
-            ];
-            #[cfg(not(windows))]
-            let scripts = [
-                (
-                    "waydroid",
-                    "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >>\"$d/calls\"\n\
-                     case \"$1 $2\" in\n\
-                     'session start') rm -f \"$d/down\"\n\
-                     [ ! -e \"$d/foreign\" ] || exit 0\n\
-                     for i in 1 2 3 4 5 6 7 8 9 10; do\n\
-                     if [ -e \"$d/calls\" ] && [ ! -e \"$d/down\" ]; then sleep 1; \
-                     elif [ -e \"$d/deaf\" ]; then sleep 1; fi\n\
-                     done;;\n\
-                     'session stop') : >\"$d/down\";;\n\
-                     'prop set') echo \"$4\" >\"$d/$3\";;\n\
-                     'prop get') if [ -e \"$d/$3\" ]; then cat \"$d/$3\"; fi;;\n\
-                     'app list') echo 'packageName: com.waze'\n\
-                     if [ -e \"$d/apps\" ]; then cat \"$d/apps\"; fi;;\n\
-                     'status ') [ ! -e \"$d/broken\" ] || exit 1\n\
-                     [ -e \"$d/down\" ] || printf 'Session: RUNNING\\nContainer: RUNNING\\n';;\n\
-                     esac\nexit 0\n",
-                ),
-                (
-                    "helper",
-                    "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >>\"$d/calls\"\n\
-                     [ ! -e \"$d/refuse\" ] || exit 1\n\
-                     if [ -e \"$d/old\" ]; then case \"$1 $2\" in\n\
-                     drawn*|private-apps*|*' wait') echo usage: >&2; exit 1;;\n\
-                     esac; fi\n\
-                     case $1 in\n\
-                     quiet-bar) [ ! -e \"$d/loud\" ] || exit 1;;\n\
-                     android-stop) [ ! -e \"$d/undead\" ] || exit 1;;\n\
-                     android-state) if [ -e \"$d/state\" ]; then cat \"$d/state\"; fi;;\n\
-                     area) if [ -e \"$d/window\" ]; then cat \"$d/window\"; \
-                     else echo session=1920x882; fi;;\n\
-                     density) if [ -e \"$d/density\" ]; then cat \"$d/density\"; fi;;\n\
-                     redraw) if [ -e \"$d/redraws\" ]; then cat \"$d/redraws\"; fi;;\n\
-                     heal-files|look-files) [ ! -e \"$d/blind\" ] || exit 1\n\
-                     if [ -e \"$d/files\" ]; then cat \"$d/files\"; fi;;\n\
-                     keep-files) [ ! -e \"$d/blind\" ] || { echo usage: >&2; exit 1; }\n\
-                     if [ -e \"$d/files\" ]; then cat \"$d/files\"; fi;;\n\
-                     open) echo opened; [ ! -e \"$d/cold\" ] || echo cold=1;;\n\
-                     drawn) if [ -e \"$d/picture\" ]; then cat \"$d/picture\"; \
-                     else echo drawn; fi;;\n\
-                     pace) [ ! -e \"$d/group\" ] || echo set;;\n\
-                     fire) cat \"$d/answer\";;\n\
-                     esac\nexit 0\n",
-                ),
-            ];
             let dir = tempfile::tempdir().unwrap();
-            let [command, helper] = scripts.map(|(n, s)| install_script(dir.path(), n, s));
+            let [command, helper] =
+                [stand_in::WAYDROID, stand_in::HELPER].map(|name| dir.path().join(name));
             let mut cfg = WaydroidConfig {
                 enabled: true,
                 command,
@@ -2430,7 +2328,7 @@ pub(crate) mod tests {
 
     const LARGEST: Option<(u32, u32)> = Some((1920, 882));
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn another_part_of_the_screen_changes_the_picture_and_not_the_session() {
         let f = Fakes::new();
         assert!(f.android.set_screen((1334, 882), LARGEST));
@@ -2461,7 +2359,7 @@ pub(crate) mod tests {
         assert!(at("prop set") < at("session stop"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn android_starts_again_for_its_size_only_before_an_app_is_open() {
         let f = Fakes::new();
         f.flag("down");
@@ -2484,7 +2382,7 @@ pub(crate) mod tests {
         assert_eq!(f.calls("area").last().unwrap(), "area 1772 882 100 80");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_size_of_the_last_drive_does_not_make_the_window_narrow() {
         let f = Fakes::new();
         let store = |name: &str, value: &str| {
@@ -2515,7 +2413,7 @@ pub(crate) mod tests {
         assert_eq!(f.calls("area").last().unwrap(), "area 1772 882 125 70");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_window_that_was_right_leaves_nothing_to_store_at_the_end() {
         let f = Fakes::new();
         f.flag("down");
@@ -2531,7 +2429,7 @@ pub(crate) mod tests {
         assert_eq!(f.calls("session stop").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_wider_window_stays_when_it_has_a_place() {
         let f = Fakes::new();
         let store = |value: &str| {
@@ -2554,7 +2452,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_window_that_is_too_small_keeps_the_picture_whole() {
         let f = Fakes::new();
         let window = |text: &str| std::fs::write(f.dir.path().join("window"), text).unwrap();
@@ -2582,7 +2480,7 @@ pub(crate) mod tests {
         assert_eq!(stored(), "1920");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_session_that_is_too_small_starts_again_once_while_nothing_is_open() {
         let f = Fakes::new();
         let store = |name: &str, value: &str| {
@@ -2598,7 +2496,7 @@ pub(crate) mod tests {
         assert_eq!(f.calls("session stop").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_session_that_ran_before_the_daemon_is_not_ended_for_its_size() {
         let f = Fakes::new();
         f.flag("foreign");
@@ -2613,7 +2511,7 @@ pub(crate) mod tests {
         assert_eq!(f.calls("area").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_state_that_cannot_be_read_ends_nothing() {
         let f = Fakes::new();
         f.android.launch("com.waze").await.unwrap();
@@ -2633,7 +2531,7 @@ pub(crate) mod tests {
         assert!(!f.android.refresh().await);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_destination_is_opened_or_on_its_way_or_refused() {
         let f = Fakes::new();
         let fire = || f.android.send_link(NavApp::Waze, "waze://?ll=1.5,2.5");
@@ -2647,7 +2545,7 @@ pub(crate) mod tests {
         assert_eq!(f.calls("fire").len(), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_zoom_and_the_kept_apps_are_set_once() {
         let f = Fakes::new();
         f.android.set_screen((1334, 882), LARGEST);
@@ -2669,7 +2567,7 @@ pub(crate) mod tests {
         assert_eq!(f.calls("keep").len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn android_is_told_the_colours_once_for_each_start() {
         let f = Fakes::new();
         assert!(!f.android.needs_night(true), "it does not run");
@@ -2714,7 +2612,7 @@ pub(crate) mod tests {
         assert_eq!(*night.borrow(), Some(false));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_app_may_have_run_unless_android_is_new() {
         let ran = |f: &Fakes| [NavApp::Waze, NavApp::GoogleMaps].map(|a| f.android.may_have_run(a));
         // It ran before the daemon did, with whatever is in it.
@@ -2737,7 +2635,7 @@ pub(crate) mod tests {
         assert_eq!(ran(&f), [false, false]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_size_that_was_not_taken_comes_before_the_next_app() {
         let f = Fakes::new();
         f.android.set_screen((1334, 882), LARGEST);

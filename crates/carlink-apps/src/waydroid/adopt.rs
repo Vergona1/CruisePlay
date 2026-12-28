@@ -14,7 +14,7 @@ impl Waydroid {
     fn own_session(&self) -> bool {
         let mut st = self.lock();
         let ours = st.session.as_mut();
-        ours.is_some_and(|s| matches!(s.try_wait(), Ok(None)))
+        ours.is_some_and(|s| !s.is_over())
     }
 
     /// Our session was started and has not been ready yet.
@@ -143,7 +143,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_android_that_waydroid_forgot_is_not_ended() {
         let f = Fakes::with_screen();
         f.put("wayland-test", "one");
@@ -166,7 +166,7 @@ mod tests {
         assert!(!f.android.goes_on().await);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_daemon_that_is_new_too_finds_the_android_that_works() {
         let f = Fakes::new();
         f.flag("down");
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(f.calls("android-stop").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn our_old_session_goes_before_a_new_one_starts() {
         let f = Fakes::new();
         f.flag("down");
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(f.calls("session stop").len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_new_daemon_keeps_the_density_of_an_android_that_runs() {
         for (density, width, scale) in [
             ("density=216\n", 1920, 80),
@@ -224,7 +224,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_scale_of_the_other_part_is_taken_when_that_is_allowed() {
         let f = Fakes::new();
         f.android.set_screen((1334, 882), LARGEST);
@@ -239,7 +239,7 @@ mod tests {
         assert!(!f.android.has_other_scale() && f.android.scale_stays());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_map_quality_waits_for_an_open_app_and_not_for_a_later_start() {
         let f = Fakes::new();
         // Before the first app it counts at once.
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(f.calls("area").len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_map_draws_anew_after_a_change_of_size() {
         for (package, on, times) in [
             ("com.waze", true, 1),
@@ -287,7 +287,7 @@ mod tests {
         assert!(!carlink_core::config::WaydroidConfig::default().redraw_after_resize);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_map_app_that_was_hidden_and_did_not_come_back_is_opened_again() {
         for (answer, opened) in [("hidden\n", 2), ("", 2), ("other\n", 1), ("redrawn\n", 1)] {
             let f = Fakes::with_config(|c| c.redraw_after_resize = true);
