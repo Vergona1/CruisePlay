@@ -1479,7 +1479,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_locked_pedal_shuts_the_connection_for_everything_else() {
         use crate::lock::made_up::MadeUpUnit;
-        use carlink_core::{LockAbility, UnitLock};
+        use carlink_core::{LockAbility, PedalLockCommand, PedalPin, UnitLock};
         use tokio::io::{AsyncBufReadExt, BufReader};
         let dir = tempfile::tempdir().unwrap();
         let (to, stop) = services(dir.path()).await;
@@ -1493,6 +1493,15 @@ pub(crate) mod tests {
         let unit = Arc::new(MadeUpUnit::new(LockAbility::AntiTheft, Duration::ZERO));
         unit.say(|u| u.lock = UnitLock::Locked);
         to.lock.attach(unit.clone());
+        // Only with a PIN does the lock of a unit shut anything.
+        let pin = || PedalPin::new("0000");
+        let (pin, again) = (pin(), pin());
+        let set = PedalLockCommand::SetPin {
+            pin,
+            again,
+            old: None,
+        };
+        to.lock.perform(set).await.unwrap();
         tokio::spawn(to.lock.clone().run(stop.listener()));
         to.lock.shut().until(true).await;
         // The name is made up.
