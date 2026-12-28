@@ -103,17 +103,86 @@ impl MayWrite {
         Ok(())
     }
 
+    /// The same permission, and only as long as `also` allows it too. Asking it also counts
+    /// for [`Self::was_given`] of this one.
+    pub fn and(&self, also: impl Fn() -> ServiceResult<()> + Send + Sync + 'static) -> Self {
+        let first = self.clone();
+        Self::new(move || {
+            also()?;
+            first.now()
+        })
+    }
+
     /// Whether it was given at some time. While it was not, nothing has gone out.
     pub fn was_given(&self) -> bool {
         self.given.load(Ordering::SeqCst)
     }
 }
 
+/// The very same one, not one that would answer the same.
+impl PartialEq for MayWrite {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.given, &other.given)
+    }
+}
+
+impl Eq for MayWrite {}
+
 impl fmt::Debug for MayWrite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MayWrite")
             .field("was_given", &self.was_given())
             .finish_non_exhaustive()
+    }
+}
+
+/// What the lock wants from whoever holds the connection to the unit.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LockHold {
+    /// CruisePlay is shut: no other wish is taken, and the locked unit is searched for by
+    /// itself, also beside the music of the phone. Else the right PIN could not unlock it.
+    pub shut: bool,
+    /// The lock is at work. No other wish may come between.
+    pub busy: bool,
+    /// The PIN was right and somebody waits: nothing goes before the search.
+    pub urgent: bool,
+    /// The units that are locked, or may be. They cannot be removed. The one that keeps
+    /// CruisePlay shut comes first.
+    pub locked: Vec<u32>,
+    /// The units that may still have the curve of a trial.
+    pub trials: Vec<u32>,
+    /// The highest number that something is kept for. A new unit gets a higher one, so that
+    /// it is never taken for one from before.
+    pub last: u32,
+}
+
+impl LockHold {
+    /// Whether another wish for the unit is refused, and with which words.
+    pub fn check(&self) -> ServiceResult<()> {
+        if self.shut {
+            return Err(ServiceError::denied(SHUT));
+        }
+        if self.busy {
+            return Err(ServiceError::denied(
+                "the pedal lock is at work; try again in a moment",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether this unit may be taken out of the list.
+    pub fn may_remove(&self, unit: u32, with_trial: bool) -> ServiceResult<()> {
+        if self.locked.contains(&unit) {
+            return Err(ServiceError::denied(
+                "this pedal unit is locked, or may be; unlock it before you remove it",
+            ));
+        }
+        if self.trials.contains(&unit) && !with_trial {
+            return Err(ServiceError::denied(
+                "this pedal unit may still have the curve of the trial; put its own one back first",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -337,6 +406,10 @@ pub struct PedalLockStatus {
     pub trouble: Option<String>,
     /// What the owner has to know while it is open.
     pub note: Option<LockNote>,
+    /// See [`LockHold::locked`].
+    pub locked_units: Vec<u32>,
+    /// See [`LockHold::trials`].
+    pub trials: Vec<u32>,
 }
 
 impl PedalLockStatus {
@@ -435,6 +508,27 @@ mod tests {
         assert!(may.now().is_err() && !may.was_given());
         open.store(true, Ordering::SeqCst);
         assert!(may.now().is_ok() && may.was_given());
+    }
+
+    #[test]
+    fn a_permission_with_a_second_condition_wants_both() {
+        let may = MayWrite::new(|| Ok(()));
+        let no = may.and(|| Err(ServiceError::timeout("late")));
+        assert!(no.now().is_err() && !may.was_given(), "nothing went out");
+        assert!(may.and(|| Ok(())).now().is_ok() && may.was_given());
+        assert!(may == may.clone() && may != no);
+    }
+
+    #[test]
+    fn a_locked_unit_stays_in_the_list_and_an_open_trial_is_said() {
+        let mut hold = LockHold::default();
+        assert!(hold.check().is_ok() && hold.may_remove(1, false).is_ok());
+        hold.busy = true;
+        assert!(hold.check().is_err());
+        (hold.locked, hold.trials) = (vec![1], vec![1, 2]);
+        assert!(hold.may_remove(1, true).is_err());
+        assert!(hold.may_remove(2, false).is_err());
+        assert!(hold.may_remove(2, true).is_ok() && hold.may_remove(3, false).is_ok());
     }
 
     #[tokio::test]

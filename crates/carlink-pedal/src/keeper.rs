@@ -16,12 +16,14 @@
 //!   was not sent yet.
 //! * A level belongs to a mode. It is not carried to another one, and not assumed.
 //! * A unit that is off is asked for no mode and no level.
+//! * What the pedal lock wants goes alone: no mode and no level before it is done, and a
+//!   word of the unit about its lock counts only when it cannot be from before the write.
 
 use std::time::{Duration, Instant};
 
 use carlink_core::{
-    PedalAbilities, PedalAsked, PedalFound, PedalLevel, PedalLevelWish, PedalLink, PedalMode,
-    PedalProof, PedalStatus, ServiceError, ServiceResult,
+    PedalAbilities, PedalAsked, PedalCurve, PedalFound, PedalLevel, PedalLevelWish, PedalLink,
+    PedalMode, PedalProof, PedalStatus, ServiceError, ServiceResult, UnitLock,
 };
 
 use crate::units::{Address, tidy};
@@ -85,6 +87,8 @@ const BUTTON: &str = "it was changed on the pedal unit itself";
 const LATER_WISH: &str = "another wish came after this one";
 const MODE_FIRST: &str = "the pedal unit has not told its mode yet";
 const LEVEL_FIRST: &str = "the pedal unit has not told the level of this mode yet";
+const ONE_AT_A_TIME: &str = "the pedal unit is still busy with the lock";
+const NO_CURVE_TOLD: &str = "the pedal unit did not tell its curve";
 
 /// What the wire format says of the unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -185,6 +189,12 @@ pub enum Act {
     Prove(u32),
     /// Write this order, over this connection.
     Send(u32, Order),
+    /// Write what the lock wants, over this connection.
+    SendLock(u32),
+    /// Ask the unit whether it is locked, over this connection.
+    AskLock(u32),
+    /// The wish of the lock has come to its end. With the curve after [`LockWish::Read`].
+    LockDone(ServiceResult<Option<PedalCurve>>),
     /// A wish has come to its end.
     Settled {
         /// The number that [`Keeper::ask`] gave.
@@ -192,6 +202,42 @@ pub enum Act {
         /// `Ok` only when the unit has confirmed all of it.
         result: ServiceResult<()>,
     },
+}
+
+/// What the lock wants. The content stays with whoever asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockWish {
+    /// Something that changes the lock or the curve. The unit is asked after it.
+    Write,
+    /// The curve.
+    Read,
+}
+
+/// How far that is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LockPhase {
+    /// An order from before has to be done first.
+    Waits,
+    /// It is on its way.
+    Sent {
+        at: Instant,
+        /// The unit has got it.
+        written: bool,
+        /// What it told since.
+        curve: Option<PedalCurve>,
+    },
+    /// It is written or was refused, and the unit is asked for its state.
+    Asks {
+        at: Instant,
+        done: ServiceResult<()>,
+    },
+}
+
+/// The one wish of the lock that is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LockJob {
+    wish: LockWish,
+    phase: LockPhase,
 }
 
 /// What the unit has told since it is connected.
@@ -202,11 +248,13 @@ struct Told {
     on: Option<bool>,
     brightness: Option<u8>,
     control_lock: Option<bool>,
+    /// The pedal gives nothing.
+    locked: Option<bool>,
 }
 
 impl Told {
-    fn hear(&mut self, news: News) {
-        match news {
+    fn hear(&mut self, news: &News) {
+        match *news {
             News::Mode(mode) => {
                 if self.mode != Some(mode) {
                     self.level = None;
@@ -223,7 +271,8 @@ impl Told {
             }
             News::Brightness(step) => self.brightness = Some(step),
             News::ControlLock(locked) => self.control_lock = Some(locked),
-            News::Serial(_) => {}
+            News::Locked(locked) => self.locked = Some(locked),
+            News::Serial(_) | News::Curve(_) => {}
         }
     }
 
@@ -366,6 +415,11 @@ pub struct Keeper {
     /// When the last tap came.
     asked_at: Option<Instant>,
     sent: Option<Sent>,
+    lock: Option<LockJob>,
+    /// How often the unit told its lock since [`Keeper::take_lock_words`].
+    lock_words: u64,
+    /// CruisePlay is shut until the unit works again: it is always searched for.
+    shut: bool,
     /// Who waits for the end of a wish, and for what.
     tickets: Vec<(u64, Goal)>,
     last_ticket: u64,
@@ -398,6 +452,9 @@ impl Keeper {
             goal: Goal::default(),
             asked_at: None,
             sent: None,
+            lock: None,
+            lock_words: 0,
+            shut: false,
             tickets: Vec::new(),
             last_ticket: 0,
             trouble: None,
@@ -431,6 +488,172 @@ impl Keeper {
     pub fn set_music(&mut self, music: bool, now: Instant) {
         self.music = music;
         self.turn(now);
+    }
+
+    /// What the lock wants meanwhile. `held`: no other wish goes out. `shut`: the unit in use
+    /// is searched for whatever else is going on, but a call.
+    pub fn set_hold(&mut self, shut: bool, held: bool, now: Instant) {
+        self.shut = shut;
+        if shut {
+            self.looking = None;
+        }
+        if shut || held {
+            self.drop_goal();
+        }
+        self.turn(now);
+    }
+
+    /// What was not sent yet is not sent any more.
+    fn drop_goal(&mut self) {
+        (self.goal, self.asked_at) = (Goal::default(), None);
+    }
+
+    /// Takes a wish of the lock. Its end comes with [`Act::LockDone`]. An error: it cannot be
+    /// done now, and nothing goes out. None waits for a connection.
+    pub fn ask_lock(&mut self, wish: LockWish, now: Instant) -> ServiceResult<()> {
+        let no = |why: &str| Err(ServiceError::unavailable(why));
+        if self.lock.is_some() {
+            return no(ONE_AT_A_TIME);
+        }
+        if self.facts.is_none() {
+            return no(NOT_SET_UP);
+        }
+        if self.unit.is_none() {
+            return no(NO_UNIT);
+        }
+        if !self.bluetooth {
+            return no(NO_BLUETOOTH);
+        }
+        if self.phase == Phase::Refused {
+            return Err(ServiceError::denied(REFUSED));
+        }
+        if !matches!(self.phase, Phase::Ready { .. }) {
+            self.seek(now);
+            return no(if self.busy { PHONE_FIRST } else { NOT_THERE });
+        }
+        self.drop_goal();
+        let phase = LockPhase::Waits;
+        self.lock = Some(LockJob { wish, phase });
+        self.turn(now);
+        Ok(())
+    }
+
+    /// Nobody waits for the wish of the lock any more. What the unit may not have got yet is
+    /// taken back by ending the connection.
+    pub fn drop_lock(&mut self, now: Instant) {
+        let Some(LockJob { wish, phase }) = &self.lock else {
+            return;
+        };
+        match phase {
+            LockPhase::Waits => self.end_lock(Err(ServiceError::unavailable(NOT_REACHED))),
+            LockPhase::Sent { written: false, .. } if *wish == LockWish::Write => {
+                self.take_back(now);
+            }
+            // The question behind it changes nothing.
+            LockPhase::Sent { .. } | LockPhase::Asks { .. } => {}
+        }
+        self.turn(now);
+    }
+
+    /// How often the unit has told its lock since the last call.
+    pub fn take_lock_words(&mut self) -> u64 {
+        std::mem::take(&mut self.lock_words)
+    }
+
+    /// What the unit in use says about its lock on this connection.
+    pub fn unit_lock(&self) -> UnitLock {
+        match self.told.locked {
+            Some(true) if self.is_ready() => UnitLock::Locked,
+            Some(false) if self.is_ready() => UnitLock::Enabled,
+            _ => UnitLock::Unknown,
+        }
+    }
+
+    /// The unit in use is connected.
+    pub fn is_ready(&self) -> bool {
+        matches!(self.phase, Phase::Ready { .. })
+    }
+
+    fn end_lock(&mut self, result: ServiceResult<Option<PedalCurve>>) {
+        if self.lock.take().is_some() {
+            self.acts.push(Act::LockDone(result));
+        }
+    }
+
+    /// Something may lie in the radio still. Only the end of the connection takes it back.
+    fn take_back(&mut self, now: Instant) {
+        self.leave(now);
+        self.phase = Phase::Pause {
+            until: now + PAUSES[0],
+        };
+        self.urged = true;
+    }
+
+    /// The unit has got the packet of the lock, or it will not get it.
+    fn lock_went(&mut self, went: bool, now: Instant) {
+        let Some(job) = &mut self.lock else { return };
+        let failed = || Err(ServiceError::backend(NOT_TAKEN));
+        match (&mut job.phase, job.wish) {
+            (LockPhase::Sent { written, .. }, LockWish::Read) if went => *written = true,
+            (LockPhase::Sent { .. }, LockWish::Read) => self.end_lock(failed().map(|()| None)),
+            // Also after a "no": the radio is not always sure of it.
+            (LockPhase::Sent { .. }, LockWish::Write) => {
+                let done = if went { Ok(()) } else { failed() };
+                job.phase = LockPhase::Asks { at: now, done };
+                self.acts.push(Act::AskLock(self.no));
+            }
+            (LockPhase::Asks { done, .. }, _) => {
+                let done = done.clone().map(|()| None);
+                self.end_lock(done);
+            }
+            (LockPhase::Waits, _) => {}
+        }
+    }
+
+    /// Sends the wish of the lock when its turn has come, and looks whether it is too late.
+    fn turn_lock(&mut self, now: Instant) {
+        let ready = self.is_ready() && self.sent.is_none();
+        let Some(job) = &mut self.lock else { return };
+        match &job.phase {
+            LockPhase::Waits if ready => {
+                job.phase = LockPhase::Sent {
+                    at: now,
+                    written: false,
+                    curve: None,
+                };
+                if job.wish == LockWish::Write {
+                    // What it said before is worth nothing from here on.
+                    self.told.locked = None;
+                }
+                self.acts.push(Act::SendLock(self.no));
+            }
+            LockPhase::Sent {
+                written: true,
+                curve: Some(curve),
+                ..
+            } => {
+                let curve = curve.clone();
+                self.end_lock(Ok(Some(curve)));
+            }
+            LockPhase::Sent { at, written, .. } if now >= *at + CONFIRM => {
+                let written = *written;
+                let why = if written {
+                    NO_CURVE_TOLD
+                } else {
+                    NOT_CONFIRMED
+                };
+                self.end_lock(Err(ServiceError::timeout(why)));
+                if !written {
+                    self.take_back(now);
+                }
+            }
+            LockPhase::Asks { at, done } if now >= *at + CONFIRM => {
+                let done = done.clone().map(|()| None);
+                self.end_lock(done);
+                self.take_back(now);
+            }
+            _ => {}
+        }
     }
 
     /// The owner wants the unit now: one search, also beside music.
@@ -553,6 +776,9 @@ impl Keeper {
             // Nothing waits for a connection: by then the foot may be on the gas again.
             return no(if self.busy { PHONE_FIRST } else { NOT_THERE });
         }
+        if self.lock.is_some() {
+            return no(ONE_AT_A_TIME);
+        }
         if (ask.mode.is_some() || ask.level.is_some()) && self.told.on == Some(false) {
             return no(UNIT_OFF);
         }
@@ -641,14 +867,14 @@ impl Keeper {
                 }
             }
             Event::News(no, news) if no == self.no && self.is_up() => self.hear(&news, now),
-            Event::Written(no) if no == self.no => {
-                if let Some(sent) = &mut self.sent {
-                    sent.written = true;
-                }
-            }
+            Event::Written(no) if no == self.no => match &mut self.sent {
+                Some(sent) => sent.written = true,
+                None => self.lock_went(true, now),
+            },
             Event::NotSent(no) if no == self.no && self.sent.is_some() => {
                 self.give_up(&ServiceError::backend(NOT_TAKEN), now);
             }
+            Event::NotSent(no) if no == self.no => self.lock_went(false, now),
             // Of a connection that is over.
             _ => {}
         }
@@ -721,7 +947,26 @@ impl Keeper {
     fn hear(&mut self, news: &[News], now: Instant) {
         let before = self.told;
         for news in news {
-            self.told.hear(*news);
+            match (&mut self.lock, news) {
+                // It may be older than what is on its way to the unit.
+                (
+                    Some(LockJob {
+                        wish: LockWish::Write,
+                        phase: LockPhase::Sent { .. },
+                    }),
+                    News::Locked(_),
+                ) => continue,
+                (_, News::Locked(_)) => self.lock_words += 1,
+                (
+                    Some(LockJob {
+                        wish: LockWish::Read,
+                        phase: LockPhase::Sent { curve, .. },
+                    }),
+                    News::Curve(told),
+                ) => *curve = Some(told.clone()),
+                _ => {}
+            }
+            self.told.hear(news);
             match news {
                 News::Serial(true) => {
                     self.proof = PedalProof::Accepted;
@@ -781,6 +1026,7 @@ impl Keeper {
         let sent = self.sent.is_some();
         let why = if sent { LOST_MEANWHILE } else { NOT_REACHED };
         self.give_up(&ServiceError::unavailable(why), now);
+        self.end_lock(Err(ServiceError::unavailable(LOST_MEANWHILE)));
     }
 
     /// It is not there. Tried again after a pause.
@@ -820,7 +1066,8 @@ impl Keeper {
 
     /// The unit is not searched for because of the music.
     fn waits_for_music(&self) -> bool {
-        self.music && !self.urged && matches!(self.phase, Phase::Idle | Phase::Pause { .. })
+        let own = self.music && !self.urged && !self.shut;
+        own && matches!(self.phase, Phase::Idle | Phase::Pause { .. })
     }
 
     /// Lets the time pass. To be called at [`Keeper::due`], and harmless at any time.
@@ -850,13 +1097,14 @@ impl Keeper {
         });
         if wanted {
             self.fulfil(now);
+            self.turn_lock(now);
         } else {
             self.give_up(&ServiceError::unavailable(NO_BLUETOOTH), now);
         }
     }
 
     fn follow(&mut self, now: Instant) {
-        let alone = self.music && !self.urged;
+        let alone = self.music && !self.urged && !self.shut;
         let blocked = self.busy || self.looking.is_some() || alone;
         match self.phase {
             Phase::Search { .. } if blocked => self.phase = Phase::Idle,
@@ -899,13 +1147,8 @@ impl Keeper {
             if now >= sent.at + CONFIRM {
                 self.give_up(&ServiceError::timeout(NOT_CONFIRMED), now);
                 if !sent.written {
-                    // It may lie in the radio still. Nobody expects it any more, and only
-                    // the end of the connection takes it back.
-                    self.leave(now);
-                    self.phase = Phase::Pause {
-                        until: now + PAUSES[0],
-                    };
-                    self.urged = true;
+                    // Nobody expects it any more.
+                    self.take_back(now);
                 }
             }
             return;
@@ -985,7 +1228,11 @@ impl Keeper {
             _ => None,
         };
         let notice = self.notice.as_ref().map(|notice| notice.until);
-        let all = [phase, wish, notice, self.looking];
+        let lock = self.lock.as_ref().and_then(|job| match &job.phase {
+            LockPhase::Waits => None,
+            LockPhase::Sent { at, .. } | LockPhase::Asks { at, .. } => Some(*at + CONFIRM),
+        });
+        let all = [phase, wish, notice, self.looking, lock];
         all.into_iter().flatten().min()
     }
 

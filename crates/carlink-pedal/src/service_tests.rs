@@ -1,3 +1,8 @@
+//! The service with the made-up unit.
+
+#[path = "lock_tests.rs"]
+mod lock;
+
 use super::*;
 use crate::made_up::{MadeUpUnit, MadeUpWire, WRONG_SERIAL};
 use carlink_core::PedalMode::{City, Eco, Sport};
@@ -12,6 +17,8 @@ struct Bench {
     pedal: Pedal,
     settings: watch::Sender<Arc<Config>>,
     phone: watch::Sender<PhoneNow>,
+    hold: watch::Sender<LockHold>,
+    wire: Option<Arc<dyn Wire>>,
     dir: tempfile::TempDir,
     stop: ShutdownHandle,
 }
@@ -29,12 +36,14 @@ impl Bench {
         let settings = watch::Sender::new(Arc::new(cfg));
         let unit = MadeUpUnit::default();
         let phone = watch::Sender::new(PhoneNow::default());
+        let hold = watch::Sender::new(LockHold::default());
         let (stop, shutdown) = ShutdownHandle::new();
         let deps = PedalDeps {
             settings: settings.subscribe().into(),
-            wire,
+            wire: wire.clone(),
             radio: Some(Arc::new(unit.clone())),
             phone: phone.subscribe(),
+            hold: hold.subscribe(),
         };
         let pedal = start(deps, shutdown);
         Self {
@@ -42,13 +51,15 @@ impl Bench {
             pedal,
             settings,
             phone,
+            hold,
+            wire,
             dir,
             stop,
         }
     }
 
     fn made_up() -> Self {
-        Self::new(Some(Arc::new(MadeUpWire)))
+        Self::new(Some(Arc::new(MadeUpWire::default())))
     }
 
     /// The daemon starts anew with the same files and the same unit.
@@ -57,9 +68,10 @@ impl Bench {
         let (stop, shutdown) = ShutdownHandle::new();
         let deps = PedalDeps {
             settings: self.settings.subscribe().into(),
-            wire: Some(Arc::new(MadeUpWire)),
+            wire: self.wire.clone(),
             radio: Some(Arc::new(self.unit.clone())),
             phone: self.phone.subscribe(),
+            hold: self.hold.subscribe(),
         };
         self.pedal = start(deps, shutdown);
         self.stop = stop;
@@ -95,7 +107,11 @@ impl Bench {
     }
 
     async fn ready() -> Self {
-        let bench = Self::made_up();
+        Self::made_up().comes().await
+    }
+
+    async fn comes(self) -> Self {
+        let bench = self;
         bench.add(SERIAL).await.unwrap();
         bench
             .until(|s| s.link == PedalLink::Ready && s.level.is_some())
@@ -329,11 +345,16 @@ async fn a_removed_unit_leaves_nothing() {
     b.until(|s| !s.asked.any() && s.mode == Some(Sport)).await;
     assert_eq!(b.unit.state(), (Sport, level(2)));
     let id = b.pedal.status().units[0].id;
-    b.pedal.perform(PedalCommand::Remove { id }).await.unwrap();
+    let with_trial = false;
+    b.pedal
+        .perform(PedalCommand::Remove { id, with_trial })
+        .await
+        .unwrap();
     let status = b.pedal.status();
     assert!(status.units.is_empty() && status.mode.is_none());
     assert_eq!(status.link, PedalLink::UnknownDevice);
     assert_eq!(b.file(), None);
+    assert!(!b.dir.path().join("pedal.copy.json").exists());
 }
 
 #[tokio::test(start_paused = true)]

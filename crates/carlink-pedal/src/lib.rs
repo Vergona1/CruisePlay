@@ -25,6 +25,7 @@ pub mod capture;
 pub mod keeper;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod lock;
 pub mod made_up;
 pub mod service;
 pub mod units;

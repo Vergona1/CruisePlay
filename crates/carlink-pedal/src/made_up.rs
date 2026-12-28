@@ -1,18 +1,19 @@
 //! **Made up.** A wire format and a unit that exist nowhere: for the tests and for
-//! `carlinkd --simulate`. Nothing here says anything about the real unit.
+//! `carlinkd --simulate`. Nothing here says anything about the real unit, and least of all
+//! that it can be locked: this one can, so that the pedal lock can be tried out.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use carlink_core::{PedalAbilities, PedalLevel, PedalMode, PedalSerial, Shutdown};
+use carlink_core::{PedalAbilities, PedalCurve, PedalLevel, PedalMode, PedalSerial, Shutdown};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::keeper::{Failure, Listen};
 use crate::service::{Heard, Job, Radio};
 use crate::units::Address;
-use crate::wire::{News, Order, Packet, Places, Wire};
+use crate::wire::{AntiTheft, Curves, News, Order, Packet, Places, Wire};
 use crate::writes::{Write, Writes};
 
 /// "made up" in ASCII at the end.
@@ -25,7 +26,64 @@ pub const NAME: &str = "Made-up pedal unit";
 
 /// The made-up wire format: a letter and a number.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct MadeUpWire;
+pub struct MadeUpWire {
+    /// Which kind of unit it speaks to.
+    pub lock: MadeUpLock,
+}
+
+/// How the made-up unit can be locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MadeUpLock {
+    /// With a theft protection.
+    #[default]
+    AntiTheft,
+    /// With a curve that stays at zero.
+    Curve,
+    /// Nothing is known about it, as with a real unit.
+    Unknown,
+}
+
+/// Points of a made-up curve.
+const POINTS: usize = 5;
+/// The one it has at first: throttle in even steps.
+const USUAL: [u8; POINTS] = [0, 25, 50, 75, 100];
+
+fn curve(points: &[u8]) -> PedalCurve {
+    PedalCurve {
+        bytes: points.to_vec(),
+        gives_nothing: points.iter().all(|point| *point == 0),
+    }
+}
+
+impl AntiTheft for MadeUpWire {
+    fn set(&self, locked: bool) -> Packet {
+        packet(vec![b'x', u8::from(locked)])
+    }
+}
+
+impl Curves for MadeUpWire {
+    fn read(&self) -> Packet {
+        packet(vec![b'r'])
+    }
+
+    fn write(&self, curve: &PedalCurve) -> Option<Packet> {
+        let fits = curve.bytes.len() == POINTS;
+        fits.then(|| packet([b"c", curve.bytes.as_slice()].concat()))
+    }
+
+    fn nothing(&self) -> PedalCurve {
+        curve(&[0; POINTS])
+    }
+
+    fn plain(&self) -> Option<PedalCurve> {
+        Some(curve(&USUAL))
+    }
+
+    fn softer(&self, own: &PedalCurve) -> Option<PedalCurve> {
+        let points: Vec<u8> = own.bytes.iter().map(|b| b - b / 10).collect();
+        Some(curve(&points))
+    }
+}
 
 fn mode_of(number: u8) -> Option<PedalMode> {
     PedalMode::ALL.get(usize::from(number)).copied()
@@ -80,9 +138,26 @@ impl Wire for MadeUpWire {
         }))
     }
 
+    fn anti_theft(&self) -> Option<&dyn AntiTheft> {
+        (self.lock == MadeUpLock::AntiTheft).then_some(self)
+    }
+
+    fn curves(&self) -> Option<&dyn Curves> {
+        (self.lock == MadeUpLock::Curve).then_some(self)
+    }
+
+    fn ask_lock(&self) -> Option<Packet> {
+        (self.lock != MadeUpLock::Unknown).then(|| packet(vec![b'?']))
+    }
+
     fn decode(&self, from: &str, bytes: &[u8]) -> Vec<News> {
         if from != NEWS {
             return Vec::new();
+        }
+        if let [b'c', points @ ..] = bytes
+            && points.len() == POINTS
+        {
+            return vec![News::Curve(curve(points))];
         }
         let (pairs, _) = bytes.as_chunks::<2>();
         let news = pairs.iter().filter_map(|[what, value]| match what {
@@ -92,6 +167,7 @@ impl Wire for MadeUpWire {
             b'b' => Some(News::Brightness(*value)),
             b'k' => Some(News::ControlLock(*value != 0)),
             b's' => Some(News::Serial(*value != 0)),
+            b'x' => Some(News::Locked(*value != 0)),
             _ => None,
         });
         news.collect()
@@ -111,7 +187,11 @@ struct Body {
     /// One for each mode.
     levels: [PedalLevel; 4],
     brightness: u8,
+    /// The buttons do nothing.
     locked: bool,
+    /// Its theft protection is on. It outlives the power, like the curve.
+    barred: bool,
+    curve: [u8; POINTS],
     trusted: bool,
     /// Everything that was written to it.
     written: Vec<Vec<u8>>,
@@ -124,6 +204,13 @@ struct Body {
     stalled: Option<Instant>,
     /// It is connected by a daemon that ended without a goodbye.
     held: bool,
+}
+
+impl Body {
+    /// The pedal gives nothing.
+    fn gives_nothing(&self) -> bool {
+        self.barred || self.curve == [0; POINTS]
+    }
 }
 
 /// It answers after a moment, as over the air.
@@ -148,6 +235,8 @@ impl Default for MadeUpUnit {
                 levels: [PedalLevel::BASE; 4],
                 brightness: 3,
                 locked: false,
+                barred: false,
+                curve: USUAL,
                 trusted: false,
                 written: Vec::new(),
                 connections: 0,
@@ -221,6 +310,21 @@ impl MadeUpUnit {
         });
     }
 
+    /// Its theft protection is lifted or set with its button.
+    pub fn bar(&self, barred: bool) {
+        self.change(|body| (body.barred, body.untold) = (barred, true));
+    }
+
+    /// Whether the pedal gives nothing.
+    pub fn is_barred(&self) -> bool {
+        self.body().gives_nothing()
+    }
+
+    /// The curve that it has.
+    pub fn curve(&self) -> [u8; POINTS] {
+        self.body().curve
+    }
+
     /// Its mode and level.
     pub fn state(&self) -> (PedalMode, PedalLevel) {
         let body = self.body();
@@ -253,6 +357,8 @@ impl MadeUpUnit {
             body.brightness,
             b'k',
             u8::from(body.locked),
+            b'x',
+            u8::from(body.gives_nothing()),
         ];
         let from = NEWS.to_owned();
         Heard::Message { from, bytes }
@@ -276,6 +382,25 @@ impl MadeUpUnit {
             }
             [b'b', step] => body.brightness = step,
             [b'k', locked] => body.locked = locked != 0,
+            // About these it says nothing by itself: it has to be asked.
+            [b'x', barred] => {
+                body.barred = barred != 0;
+                return None;
+            }
+            [b'c', ref points @ ..] => {
+                body.curve = points.try_into().ok()?;
+                return None;
+            }
+            [b'?'] => {
+                let bytes = vec![b'x', u8::from(body.gives_nothing())];
+                let from = NEWS.to_owned();
+                return Some(Heard::Message { from, bytes });
+            }
+            [b'r'] => {
+                let bytes = [b"c", body.curve.as_slice()].concat();
+                let from = NEWS.to_owned();
+                return Some(Heard::Message { from, bytes });
+            }
             _ => return None,
         }
         drop(body);
@@ -326,8 +451,20 @@ impl Radio for MadeUpUnit {
             }
             if stalled.is_none() && flies.is_none() {
                 let mut late = Vec::new();
-                flies = writes.next(now, &mut late).map(|write| (write, now + air));
+                flies = match writes.next(now, &mut late) {
+                    Some(write) if write.may_begin(now) => Some((write, now + air)),
+                    Some(write) => {
+                        late.push(write.no);
+                        None
+                    }
+                    None => None,
+                };
+                let refused = !late.is_empty() && flies.is_none();
                 say.extend(late.into_iter().map(|no| (no, Heard::NotSent)));
+                if refused {
+                    // Another one may be behind it.
+                    self.changed.notify_one();
+                }
             }
             if listens && awake && stalled.is_none() {
                 if !held {
@@ -410,13 +547,13 @@ mod tests {
 
     #[test]
     fn the_made_up_format_says_that_it_is_made_up() {
-        assert!(MadeUpWire.is_made_up());
-        assert!(MadeUpWire.is_likely(NAME));
+        assert!(MadeUpWire::default().is_made_up());
+        assert!(MadeUpWire::default().is_likely(NAME));
     }
 
     #[test]
     fn what_is_not_understood_says_nothing() {
-        let wire = MadeUpWire;
+        let wire = MadeUpWire::default();
         assert!(wire.decode("elsewhere", b"m\x01").is_empty());
         for odd in [&b""[..], b"m", b"m\x09", b"l\x09", b"??", b"zz\x00"] {
             assert!(wire.decode(NEWS, odd).is_empty(), "{odd:?}");

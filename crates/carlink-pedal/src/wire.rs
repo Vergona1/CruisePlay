@@ -17,7 +17,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use carlink_core::{PedalAbilities, PedalLevel, PedalMode, PedalSerial};
+use carlink_core::{LockAbility, PedalAbilities, PedalCurve, PedalLevel, PedalMode, PedalSerial};
 
 /// One thing the unit is told to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub enum Order {
 }
 
 /// One thing the unit has told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
     /// The mode that is on.
     Mode(PedalMode),
@@ -47,6 +47,12 @@ pub enum News {
     ControlLock(bool),
     /// It took the serial number, or not.
     Serial(bool),
+    /// Whether the pedal gives nothing at this moment, whatever does that: its theft
+    /// protection, or a curve that stays at zero in the mode that is on. Only what the unit
+    /// itself says, never what was written to it.
+    Locked(bool),
+    /// The curve that it has.
+    Curve(PedalCurve),
 }
 
 /// Bytes for a characteristic.
@@ -79,6 +85,61 @@ pub struct Places {
     pub notify: Vec<String>,
     /// Read once after connecting, for the state at that moment.
     pub read: Vec<String>,
+}
+
+/// A theft protection that the unit has by itself.
+///
+/// **Not known** for a real unit: nobody has seen yet whether it has one. If it belongs to
+/// what the maker sells for money and the unit does not allow it, it is an ability that the
+/// unit does not have. It is not to be got around.
+pub trait AntiTheft: Send + Sync {
+    /// Locks the pedal, or lets it work again. With an answer of the radio
+    /// ([`Packet::answered`]): without one it is not used, because nobody would know
+    /// whether it still lies in the radio.
+    fn set(&self, locked: bool) -> Packet;
+}
+
+/// Curves that the unit takes: how it answers to each position of the pedal.
+///
+/// **Not known** for a real unit, and the same holds as for [`AntiTheft`]: curves of one's
+/// own may be something that the maker sells. Every packet needs [`Packet::answered`].
+pub trait Curves: Send + Sync {
+    /// Asks for the curve that it has. It answers with [`News::Curve`].
+    fn read(&self) -> Packet;
+
+    /// Writes one. `None` when it does not fit this unit.
+    fn write(&self, curve: &PedalCurve) -> Option<Packet>;
+
+    /// The curve that stays at zero, which is the lock.
+    fn nothing(&self) -> PedalCurve;
+
+    /// A curve that gives throttle on every unit of this kind. Only when that was **proven**
+    /// with a real one. Without it such a unit is never locked, because the loss of the
+    /// saved curve would leave no way back.
+    fn plain(&self) -> Option<PedalCurve> {
+        None
+    }
+
+    /// See [`carlink_core::LockUnit::softer`].
+    fn softer(&self, _curve: &PedalCurve) -> Option<PedalCurve> {
+        None
+    }
+}
+
+/// How this unit can be locked, as far as its wire format says. It counts as not known
+/// without a way to ask the unit whether it is locked: its own word is all we believe.
+pub fn lock_ability(wire: &dyn Wire) -> LockAbility {
+    if wire.has_no_lock() {
+        LockAbility::None
+    } else if wire.ask_lock().is_none() {
+        LockAbility::Unknown
+    } else if wire.anti_theft().is_some() {
+        LockAbility::AntiTheft
+    } else if wire.curves().is_some() {
+        LockAbility::Curve
+    } else {
+        LockAbility::Unknown
+    }
 }
 
 /// How the unit is spoken to.
@@ -117,6 +178,28 @@ pub trait Wire: Send + Sync + fmt::Debug {
     /// The bytes of an order, or `None` when the unit has no such command.
     fn encode(&self, order: Order) -> Option<Packet>;
 
+    /// Its theft protection. `None` while nobody knows of one.
+    fn anti_theft(&self) -> Option<&dyn AntiTheft> {
+        None
+    }
+
+    /// Its curves. `None` while nobody knows of any.
+    fn curves(&self) -> Option<&dyn Curves> {
+        None
+    }
+
+    /// Asks whether it is locked; it answers with [`News::Locked`]. That is only a question
+    /// and changes nothing. It goes out after each write about the lock. The state at the
+    /// beginning of a connection has to come from [`Places::read`].
+    fn ask_lock(&self) -> Option<Packet> {
+        None
+    }
+
+    /// It was found out that this unit has neither of the two.
+    fn has_no_lock(&self) -> bool {
+        false
+    }
+
     /// What a message says. Empty when it is not understood, never an error: a new
     /// software of the unit may tell more.
     fn decode(&self, from: &str, bytes: &[u8]) -> Vec<News>;
@@ -141,6 +224,31 @@ mod tests {
     fn nobody_pretends_to_know_the_real_commands() {
         // Whoever fills it in changes this test, with the recording beside it.
         assert!(real().is_none());
+    }
+
+    #[test]
+    fn a_format_that_says_nothing_of_a_lock_leaves_it_unknown() {
+        #[derive(Debug)]
+        struct Bare(bool);
+        impl Wire for Bare {
+            fn abilities(&self) -> PedalAbilities {
+                PedalAbilities::default()
+            }
+            fn places(&self) -> Places {
+                Places::default()
+            }
+            fn encode(&self, _order: Order) -> Option<Packet> {
+                None
+            }
+            fn decode(&self, _from: &str, _bytes: &[u8]) -> Vec<News> {
+                Vec::new()
+            }
+            fn has_no_lock(&self) -> bool {
+                self.0
+            }
+        }
+        assert_eq!(lock_ability(&Bare(false)), LockAbility::Unknown);
+        assert_eq!(lock_ability(&Bare(true)), LockAbility::None);
     }
 
     #[test]

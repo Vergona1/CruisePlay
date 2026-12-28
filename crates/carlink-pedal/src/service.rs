@@ -13,21 +13,24 @@ use async_trait::async_trait;
 use carlink_core::config::CurrentConfig;
 use carlink_core::task::keep_running;
 use carlink_core::{
-    PedalCommand, PedalControl, PedalLevelWish, PedalMode, PedalStatus, ServiceError,
-    ServiceResult, Shutdown,
+    LockHold, LockUnitState, PedalCommand, PedalControl, PedalLevelWish, PedalMode, PedalStatus,
+    ServiceError, ServiceResult, Shutdown,
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::calm::{Calm, PhoneNow};
 use crate::keeper::{Act, Ask, BEGIN, Event, Facts, Failure, Keeper, Listen, PROOF};
+use crate::lock::{LockOrder, state_of};
 use crate::units::{Address, Units};
 use crate::wire::{Order, Packet, Places, Wire, looks_like_a_unit};
 use crate::writes::Write;
 
 /// The pauses of the phone end without an event.
 const LOOK_AT_PHONE: Duration = Duration::from_secs(1);
-const STOPPED: &str = "the pedal service stopped";
+pub(crate) const STOPPED: &str = "the pedal service stopped";
+/// Shown while there is no unit.
+const LIST_LOST: &str = "The list of your pedal units was damaged. Add your unit again.";
 
 /// What the radio is to do. The numbers are those of the connections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +137,8 @@ pub struct PedalDeps {
     pub radio: Option<Arc<dyn Radio>>,
     /// What the phone does.
     pub phone: watch::Receiver<PhoneNow>,
+    /// What the pedal lock wants.
+    pub hold: watch::Receiver<LockHold>,
 }
 
 impl std::fmt::Debug for PedalDeps {
@@ -142,18 +147,23 @@ impl std::fmt::Debug for PedalDeps {
     }
 }
 
-enum Request {
+pub(crate) enum Request {
     /// Answered when it is accepted, not when the unit has done it.
     Command(PedalCommand, oneshot::Sender<ServiceResult<()>>),
     /// Answered when the unit has confirmed it.
     Change(Ask, oneshot::Sender<ServiceResult<PedalStatus>>),
+    /// The pedal lock wants something of the unit.
+    Lock(LockOrder),
 }
 
 /// The unit, for the daemon. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Pedal {
-    requests: mpsc::Sender<Request>,
+    pub(crate) requests: mpsc::Sender<Request>,
     status: watch::Receiver<PedalStatus>,
+    /// For the pedal lock ([`crate::lock`]).
+    pub(crate) lock: watch::Receiver<LockUnitState>,
+    pub(crate) wire: Option<Arc<dyn Wire>>,
 }
 
 impl std::fmt::Debug for Request {
@@ -214,20 +224,25 @@ pub fn start(deps: PedalDeps, stop: Shutdown) -> Pedal {
         made_up: deps.wire.as_ref().is_some_and(|w| w.is_made_up()),
         ..PedalStatus::default()
     });
+    // It outlives a new start of the task: its count of words never goes back.
+    let (lock, lock_seen) = watch::channel(LockUnitState::default());
+    let wire = deps.wire.clone();
     // There is one receiver, so it stays outside of what is started again.
     let queue = Arc::new(Mutex::new(queue));
     let again = stop.clone();
     tokio::spawn(keep_running("pedal", again, move || {
         let (deps, queue) = (deps.clone(), queue.clone());
-        let (status, stop) = (status.clone(), stop.clone());
+        let (status, lock, stop) = (status.clone(), lock.clone(), stop.clone());
         async move {
             let mut queue = queue.lock().await;
-            run(deps, &mut queue, status, stop).await;
+            run(deps, &mut queue, status, lock, stop).await;
         }
     }));
     Pedal {
         requests,
         status: seen,
+        lock: lock_seen,
+        wire,
     }
 }
 
@@ -235,8 +250,15 @@ async fn run(
     deps: PedalDeps,
     requests: &mut mpsc::Receiver<Request>,
     status: watch::Sender<PedalStatus>,
+    lock: watch::Sender<LockUnitState>,
     stop: Shutdown,
 ) {
+    // The connection of a task that broke off is over, and so is what was told over it.
+    let nothing = LockUnitState::default();
+    lock.send_modify(|state| {
+        let word = state.word;
+        *state = LockUnitState { word, ..nothing };
+    });
     let (jobs, mut jobs_rx) = mpsc::unbounded_channel();
     let (heard_tx, heard) = mpsc::channel(64);
     let radio = deps.radio.clone();
@@ -250,7 +272,7 @@ async fn run(
     let path = deps.settings.get().pedal.units_path.clone();
     let from = path.clone();
     let units = tokio::task::spawn_blocking(move || Units::load(&from)).await;
-    let units = units.unwrap_or_default();
+    let (units, lost) = units.unwrap_or_default();
     let facts = deps.wire.as_ref().map(|wire| Facts {
         abilities: wire.abilities(),
         needs_proof: wire.needs_proof(),
@@ -261,11 +283,15 @@ async fn run(
         calm: Calm::default(),
         bluetooth: false,
         units,
+        lost,
         path,
         wire: deps.wire,
         jobs,
         waiting: HashMap::new(),
         status,
+        lock,
+        order: None,
+        hold: deps.hold,
     };
     let now = Instant::now().into_std();
     actor.keeper.use_unit(actor.units.address(), now);
@@ -279,15 +305,37 @@ struct Actor {
     calm: Calm,
     bluetooth: bool,
     units: Units,
+    /// There were some, and nobody can read them any more.
+    lost: bool,
     path: PathBuf,
     wire: Option<Arc<dyn Wire>>,
     jobs: mpsc::UnboundedSender<Job>,
     /// Who waits for the end of a wish, by its ticket.
     waiting: HashMap<u64, oneshot::Sender<ServiceResult<PedalStatus>>>,
     status: watch::Sender<PedalStatus>,
+    /// What the unit says about its lock.
+    lock: watch::Sender<LockUnitState>,
+    /// The wish of the lock that the keeper has.
+    order: Option<LockOrder>,
+    hold: watch::Receiver<LockHold>,
 }
 
 impl Actor {
+    /// Follows what the lock wants meanwhile, and says whether somebody waits for the unit.
+    fn follow_hold(&mut self, now: Instant) -> LockHold {
+        let hold = self.hold.borrow_and_update().clone();
+        let now = now.into_std();
+        if hold.shut
+            && let Some(locked) = hold.locked.first()
+            && self.units.is_other(*locked)
+            && self.units.choose(*locked).is_ok()
+        {
+            // Only the locked one opens the screen again. It is saved with the next change.
+            self.keeper.use_unit(self.units.address(), now);
+        }
+        self.keeper.set_hold(hold.shut, hold.busy, now);
+        hold
+    }
     async fn serve(
         mut self,
         requests: &mut mpsc::Receiver<Request>,
@@ -296,13 +344,19 @@ impl Actor {
         mut phone: watch::Receiver<PhoneNow>,
         mut stop: Shutdown,
     ) {
-        let mut phone_told = true;
+        let (mut phone_told, mut hold_told) = (true, true);
+        let mut hold_news = self.hold.clone();
         loop {
             let now = Instant::now();
-            let enabled = settings.get().pedal.enabled;
+            hold_news.mark_unchanged();
+            let hold = self.follow_hold(now);
+            // The way back must not hang on a switch that nobody can reach now.
+            let enabled = settings.get().pedal.enabled || hold.shut;
             self.keeper.set_enabled(enabled, now.into_std());
             let state = *phone.borrow_and_update();
             let busy = self.calm.is_busy(self.bluetooth, state, now.into_std());
+            // Somebody with the right PIN sits there and cannot drive.
+            let busy = busy && !hold.urgent;
             self.keeper.set_busy(busy, now.into_std());
             self.keeper.set_music(state.music, now.into_std());
             self.act(now);
@@ -319,8 +373,19 @@ impl Actor {
                     None => std::future::pending().await,
                 }
             };
+            let given_up = async {
+                match &mut self.order {
+                    Some(order) => order.reply.closed().await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 () = stop.wait() => return,
+                () = given_up => {
+                    self.order = None;
+                    self.keeper.drop_lock(Instant::now().into_std());
+                }
+                changed = hold_news.changed(), if hold_told => hold_told = changed.is_ok(),
                 request = requests.recv() => match request {
                     Some(request) => self.request(request).await,
                     None => return,
@@ -379,7 +444,7 @@ impl Actor {
 
     /// Does what the keeper wants, and shows the state.
     fn act(&mut self, now: Instant) {
-        let mut settled = Vec::new();
+        let (mut settled, mut lock_done) = (Vec::new(), None);
         loop {
             let acts = self.keeper.take_acts();
             if acts.is_empty() {
@@ -402,6 +467,7 @@ impl Actor {
                             no,
                             packet,
                             until: now + PROOF,
+                            may: None,
                         }),
                         None => continue,
                     },
@@ -412,6 +478,7 @@ impl Actor {
                                 no,
                                 packet,
                                 until: now + BEGIN,
+                                may: None,
                             })
                         }
                         None => {
@@ -419,6 +486,38 @@ impl Actor {
                             continue;
                         }
                     },
+                    Act::SendLock(no) => match &self.order {
+                        Some(order) => {
+                            tracing::info!(wish = ?order.wish, "the pedal lock asks the unit");
+                            Job::Write(Write {
+                                no,
+                                packet: order.packet.clone(),
+                                until: now + BEGIN,
+                                may: order.may.clone(),
+                            })
+                        }
+                        // Nobody waits for it any more.
+                        None => {
+                            self.keeper.event(Event::NotSent(no), now.into_std());
+                            continue;
+                        }
+                    },
+                    Act::AskLock(no) => match self.wire.as_ref().and_then(|w| w.ask_lock()) {
+                        Some(packet) => Job::Write(Write {
+                            no,
+                            packet,
+                            until: now + BEGIN,
+                            may: None,
+                        }),
+                        None => {
+                            self.keeper.event(Event::NotSent(no), now.into_std());
+                            continue;
+                        }
+                    },
+                    Act::LockDone(result) => {
+                        lock_done = Some(result);
+                        continue;
+                    }
                     Act::Settled { ticket, result } => {
                         settled.push((ticket, result));
                         continue;
@@ -431,6 +530,9 @@ impl Actor {
         let units = &self.units;
         let mut status = self.keeper.status(|address| units.has(address));
         status.units = units.shown();
+        if self.lost && units.is_empty() && status.trouble.is_none() {
+            status.trouble = Some(LIST_LOST.to_owned());
+        }
         self.status.send_if_modified(|old| {
             let changed = *old != status;
             if changed {
@@ -438,6 +540,12 @@ impl Actor {
             }
             changed
         });
+        self.tell_lock();
+        if let Some(result) = lock_done
+            && let Some(order) = self.order.take()
+        {
+            let _ = order.reply.send(result);
+        }
         for (ticket, result) in settled {
             if let Err(e) = &result {
                 tracing::info!(error = %e, "a wish for the pedal unit was not fulfilled");
@@ -446,6 +554,23 @@ impl Actor {
                 let _ = reply.send(result.map(|()| status.clone()));
             }
         }
+    }
+
+    /// Passes on what the unit says about its lock, and only that.
+    fn tell_lock(&mut self) {
+        let words = self.keeper.take_lock_words();
+        let ready = self.keeper.is_ready();
+        let known = state_of(self.wire.as_deref(), &self.units);
+        let now = LockUnitState {
+            unit: self.units.in_use().filter(|_| ready),
+            lock: self.keeper.unit_lock(),
+            ..known
+        };
+        self.lock.send_if_modified(|old| {
+            let word = old.word + words;
+            let new = LockUnitState { word, ..now };
+            std::mem::replace(old, new) != new
+        });
     }
 
     fn proof(&self) -> Option<Packet> {
@@ -457,17 +582,41 @@ impl Actor {
     }
 
     async fn request(&mut self, request: Request) {
+        let now = Instant::now();
+        // As it is at this moment, and not when the request came into the queue.
+        let hold = self.follow_hold(now);
         match request {
-            Request::Change(ask, reply) => match self.keeper.ask(ask, Instant::now().into_std()) {
-                Ok(ticket) => {
-                    self.waiting.insert(ticket, reply);
+            Request::Lock(order) => {
+                if self.order.as_ref().is_some_and(|old| old.reply.is_closed()) {
+                    self.order = None;
+                    self.keeper.drop_lock(now.into_std());
+                    self.act(now);
                 }
-                Err(e) => {
-                    let _ = reply.send(Err(e));
+                match self.keeper.ask_lock(order.wish, now.into_std()) {
+                    Ok(()) => self.order = Some(order),
+                    Err(e) => {
+                        let _ = order.reply.send(Err(e));
+                    }
                 }
-            },
+            }
+            Request::Change(ask, reply) => {
+                let ask = hold
+                    .check()
+                    .and_then(|()| self.keeper.ask(ask, now.into_std()));
+                match ask {
+                    Ok(ticket) => {
+                        self.waiting.insert(ticket, reply);
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
             Request::Command(command, reply) => {
-                let done = self.command(command).await;
+                let done = match hold.check() {
+                    Ok(()) => self.command(command, &hold).await,
+                    refused => refused,
+                };
                 // The answer must not come before the state it speaks of.
                 self.act(Instant::now());
                 let _ = reply.send(done);
@@ -475,7 +624,7 @@ impl Actor {
         }
     }
 
-    async fn command(&mut self, command: PedalCommand) -> ServiceResult<()> {
+    async fn command(&mut self, command: PedalCommand, hold: &LockHold) -> ServiceResult<()> {
         let now = Instant::now().into_std();
         let mut ask = Ask::default();
         match command {
@@ -506,7 +655,8 @@ impl Actor {
                 let address = address.ok_or_else(|| {
                     ServiceError::not_found("this unit is no longer in the list; look for it again")
                 })?;
-                self.units.add(address, serial, &name)?;
+                self.units.add(address, serial, &name, hold.last)?;
+                self.lost = false;
                 self.keeper.end_look(now);
                 self.keeper.use_unit(self.units.address(), now);
                 self.keeper.seek(now);
@@ -517,7 +667,8 @@ impl Actor {
                 self.units.choose(id)?;
                 return self.changed_unit(before).await;
             }
-            PedalCommand::Remove { id } => {
+            PedalCommand::Remove { id, with_trial } => {
+                hold.may_remove(id, with_trial)?;
                 let before = self.units.address();
                 self.units.remove(id)?;
                 return self.changed_unit(before).await;
@@ -552,11 +703,14 @@ impl Actor {
         self.save().await
     }
 
-    async fn save(&self) -> ServiceResult<()> {
-        let (units, path) = (self.units.clone(), self.path.clone());
-        let saved = tokio::task::spawn_blocking(move || units.save(&path)).await;
+    async fn save(&mut self) -> ServiceResult<()> {
+        let (mut units, path) = (self.units.clone(), self.path.clone());
+        let saved = tokio::task::spawn_blocking(move || units.save(&path).map(|()| units)).await;
         match saved {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(units)) => {
+                self.units = units;
+                Ok(())
+            }
             failed => {
                 if let Ok(Err(e)) = failed {
                     tracing::warn!(error = %e, "the pedal units were not saved");

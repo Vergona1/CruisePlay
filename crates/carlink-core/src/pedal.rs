@@ -371,10 +371,16 @@ pub enum PedalCommand {
         /// The name.
         name: String,
     },
-    /// Remove a unit with its serial number, its name and its favourites.
+    /// Remove a unit with its serial number, its name and its favourites. One that is locked
+    /// stays.
     Remove {
         /// Its [`PedalUnit::id`].
         id: u32,
+        /// It may still have the curve of a trial
+        /// ([`PedalLockStatus::trials`](crate::PedalLockStatus::trials)), and the screen has
+        /// said so. Without this such a unit stays.
+        #[serde(default)]
+        with_trial: bool,
     },
     /// Keep a mode and a level for one tap, for the unit in use.
     AddFavourite {
