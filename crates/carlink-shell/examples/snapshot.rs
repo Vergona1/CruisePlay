@@ -38,6 +38,9 @@
 //! With `SNAPSHOT_EVENTS=file` it is told every event of that file, one in a line as the
 //! daemon sends them. So the Starlink page can be seen with the answers of a real dish.
 //!
+//! `lock` and `pedal-lock` with their endings are the page of the pedal lock and the way to
+//! it. `lock-film` with `SNAPSHOT_FILM=250` is a wrong PIN, the wait, and the right one.
+//!
 //! With `SNAPSHOT_FILM=8` it writes the first 8 pictures of the way to that screen,
 //! 33 ms apart, as `out-00.ppm` and so on. A name that `--screen` knows is there from
 //! the start and has no way.
@@ -52,9 +55,9 @@ use carlink_core::ipc::{SettingsSnapshot, ShellEvent};
 use carlink_core::nav::Guidance;
 use carlink_core::{
     AndroidStatus, AppId, CallState, CallStatus, Destination, DestinationSource, GeoPoint,
-    IntroStep, ShellCommand, ToastLevel, WaitingCall,
+    IntroStep, PedalPin, ShellCommand, ToastLevel, WaitingCall,
 };
-use carlink_shell::app::{UiAction, demo_app};
+use carlink_shell::app::{ShellApp, UiAction, demo_app};
 use carlink_shell::args::Options;
 use carlink_shell::screen::Screen;
 use carlink_shell::sizes;
@@ -376,6 +379,9 @@ fn main() -> anyhow::Result<()> {
                 app.show_event(ShellEvent::Call(ringing(CallStatus::Idle)));
             }
         }
+        if screen == "lock-film" {
+            lock_film(&mut app, i, w, h, &mut events);
+        }
         if let Some(share) = share.filter(|_| i == 2) {
             app.show_opening_at(share);
         }
@@ -573,6 +579,52 @@ fn write_picture(
     Ok(())
 }
 
+/// Picture `i` of the film of the pedal lock, with 30 of them in a second: a wrong PIN, a
+/// wait of three seconds, the right PIN, and the way to the home screen. The first ones are
+/// not written.
+fn lock_film(app: &mut ShellApp, i: u64, w: usize, h: usize, events: &mut Vec<Event>) {
+    const PIN: [usize; 4] = [2, 5, 8, 0];
+    if i == 0 {
+        app.still_demo();
+        app.lock_demo(PedalPin::new("2580"));
+    }
+    let Some(n) = i.checked_sub(2) else {
+        return;
+    };
+    // A second of the unit.
+    if n >= 52 && (n - 52).is_multiple_of(30) {
+        app.tick_demo_lock();
+    }
+    let scale = h as f32 / sizes::DESIGN_HEIGHT;
+    let wide = w as f32 / scale;
+    let key = |digit: usize| {
+        let cell = if digit == 0 { 10 } else { digit - 1 };
+        let right = wide / 2.0 + (wide * 0.24).min(400.0);
+        let x = right + ((cell % 3) as f32 - 1.0) * 156.0;
+        pos2(x, 240.0 + (cell / 3) as f32 * 156.0) * scale
+    };
+    // The keys and when a finger is on them. Cell 12 is the one that ends the PIN.
+    let taps = |from: u64, digits: [usize; 4]| {
+        let keys = digits.map(key).into_iter().chain([key(12)]);
+        keys.enumerate()
+            .map(move |(k, at)| (from + 7 * k as u64, at))
+    };
+    for (from, at) in taps(14, [2, 5, 8, 1]).chain(taps(148, PIN)) {
+        if n == from || n == from + 3 {
+            events.push(Event::PointerMoved(at));
+            events.push(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: n == from,
+                modifiers: egui::Modifiers::NONE,
+            });
+            if n != from {
+                events.push(Event::PointerGone);
+            }
+        }
+    }
+}
+
 /// From where to where an icon is carried on an `arrange-` screen.
 fn carry(screen: &str, icon: Pos2, h: f32) -> Option<(Pos2, Pos2)> {
     let place = |slot: usize| {
@@ -662,6 +714,26 @@ const PAGES: [&str; 142] = [
     "pedal-name",
     "pedal-adding",
     "pedal-film",
+    "lock",
+    "lock-typed",
+    "lock-alone",
+    "lock-wrong",
+    "lock-wait",
+    "lock-wait-long",
+    "lock-unlocks",
+    "lock-silent",
+    "lock-gave-up",
+    "lock-unsure",
+    "lock-no-pin",
+    "lock-reset",
+    "lock-film",
+    "pedal-lock",
+    "pedal-lock-new",
+    "pedal-lock-drives",
+    "pedal-lock-curve",
+    "pedal-lock-never",
+    "pedal-lock-pin",
+    "pedal-lock-again",
     "starlink-off",
     "starlink-new",
     "starlink-asking",

@@ -375,6 +375,10 @@ pub struct ShellState {
     pub wifi: carlink_core::wifi::WifiState,
     /// The lock of the gas pedal. While it is `shut` its page covers everything.
     pub pedal_lock: carlink_core::PedalLockStatus,
+    /// The daemon has told it on this connection.
+    pub pedal_lock_known: bool,
+    /// How the last wishes about it ended, until the page has taken them.
+    pub(crate) lock_answers: Vec<crate::ui::lock::LockAnswer>,
     /// Settings summary; `None` until the daemon has sent one.
     pub settings: Option<SettingsSnapshot>,
     /// Request ids the list answers must match.
@@ -457,6 +461,8 @@ impl Default for ShellState {
             pairing: PairingState::default(),
             wifi: carlink_core::wifi::WifiState::default(),
             pedal_lock: carlink_core::PedalLockStatus::default(),
+            pedal_lock_known: false,
+            lock_answers: Vec::new(),
             settings: None,
             expected: Expected::default(),
             toasts: VecDeque::new(),
@@ -476,6 +482,8 @@ impl ShellState {
             ShellInput::Connected => {
                 self.connected = true;
                 self.hello = false;
+                // What was known of the lock stays: a page that covers does not go.
+                self.pedal_lock_known = false;
                 self.foreground_known = false;
             }
             ShellInput::Disconnected(reason) => {
@@ -518,7 +526,7 @@ impl ShellState {
                 self.last_disconnect = None;
             }
             ShellEvent::Link(status) => self.link = status,
-            ShellEvent::PedalLock(status) => self.pedal_lock = status,
+            ShellEvent::PedalLock(status) => self.on_pedal_lock(status),
             ShellEvent::Intro(step) => self.intro.push(step),
             ShellEvent::Display { display } => self.display = Some(display),
             ShellEvent::NightMode { night } => self.night = night,
@@ -698,11 +706,32 @@ impl ShellState {
                     self.asked = Asked::default();
                 }
                 tracing::warn!(command, error = error.message(), "a command failed");
+                if command == "pedal_lock" {
+                    // Its page says it.
+                    let why = error.message().to_owned();
+                    return self
+                        .lock_answers
+                        .push(crate::ui::lock::LockAnswer::Refused(why));
+                }
                 if !crate::words::is_out_of_date(&error) {
                     self.push_toast(ToastLevel::Error, crate::words::failure(&error), now_ms);
                 }
             }
             ShellEvent::Pong => {}
+        }
+    }
+
+    /// The status tells the end of a wish by itself: the step goes back to nothing.
+    fn on_pedal_lock(&mut self, status: carlink_core::PedalLockStatus) {
+        use carlink_core::LockStep;
+        let was = std::mem::replace(&mut self.pedal_lock, status);
+        self.pedal_lock_known = true;
+        let now = &self.pedal_lock;
+        if was.step != LockStep::Idle && now.step == LockStep::Idle && was.shut == now.shut {
+            self.lock_answers.push(match &now.trouble {
+                Some(why) => crate::ui::lock::LockAnswer::Refused(why.clone()),
+                None => crate::ui::lock::LockAnswer::Done,
+            });
         }
     }
 

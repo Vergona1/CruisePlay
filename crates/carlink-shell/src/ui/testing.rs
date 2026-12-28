@@ -93,7 +93,7 @@ pub(crate) fn tap(
 }
 
 /// Our screens as the car shows them, checked as a whole.
-mod screens {
+pub(crate) mod screens {
     use carlink_core::ipc::{MusicCommand, PairingCommand, VideoCommand};
     use carlink_core::{
         CallState, CallStatus, Contact, MusicPage, PhoneNumber, ShellCommand, WaitingCall,
@@ -135,8 +135,8 @@ mod screens {
         "numbers",
     ];
 
-    struct Stage {
-        app: ShellApp,
+    pub(crate) struct Stage {
+        pub(crate) app: ShellApp,
         ctx: egui::Context,
         size: (u32, u32),
         time: f64,
@@ -144,7 +144,7 @@ mod screens {
         drawn: f64,
     }
 
-    type Set = fn(&mut ShellApp);
+    pub(crate) type Set = fn(&mut ShellApp);
 
     /// Every screen of ours, and what leads to it.
     fn screens() -> Vec<(&'static str, Set)> {
@@ -297,6 +297,20 @@ mod screens {
             ("spotify", |app| page(app, SettingsPage::Spotify)),
             ("spotify sound", |app| page(app, SettingsPage::Sound)),
             ("vehicle", |app| page(app, SettingsPage::Vehicle)),
+            ("pedal lock", |app| assert!(app.show_page("pedal-lock"))),
+            ("pedal lock without a PIN", |app| {
+                assert!(app.show_page("pedal-lock-new"))
+            }),
+            ("pedal lock with a curve", |app| {
+                assert!(app.show_page("pedal-lock-curve"))
+            }),
+            ("pedal lock that cannot be", |app| {
+                assert!(app.show_page("pedal-lock-never"))
+            }),
+            ("pedal PIN", |app| assert!(app.show_page("pedal-lock-pin"))),
+            ("pedal PIN again", |app| {
+                assert!(app.show_page("pedal-lock-again"))
+            }),
             ("about", |app| page(app, SettingsPage::About)),
             ("iphone", |app| app.open(Screen::Bluetooth)),
             ("bluetooth", |app| app.open(Screen::BluetoothSwitches)),
@@ -493,7 +507,7 @@ mod screens {
     }
 
     impl Stage {
-        fn new(size: (u32, u32), set: Set) -> Self {
+        pub(crate) fn new(size: (u32, u32), set: Set) -> Self {
             let mut stage = Self {
                 app: demo_sized(&format!("{}x{}", size.0, size.1)),
                 ctx: egui::Context::default(),
@@ -513,7 +527,7 @@ mod screens {
             stage
         }
 
-        fn draw(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
+        pub(crate) fn draw(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.05;
             // Both clocks go on together. A test may also set the one of the app.
             let since = ((self.time - self.drawn) * 1_000.0).round() as u64;
@@ -534,7 +548,7 @@ mod screens {
         }
 
         /// The targets beside the side bar.
-        fn targets(&mut self) -> Vec<(Rect, String)> {
+        pub(crate) fn targets(&mut self) -> Vec<(Rect, String)> {
             take_targets();
             self.draw(vec![]);
             let l = self.app.layout(self.size.0, self.size.1);
@@ -543,7 +557,7 @@ mod screens {
             all
         }
 
-        fn tap(&mut self, pos: Pos2) {
+        pub(crate) fn tap(&mut self, pos: Pos2) {
             let button = |pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -561,7 +575,7 @@ mod screens {
             let app = &self.app;
             let field = (&app.music_query, &app.video_query, &app.contact_filter);
             format!(
-                "{} {:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?} {:?} {:?}",
+                "{} {:?} {:?} {:?} {:?} {} {} {} {} {} {} {:?} {} {} {} {:?} {:?} {:?} {}",
                 app.state.toasts.len(),
                 app.sent.len(),
                 app.stack,
@@ -583,12 +597,13 @@ mod screens {
                     (view.details, view.warnings_from, view.more_lines)
                 },
                 app.pedal_view.seen(),
+                app.lock.seen(),
             )
         }
     }
 
     /// Every screen, and what else changes the picture behind one.
-    fn grounds() -> Vec<(&'static str, Set)> {
+    pub(crate) fn grounds() -> Vec<(&'static str, Set)> {
         fn call(app: &mut ShellApp, status: CallStatus) {
             app.open(Screen::Phone);
             app.state.call.status = status;
@@ -864,6 +879,12 @@ mod screens {
             // The field that has the keyboard, and a password without a character.
             "wifi-name",
             "\"Show\"",
+            // What the pedal unit says, and a button that is held; `lock::tests` does that.
+            "\"Pedal unit\"",
+            "hold-to-lock",
+            // Before a digit is typed.
+            "pad-delete",
+            "pad-done",
             // It is dragged; `music::page_tests` does that.
             "\"grip\"",
         ];

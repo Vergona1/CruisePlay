@@ -474,6 +474,11 @@ impl Motion {
         self.instant = on;
     }
 
+    /// Everything is at its end at once: only in tests.
+    pub(crate) fn is_instant(&self) -> bool {
+        self.instant
+    }
+
     pub(crate) fn reduced(&self) -> bool {
         self.reduced
     }

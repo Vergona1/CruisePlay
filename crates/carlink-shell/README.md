@@ -74,6 +74,8 @@ The design is in [docs/design/STYLEGUIDE.md](../../docs/design/STYLEGUIDE.md).
 - **Settings, Display:** day, night or automatic colours, the size of the Android apps (100, 125 or
   150 percent), the quality of the maps, reduced motion, and a reset of the app layout. `carlinkd` keeps these choices
   (`shell.theme`, `shell.app_size_pct`, `shell.map_quality`, `shell.reduce_motion`, `shell.home`, `shell.intro`, `shell.greet_name`).
+- **Settings, Pedal lock:** the PIN, and the button that locks the gas pedal. While it is locked only its page is drawn, with a
+  number pad ([style guide, 13b](../../docs/design/STYLEGUIDE.md#13b-the-pedal-lock)).
 - **Settings, Startup:** the start intro on or off, the name it greets (typed here or on the setup page), and
   "Play it now".
 - **Settings, Apps:** ends an app and opens it again. An app with a running route, and all apps at once

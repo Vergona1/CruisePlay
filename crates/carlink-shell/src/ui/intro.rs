@@ -515,11 +515,18 @@ impl ShellApp {
         );
     }
 
+    /// The page of the pedal lock covers everything.
+    pub(crate) fn lock_ends_intro(&mut self) {
+        self.end_intro("the pedal lock");
+    }
+
     /// What must not be covered, or is wanted now.
     fn intro_barred(&self) -> Option<&'static str> {
         let state = &self.state;
         if !state.ready() {
             Some("no connection")
+        } else if self.lock_covers() {
+            Some("the pedal lock")
         } else if !self.centre_is_ours() || self.opening.is_some() || state.video_gate_closed() {
             Some("an app")
         } else if state.call.status != CallStatus::Idle || state.call.waiting.is_some() {

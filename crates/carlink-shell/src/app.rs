@@ -82,6 +82,10 @@ const KEY_REPEAT_REPAINT_MS: u64 = 40;
 /// that has Waze in front that the launcher is.
 pub const FOREGROUND_REPLAY_GRACE_MS: u64 = 500;
 
+/// How long the first picture waits for the word whether the pedal is locked, ms. It comes
+/// right behind the `Hello`.
+const LOCK_WAIT_MS: u64 = 300;
+
 /// What the transport thread (or the demo daemon) hands to the UI.
 pub enum Transport {
     /// The real daemon over loopback IPC.
@@ -292,6 +296,8 @@ pub struct ShellApp {
     pub(crate) wifi: crate::ui::wifi::WifiView,
     /// The pages of the usual places.
     pub(crate) places: crate::ui::places::PlacesView,
+    /// The page of the pedal lock, and the way to it.
+    pub(crate) lock: crate::ui::lock::LockView,
     /// The name to greet, while it is typed.
     pub(crate) typed_name: String,
     /// The page of the Starlink dish.
@@ -323,6 +329,8 @@ pub struct ShellApp {
     fullscreen: bool,
     fullscreen_pending: bool,
     last_screen_sent: Option<Screen>,
+    /// `state.hello_count` when a daemon last heard of the screen below the lock page.
+    told_locked: u64,
     last_display: Option<(u32, u32)>,
     seen_foreground: Option<AppId>,
     seen_call: CallStatus,
@@ -414,6 +422,7 @@ impl ShellApp {
             layout_before: None,
             wifi: crate::ui::wifi::WifiView::default(),
             places: crate::ui::places::PlacesView::default(),
+            lock: crate::ui::lock::LockView::default(),
             typed_name: String::new(),
             starlink_view: crate::ui::starlink::StarlinkView::default(),
             pedal_view: crate::ui::pedal::PedalView::default(),
@@ -431,6 +440,7 @@ impl ShellApp {
             fullscreen: options.fullscreen,
             fullscreen_pending: options.fullscreen,
             last_screen_sent: None,
+            told_locked: 0,
             last_display: None,
             seen_foreground: None,
             seen_call: CallStatus::Idle,
@@ -497,6 +507,20 @@ impl ShellApp {
             daemon.set_pedal(status.clone());
         }
         self.show_event(carlink_core::ShellEvent::Pedal(status));
+    }
+
+    /// The made-up pedal is locked with `pin`: the film of that page begins.
+    pub fn lock_demo(&mut self, pin: carlink_core::PedalPin) {
+        if let Transport::Demo { daemon, .. } = &mut self.transport {
+            daemon.lock_for_film(pin);
+        }
+    }
+
+    /// A second goes by for the made-up pedal lock.
+    pub fn tick_demo_lock(&mut self) {
+        if let Transport::Demo { daemon, .. } = &mut self.transport {
+            daemon.tick_lock();
+        }
     }
 
     /// No daemon is behind it: everything is made up.
@@ -677,6 +701,9 @@ impl ShellApp {
                     false,
                 )
             }
+            Screen::Settings if self.stack.page() == SettingsPage::PedalPin => {
+                (0, self.pin_step(), false)
+            }
             _ => (0, String::new(), false),
         };
         let page = if screen == Screen::Settings {
@@ -687,7 +714,10 @@ impl ShellApp {
         let steps = steps
             + match page {
                 SettingsPage::Main => 0,
-                SettingsPage::Place | SettingsPage::GreetName | SettingsPage::Sound => 2,
+                SettingsPage::Place
+                | SettingsPage::GreetName
+                | SettingsPage::Sound
+                | SettingsPage::PedalPin => 2,
                 SettingsPage::PlaceName => 3,
                 _ => 1,
             };
@@ -979,6 +1009,10 @@ impl ShellApp {
 
     /// Sends a command to the daemon (or the demo daemon).
     pub fn send(&mut self, command: ShellCommand) {
+        // The daemon does not take it either while the pedal is locked.
+        if !self.lock_lets_out(&command) {
+            return;
+        }
         self.note_expected(&command);
         #[cfg(test)]
         self.sent.push(command.clone());
@@ -1412,6 +1446,17 @@ impl ShellApp {
         for input in inputs {
             self.state.apply(input, now_ms);
         }
+        self.watch_lock(now_ms);
+        if self.is_locked() {
+            // Nothing opens, asks or is told while its page covers everything.
+            if self.state.hello_count != self.told_locked {
+                self.told_locked = self.state.hello_count;
+                self.last_screen_sent = None;
+            }
+            self.state.intro.clear();
+            self.report_screen(now_ms);
+            return;
+        }
         if !self.state.starlink_map.is_known() {
             self.starlink_view.forget_map();
         }
@@ -1639,7 +1684,7 @@ impl ShellApp {
     /// YouTube window in front and video not allowed, the shell takes the centre
     /// and covers the video with its notice, whether or not the daemon hides it.
     pub fn centre_is_ours(&self) -> bool {
-        !self.state.external_foreground() || self.state.video_gate_closed()
+        self.lock_covers() || !self.state.external_foreground() || self.state.video_gate_closed()
     }
 
     /// Whether the window must be at full size (strip mode): the shell paints the
@@ -1838,6 +1883,22 @@ impl ShellApp {
         Some(Duration::from_millis(SIZE_RETRY_MS))
     }
 
+    /// What the daemon was told and has told is forgotten, as with a new one: it tells its
+    /// state again.
+    pub(crate) fn forget_daemon(&mut self) {
+        self.seen_hello_count = self.state.hello_count.wrapping_sub(1);
+        self.last_screen_sent = None;
+    }
+
+    /// The daemon says hello before it says whether the pedal is locked. Until then, and for
+    /// a moment at most, nothing is shown.
+    fn awaits_lock(&self, now_ms: u64) -> bool {
+        self.state.ready()
+            && !self.state.pedal_lock_known
+            && !cfg!(test)
+            && now_ms.saturating_sub(self.hello_at_ms) < LOCK_WAIT_MS
+    }
+
     /// Takes an event as if the daemon had sent it, for pictures of the demo.
     pub fn show_event(&mut self, event: carlink_core::ShellEvent) {
         let now = self.now_ms();
@@ -1876,7 +1937,7 @@ impl ShellApp {
             self.starlink_view.more_lines = more;
             return true;
         }
-        if self.show_pedal_page(name) {
+        if self.show_pedal_page(name) || self.show_lock_page(name) {
             return true;
         }
         let settings = match name {
@@ -2238,7 +2299,10 @@ impl eframe::App for ShellApp {
         if self.state.ready() && !self.centre_is_ours() && through {
             [0.0, 0.0, 0.0, 0.0]
         } else {
-            let c = self.palette().background;
+            let c = match self.lock_covers() {
+                true => self.lock_ground(),
+                false => self.palette().background,
+            };
             [
                 f32::from(c.r()) / 255.0,
                 f32::from(c.g()) / 255.0,
@@ -2255,6 +2319,9 @@ impl eframe::App for ShellApp {
         let mut down = ctx.input(|i| i.pointer.primary_down());
         let mut events = Vec::with_capacity(raw_input.events.len());
         for event in raw_input.events.drain(..) {
+            if self.lock_filters(&event) {
+                continue;
+            }
             match &event {
                 egui::Event::PointerButton {
                     button: egui::PointerButton::Primary,
@@ -2285,6 +2352,7 @@ impl eframe::App for ShellApp {
         ctx.set_pixels_per_point(1.0);
         let now = self.now_ms();
         self.pump(now);
+        self.lock_takes_finger(&ctx, now);
         self.touched = ctx.input(|i| i.pointer.any_down());
         if self.state.ready() && self.stack.current() == Screen::NowPlaying && self.ours_drawn() {
             self.begin_music(now);
@@ -2332,9 +2400,23 @@ impl eframe::App for ShellApp {
         self.apply_tap_options(&ctx, &layout);
         self.sync_see_through(&ctx);
 
+        // While the pedal is locked there is nothing else, with or without the daemon.
+        if self.is_locked() {
+            self.dock_until = None;
+            self.sync_window_mode(&ctx, false);
+            self.sync_touch_area(&ctx, frame, &layout);
+            let size_wait = self.hold_window_size(&ctx, now);
+            self.draw_lock_page(ui, &layout);
+            let next = [size_wait, self.motion.wait()];
+            for wait in next.into_iter().flatten() {
+                ctx.request_repaint_after(wait);
+            }
+            return;
+        }
+
         // Until the daemon has said hello, only the cover is drawn: nothing
         // underneath can be tapped.
-        if !self.state.ready() {
+        if !self.state.ready() || self.awaits_lock(now) {
             // The cover needs the whole window, also when the link drops while the
             // window is shrunk to the dock.
             self.sync_window_mode(&ctx, false);
@@ -2414,6 +2496,7 @@ impl eframe::App for ShellApp {
         self.draw_intro(&root, &layout, &palette);
 
         self.draw_overlays(&mut root, &layout, &palette, &mut actions, now);
+        self.draw_lock_going(&root, &layout);
         self.sync_touch_area(&ctx, frame, &layout);
 
         for action in actions {

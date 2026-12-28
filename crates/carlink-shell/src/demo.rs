@@ -37,6 +37,7 @@ use carlink_core::{DictationPhase, DictationState};
 pub(crate) mod dish;
 mod music;
 pub(crate) mod pedal;
+pub mod pedal_lock;
 pub mod photos;
 
 use self::music::Music;
@@ -309,6 +310,7 @@ pub struct FakeDaemon {
     arrival_sent: bool,
     incoming_sent: bool,
     unix_ms: u64,
+    lock: pedal_lock::Lock,
 }
 
 /// Puts a setting's new value in place. `false` when it has the wrong type.
@@ -475,6 +477,7 @@ impl FakeDaemon {
         let display = with_other_size(display);
         let mut daemon = Self {
             out: VecDeque::new(),
+            lock: pedal_lock::Lock::default(),
             display,
             settings: SettingsSnapshot {
                 default_nav_app: NavApp::Waze,
@@ -565,6 +568,7 @@ impl FakeDaemon {
         daemon.push(ShellEvent::Hello {
             version: carlink_core::ipc::IPC_VERSION,
         });
+        daemon.push(ShellEvent::PedalLock(daemon.lock.status.clone()));
         daemon.push(ShellEvent::Link(LinkStatus {
             phase: LinkPhase::Streaming,
             detail: Some("demo: no car attached".into()),
@@ -690,14 +694,31 @@ impl FakeDaemon {
         self.push(ShellEvent::Pedal(status));
     }
 
+    /// The made-up pedal is locked with `pin`, for the film of that page.
+    pub(crate) fn lock_for_film(&mut self, pin: carlink_core::PedalPin) {
+        self.lock = pedal_lock::Lock::for_film(pin);
+        self.push(ShellEvent::PedalLock(self.lock.status.clone()));
+    }
+
+    /// A second goes by for the made-up pedal lock alone.
+    pub(crate) fn tick_lock(&mut self) {
+        if let Some(status) = self.lock.tick() {
+            self.push(ShellEvent::PedalLock(status));
+        }
+    }
+
     /// Answers one command from the shell.
     pub fn handle(&mut self, cmd: ShellCommand) {
         match cmd {
             ShellCommand::Hello { .. }
             | ShellCommand::ScreenChanged { .. }
-            | ShellCommand::TypeText { .. }
-            // The demo has no pedal unit.
-            | ShellCommand::PedalLock(_) => {}
+            | ShellCommand::TypeText { .. } => {}
+            // No unit is behind it.
+            ShellCommand::PedalLock(command) => {
+                for status in self.lock.perform(command) {
+                    self.push(ShellEvent::PedalLock(status));
+                }
+            }
             ShellCommand::Zoom { percent } => {
                 self.settings.look.app_size_pct = percent;
                 self.push(ShellEvent::Settings(self.settings.clone()));
@@ -1385,6 +1406,7 @@ impl FakeDaemon {
     pub fn tick(&mut self, unix_ms: u64) {
         self.unix_ms = unix_ms;
         self.tick_no += 1;
+        self.tick_lock();
         if self.dictating && self.tick_no.is_multiple_of(3) {
             self.dictate(DictationCommand::Stop);
         }

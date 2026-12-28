@@ -355,6 +355,9 @@ impl ShellApp {
             SettingsPage::Spotify => "Spotify",
             SettingsPage::Sound => "Sound",
             SettingsPage::Vehicle => "Vehicle",
+            SettingsPage::PedalLock => "Pedal lock",
+            // Its words stand beside the sign.
+            SettingsPage::PedalPin => "",
             SettingsPage::About => "About",
         };
         if pen.back_circle() {
@@ -382,6 +385,8 @@ impl ShellApp {
                 self.draw_sound(pen, a, now_ms);
             }
             SettingsPage::Vehicle => self.draw_vehicle(pen, a),
+            SettingsPage::PedalLock => self.draw_pedal_lock(pen, a),
+            SettingsPage::PedalPin => self.draw_pedal_pin(pen, a),
             SettingsPage::About => self.draw_about(pen),
         }
     }
@@ -448,6 +453,12 @@ impl ShellApp {
                 None,
             ),
             (
+                "Pedal lock",
+                self.pedal_lock_says(),
+                Some(SettingsPage::PedalLock),
+                None,
+            ),
+            (
                 "About",
                 if self.state.offline() {
                     "No internet"
@@ -481,6 +492,9 @@ impl ShellApp {
             }
         }
         if let Some(page) = to {
+            if page == SettingsPage::PedalLock {
+                return self.open_pedal_lock();
+            }
             if page == SettingsPage::Places {
                 return self.open_place_page(page);
             }

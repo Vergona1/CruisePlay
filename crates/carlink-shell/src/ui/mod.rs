@@ -11,6 +11,7 @@ pub(crate) mod guard;
 pub mod home;
 mod ink;
 pub(crate) mod intro;
+pub(crate) mod lock;
 pub mod media;
 pub(crate) mod music;
 pub mod opening;

@@ -129,6 +129,10 @@ pub enum SettingsPage {
     Sound,
     /// What the car reports.
     Vehicle,
+    /// The lock of the gas pedal.
+    PedalLock,
+    /// Its number pad, a step behind.
+    PedalPin,
     /// Network, assistant and software.
     About,
 }
@@ -153,6 +157,8 @@ pub struct ScreenStack {
     stack: Vec<Screen>,
     /// The page of the settings: a step of its own for Back.
     page: SettingsPage,
+    /// That page was opened from another screen: Back leads there.
+    alone: Option<SettingsPage>,
     /// The tab of the phone.
     pub phone: PhoneTab,
 }
@@ -162,6 +168,7 @@ impl Default for ScreenStack {
         Self {
             stack: vec![Screen::Home],
             page: SettingsPage::Main,
+            alone: None,
             phone: PhoneTab::Favourites,
         }
     }
@@ -188,13 +195,19 @@ impl ScreenStack {
         self.page = page;
     }
 
+    /// The same for one that another screen leads to: Back from it leaves the settings.
+    pub fn open_alone(&mut self, page: SettingsPage) {
+        self.push(Screen::Settings);
+        (self.page, self.alone) = (page, Some(page));
+    }
+
     /// Opens `screen` on top. Opening the visible screen again does nothing.
     pub fn push(&mut self, screen: Screen) {
         if self.current() == screen {
             return;
         }
         if screen == Screen::Settings {
-            self.page = SettingsPage::Main;
+            (self.page, self.alone) = (SettingsPage::Main, None);
         }
         if self.stack.len() >= MAX_DEPTH {
             self.stack.remove(1);
@@ -211,12 +224,14 @@ impl ScreenStack {
 
     /// Goes back one page or screen. Returns `false` when already on the launcher.
     pub fn back(&mut self) -> bool {
-        if self.current() == Screen::Settings && self.page != SettingsPage::Main {
+        let alone = self.alone == Some(self.page);
+        if self.current() == Screen::Settings && self.page != SettingsPage::Main && !alone {
             self.page = match self.page {
                 SettingsPage::PlaceName => SettingsPage::Place,
                 SettingsPage::GreetName => SettingsPage::Startup,
                 SettingsPage::Place => SettingsPage::Places,
                 SettingsPage::Sound => SettingsPage::Spotify,
+                SettingsPage::PedalPin => SettingsPage::PedalLock,
                 _ => SettingsPage::Main,
             };
             return true;
@@ -277,6 +292,26 @@ mod tests {
         s.home();
         s.push(Screen::Settings);
         assert_eq!(s.page(), SettingsPage::Main);
+    }
+
+    #[test]
+    fn a_page_that_another_screen_leads_to_goes_back_there() {
+        let mut s = ScreenStack::new();
+        s.push(Screen::Starlink);
+        s.open_alone(SettingsPage::PedalLock);
+        s.open_page(SettingsPage::PedalPin);
+        assert!(s.back());
+        assert_eq!(s.page(), SettingsPage::PedalLock);
+        assert!(s.back());
+        assert_eq!(s.current(), Screen::Starlink);
+        // From the settings themselves it goes back to their first page.
+        s.push(Screen::Settings);
+        s.open_page(SettingsPage::PedalLock);
+        assert!(s.back());
+        assert_eq!(
+            (s.current(), s.page()),
+            (Screen::Settings, SettingsPage::Main)
+        );
     }
 
     #[test]
