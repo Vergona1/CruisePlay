@@ -772,7 +772,10 @@ What follows:
 The owner can lock the throttle controller at the gas pedal, so that the truck does not drive away, and unlock it with
 a PIN. **State today: all of this is CODE with a made-up unit.** Whether his unit can be locked, and with which
 message, is not known. Until somebody attaches a real `LockUnit` the ability is `Unknown` and locking is refused.
-The page itself is not drawn yet: the shell only keeps the `PedalLockStatus`.
+The page is drawn in `carlink-shell/src/ui/lock.rs`, tested with a made-up unit and not seen in the truck
+([how it looks](design/STYLEGUIDE.md#13b-the-pedal-lock)). While `shut` holds the shell draws nothing else, closes what was open, and sends
+only what the daemon still hears. `ShellApp::open_pedal_lock()` leads to its page in the settings from any screen, and
+`ShellApp::pedal_lock_says()` is the value for a row that leads there.
 
 **The lock is in the unit, not in the Pi.** It holds without the Pi too, and the button on the unit is a second way back (ASSUMED,
 as the owner tells it). `carlink-core/src/pedal_lock.rs` has the contract: `LockAbility`, the unit's own word `UnitLock`, lock, unlock, and

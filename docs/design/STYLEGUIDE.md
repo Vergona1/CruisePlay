@@ -652,6 +652,34 @@ It takes 1.40 s, with a name 1.97 s. It is drawn live over the real home screen 
 - To look at it: screens `intro`, `intro-name`, `intro-long`, `intro-other` and `intro-page` of the example `snapshot`,
   one moment with `SNAPSHOT_AT=500`, the film with `SNAPSHOT_FILM=62`.
 
+## 13b. The pedal lock
+
+While the gas pedal is locked one page covers everything: side bar, notices, cards, sheets and the start too. It is
+calm, dark by day and by night, and shows nothing that tells something about the owner. Code: `ui/lock.rs`.
+
+| Part | Value |
+|---|---|
+| Ground | `#04050A`, with one faint light behind the sign |
+| Sign | A padlock whose body is a gas pedal with four treads, in a ring of 60 ticks. Our own drawing, `ui/lock/sign.rs` |
+| Two columns | 24 % of the width from the middle, at most 400 px. Without a PIN there are no keys, and the sign stands in the middle |
+| Words | One title (60, bold) and one sentence (34) of up to three lines of like length |
+| Keys | Round, 128 px, 156 px from one to the next; the whole cell takes the tap. Digits 58, light |
+| Dots | 24 px, only for digits that were typed. Nothing says how long the PIN is, only "4 to 8 digits" where it is chosen |
+
+- **It never says more than the unit.** "Pedal disabled" needs its word. Without one the page says "CruisePlay locked" and
+  "The pedal may be disabled". "Unlocking" stays until the unit confirms. If it is silent, the sentence names the button on the unit.
+- **The ring says what goes on.** Faint at rest. In a wait the bright part runs out from tick to tick, and the sentence has
+  the time. While the unit is asked a light goes round in 2 s, for a minute at most. It fills green when it opens.
+- **A wrong PIN** shakes the dots for 433 ms, 20 px at first, in the colour of danger. No notice, no window.
+- **Closing** over an open screen takes 333 ms, and it takes no tap for 400 ms. At a start it is complete in the first picture.
+- **Opening:** the shackle rises in 333 ms, "Pedal enabled" stands until 733 ms, and the page fades into the home screen until 1133 ms. A finger does not reach the home screen before it was lifted.
+- `reduce_motion`: a fade of 200 ms, no shake, an even ring in place of the moving light.
+- **No digit in a log, in `Debug` or in a text for accessibility.** The digits that were typed are wiped.
+- **Settings > Pedal lock** has the state of the unit, the PIN, and the button that is held for 1.2 s. When it cannot be
+  used it is faint, and the sentence below says why. These pages follow day and night. A made-up unit is always called "Simulated".
+- To look at it: screens `lock`, `pedal-lock` and those with their endings of the example `snapshot`, and
+  `lock-film` with `SNAPSHOT_FILM=250`.
+
 ## 14. Check in the truck
 
 Colours in direct sun and at night, sizes at arm's length, the 550 ms hold on a rough road, and whether
