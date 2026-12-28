@@ -167,6 +167,7 @@ pub fn spawn_detached(program: &str, args: &[&str], env: &ChildEnv) -> Result<Ch
 
 /// A program that runs on beside this one.
 #[derive(Debug)]
+#[cfg_attr(test, allow(clippy::large_enum_variant))]
 pub enum Running {
     /// Its process.
     Process(Child),
