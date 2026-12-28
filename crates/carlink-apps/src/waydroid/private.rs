@@ -298,6 +298,8 @@ mod tests {
             let f = Fakes::new();
             let programs = tempfile::tempdir().unwrap();
             let look = async || {
+                // The programs here may take their time.
+                f.android.mark_ready();
                 if listed {
                     f.android.look_for_apps().await;
                 } else {
@@ -315,7 +317,7 @@ mod tests {
                 }
             };
             let calls = || f.calls("private-apps").len();
-            // The programs here may take longer than the first pause.
+            // That may be longer than the first pause.
             let pause = |on: bool| {
                 let next = &mut f.android.lock().private.next;
                 assert!(next.is_some());
@@ -345,6 +347,7 @@ mod tests {
             assert_eq!(calls(), 5, "{listed}");
             // It worked in the end: the next time it is quick again.
             f.unflag("refuse");
+            f.android.mark_ready();
             f.android.close_private_apps().await;
             assert_eq!(calls(), 6);
             look().await;
@@ -361,7 +364,10 @@ mod tests {
         let dir = programs.path().join("80");
         std::fs::create_dir(&dir).unwrap();
         let run = |app: &str| std::fs::write(dir.join("cmdline"), app).unwrap();
-        let look = async || f.android.end_private_apps(programs.path()).await;
+        let look = async || {
+            f.android.mark_ready();
+            f.android.end_private_apps(programs.path()).await
+        };
         f.android.ensure_ready().await.unwrap();
         run(GMAIL);
         assert!(look().await);
@@ -393,6 +399,7 @@ mod tests {
         for starts in 1..=2 {
             f.android.ensure_ready().await.unwrap();
             for _ in 0..3 {
+                f.android.mark_ready();
                 f.android.close_private_apps().await;
                 f.android.look_for_apps().await;
                 assert!(!f.android.end_private_apps(programs.path()).await);
