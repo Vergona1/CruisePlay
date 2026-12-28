@@ -249,13 +249,24 @@ impl SafetyConfig {
 }
 
 /// `[pedal_lock]`: the lock of the gas pedal with a PIN.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+///
+/// The lock itself is an option of the owner: without a PIN there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PedalLockConfig {
     /// After the right PIN CruisePlay can be opened although the locked pedal unit is not
-    /// there (broken, taken out, replaced). The pedal may still be disabled then. Without
-    /// this it stays shut until the unit answers or the PIN is reset with the card.
+    /// there (broken, taken out, replaced), so that nobody locks themselves out. The pedal
+    /// may still be disabled then. With `false` it stays shut until the unit answers or the
+    /// PIN is reset with the card.
     pub open_without_unit: bool,
+}
+
+impl Default for PedalLockConfig {
+    fn default() -> Self {
+        Self {
+            open_without_unit: true,
+        }
+    }
 }
 
 /// What is wrong and in which line. The own text of the error quotes that line, which may
@@ -932,6 +943,10 @@ mod tests {
         )
         .unwrap();
         assert!(!c.safety.allow_video_in_motion);
+        assert!(
+            c.pedal_lock.open_without_unit,
+            "the right PIN always lets the owner in"
+        );
         assert!(c.safety.allow_keyboard_in_motion);
         assert_eq!(c.usb.ncm, NcmMode::Kernel);
         assert_eq!(c.usb.car_device_ids, vec![(0x0fb8, 0x0001)]);

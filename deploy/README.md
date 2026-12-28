@@ -436,9 +436,9 @@ The button on the pedal unit may be a quick way (as its owner tells; **not tried
 
 Whoever has the card can do this. Without the card or the console nobody can.
 
-This also opens CruisePlay when the locked pedal unit is broken, was taken out or replaced: then the right PIN alone does not. With
-`open_without_unit = true` below `[pedal_lock]` in `/etc/carlink/carlink.toml` the right PIN offers "Open without the pedal" in
-that case. It has to be set before.
+When the locked pedal unit is broken, was taken out or replaced, the right PIN offers "Open without the pedal". The pedal may
+still be disabled then. With `open_without_unit = false` below `[pedal_lock]` in `/etc/carlink/carlink.toml` that way is closed,
+and only the unit or this reset opens CruisePlay.
 
 A unit that was locked stays under "My devices" after that and cannot be removed: remove the PIN first, then the unit.
 

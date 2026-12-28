@@ -22,7 +22,7 @@ allow_keyboard_in_motion = true
 moving_threshold_mps = 1.5
 
 [pedal_lock]
-open_without_unit = false
+open_without_unit = true
 
 [usb]
 enabled = true
