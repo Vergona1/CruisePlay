@@ -49,6 +49,7 @@ pub mod ipc;
 pub mod media;
 pub mod music;
 pub mod nav;
+pub mod pair;
 pub mod patience;
 pub mod pedal;
 pub mod pedal_lock;
@@ -98,7 +99,7 @@ pub use pedal::{
     PedalLevelWish, PedalLink, PedalMode, PedalProof, PedalSerial, PedalStatus, PedalUnit,
 };
 pub use pedal_lock::{
-    LockAbility, LockNote, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve,
+    LockAbility, LockHold, LockNote, LockStep, LockUnit, LockUnitState, MayWrite, PedalCurve,
     PedalLockCommand, PedalLockStatus, PedalPin, Shut, UnitLock,
 };
 pub use secret::Secret;

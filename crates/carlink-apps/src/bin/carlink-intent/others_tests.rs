@@ -392,7 +392,7 @@ fn one_ruined_thing_keeps_nothing_else_from_its_check() {
         };
         places.heal_others(pi.dir.path(), Part::Start).unwrap()
     });
-    assert!(said(&answer, "own.late=15"), "{answer}");
+    assert!(said(&answer, "own.late=16"), "{answer}");
     assert_eq!(pi.read(&format!("{HOME}/settings.json")), b"{\"a\"");
 }
 
@@ -411,7 +411,7 @@ fn a_file_that_changes_all_the_time_is_copied_once_in_a_minute() {
     // With no time left for more the next call comes sooner and goes on.
     let answer = pi.with(|p| p.keep_others(pi.dir.path(), Instant::now()));
     let answer = answer.unwrap();
-    assert!(said(&answer, "own.waits=15") && said(&answer, "rest=5"));
+    assert!(said(&answer, "own.waits=16") && said(&answer, "rest=5"));
 }
 
 #[test]

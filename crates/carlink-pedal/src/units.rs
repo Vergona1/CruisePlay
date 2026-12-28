@@ -1,13 +1,14 @@
 //! The units that were added: address, serial number, name, favourites and own names of
-//! modes. They lie in one file that only the daemon can read.
+//! modes. They lie in a small file that only the daemon can read, and in a second copy
+//! beside it: without it a locked unit could not be reached any more.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use carlink_core::pair::{Files, Paired};
 use carlink_core::{
     CoreError, PedalFavourite, PedalMode, PedalSerial, PedalUnit, ServiceError, ServiceResult,
-    fsutil,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,10 +66,28 @@ struct Kept {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Units {
+    /// Grows with each write.
+    number: u64,
     in_use: Option<u32>,
     /// A removed number is not given again.
     last_id: u32,
     units: Vec<Kept>,
+}
+
+impl Paired for Units {
+    const NAME: &str = "pedal";
+    fn number(&self) -> u64 {
+        self.number
+    }
+    fn count(&mut self) {
+        self.number += 1;
+    }
+    fn from_older(bytes: &[u8]) -> Option<Self> {
+        let file: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        // Something else that can be read is no empty list.
+        file.get("units")?;
+        serde_json::from_value(file).ok()
+    }
 }
 
 /// One line, without what steers a screen or a terminal.
@@ -84,34 +103,20 @@ fn unknown() -> ServiceError {
 }
 
 impl Units {
-    /// Reads the file. One that is missing or damaged gives no units; the log does not
-    /// quote it.
-    pub fn load(path: &Path) -> Self {
-        let bytes = match fsutil::read_optional(path) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Self::default(),
-            Err(e) => {
-                tracing::warn!(error = %e, "the pedal units cannot be read");
-                return Self::default();
-            }
-        };
-        match serde_json::from_slice::<Self>(&bytes) {
-            Ok(units) => units,
-            Err(e) => {
-                tracing::warn!(line = e.line(), "the file of the pedal units is damaged");
-                Self::default()
-            }
-        }
+    /// Reads the file and its copy. `true`: there were some, and both are damaged. The log
+    /// does not quote them.
+    pub fn load(path: &Path) -> (Self, bool) {
+        Files::<Self>::at(path).read()
     }
 
-    /// Writes the file, safe against a power cut and only for the daemon. Without units
-    /// there is none.
-    pub fn save(&self, path: &Path) -> Result<(), CoreError> {
+    /// Writes both, safe against a power cut and only for the daemon. Without units there
+    /// are none.
+    pub fn save(&mut self, path: &Path) -> Result<(), CoreError> {
+        let files = Files::<Self>::at(path);
         if self.units.is_empty() {
-            return fsutil::remove(path);
+            return files.clear(self);
         }
-        let text = serde_json::to_vec_pretty(self).map_err(|e| CoreError::Ipc(e.to_string()))?;
-        fsutil::write_atomic_private(path, &text)
+        files.write(self)
     }
 
     /// Without any unit.
@@ -146,6 +151,16 @@ impl Units {
         self.used().map(|u| &u.serial)
     }
 
+    /// Whether this number is one of them, but not the one in use.
+    pub fn is_other(&self, id: u32) -> bool {
+        self.in_use != Some(id) && self.units.iter().any(|u| u.id == id)
+    }
+
+    /// The number of the unit in use.
+    pub fn in_use(&self) -> Option<u32> {
+        self.used().map(|u| u.id)
+    }
+
     /// Whether this one was added.
     pub fn has(&self, address: &Address) -> bool {
         self.units.iter().any(|u| u.address == *address)
@@ -163,9 +178,15 @@ impl Units {
         shown.collect()
     }
 
-    /// Adds a unit and uses it. One that is there already gets the new number and name and
-    /// keeps its favourites.
-    pub fn add(&mut self, address: Address, serial: PedalSerial, name: &str) -> ServiceResult<()> {
+    /// Adds a unit and uses it. One that is there already gets the new serial number and
+    /// name and keeps its favourites. A new one gets a number of ours above `last`.
+    pub fn add(
+        &mut self,
+        address: Address,
+        serial: PedalSerial,
+        name: &str,
+        last: u32,
+    ) -> ServiceResult<()> {
         if !serial.is_possible() {
             return Err(ServiceError::invalid(
                 "the serial number has six digits; it is on the back of the unit",
@@ -183,7 +204,7 @@ impl Units {
         if self.units.len() >= MAX_UNITS {
             return Err(ServiceError::denied("remove another unit first"));
         }
-        self.last_id += 1;
+        self.last_id = self.last_id.max(last) + 1;
         self.units.push(Kept {
             id: self.last_id,
             address,
@@ -266,7 +287,7 @@ mod tests {
         let mut units = Units::default();
         for (n, name) in [(1, " My\n truck "), (2, "")] {
             let serial = PedalSerial::new(format!("00000{n}"));
-            units.add(address(n), serial, name).unwrap();
+            units.add(address(n), serial, name, 0).unwrap();
         }
         units
     }
@@ -300,7 +321,7 @@ mod tests {
     fn a_wrong_serial_number_adds_nothing() {
         let mut units = Units::default();
         for wrong in ["", "12345", "12345x", "1234567"] {
-            let added = units.add(address(1), PedalSerial::new(wrong), "x");
+            let added = units.add(address(1), PedalSerial::new(wrong), "x", 0);
             assert!(added.is_err(), "{wrong}");
         }
         assert!(units.is_empty() && units.address().is_none());
@@ -320,7 +341,7 @@ mod tests {
         units.choose(2).unwrap();
         // Added once more: the same unit.
         units
-            .add(address(2), PedalSerial::new("000009"), "")
+            .add(address(2), PedalSerial::new("000009"), "", 7)
             .unwrap();
         assert_eq!(units.shown().len(), 2);
         assert_eq!(units.shown()[1].favourites, [FAVOURITE]);
@@ -346,19 +367,22 @@ mod tests {
         units.add_favourite(FAVOURITE).unwrap();
         units.name_mode(PedalMode::Eco, Some("Trail")).unwrap();
         units.save(&path).unwrap();
-        assert_eq!(Units::load(&path), units);
+        assert_eq!(Units::load(&path), (units.clone(), false));
+        let copy = dir.path().join("pedal.copy.json");
         #[cfg(unix)]
-        {
+        for path in [&path, &copy] {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         units.remove(2).unwrap();
         assert_eq!(units.address(), Some(address(1)), "the other one is used");
         units.save(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        for gone in ["000002", "Trail", "sport", "00:02"] {
-            assert!(!text.contains(gone), "{gone}");
+        for path in [&path, &copy] {
+            let text = std::fs::read_to_string(path).unwrap();
+            for gone in ["000002", "Trail", "sport", "00:02"] {
+                assert!(!text.contains(gone), "{gone}");
+            }
         }
         units.remove(1).unwrap();
         units.save(&path).unwrap();
@@ -366,12 +390,31 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_gives_no_units() {
+    fn a_damaged_file_is_replaced_by_its_copy_and_two_are_told() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pedal.json");
-        assert_eq!(Units::load(&path), Units::default());
-        std::fs::write(&path, b"{\"units\":[{\"id\":1,").unwrap();
-        assert_eq!(Units::load(&path), Units::default());
+        assert_eq!(Units::load(&path), (Units::default(), false));
+        // As the version before has written it: one file, without a number.
+        let old = br#"{"in_use":1,"last_id":1,"units":[{"id":1,"address":"02:00:00:00:00:01","serial":"000001","name":"Truck"}]}"#;
+        std::fs::write(&path, old).unwrap();
+        let (mut units, lost) = Units::load(&path);
+        assert_eq!((units.in_use(), lost), (Some(1), false));
+        units.save(&path).unwrap();
+        for damage in [&b"{\"units\":[{\"id\":1,"[..], b"{}", b"", &[0; 300]] {
+            std::fs::write(&path, damage).unwrap();
+            assert_eq!(Units::load(&path), (units.clone(), false), "{damage:?}");
+        }
+        std::fs::write(dir.path().join("pedal.copy.json"), b"{}").unwrap();
+        assert_eq!(Units::load(&path), (Units::default(), true));
+    }
+
+    #[test]
+    fn a_new_unit_never_gets_a_number_that_something_is_kept_for() {
+        let mut units = Units::default();
+        let serial = PedalSerial::new("000001");
+        units.add(address(1), serial, "x", 4).unwrap();
+        assert_eq!(units.in_use(), Some(5));
+        assert!(!units.is_other(5) && !units.is_other(1));
     }
 
     #[test]
