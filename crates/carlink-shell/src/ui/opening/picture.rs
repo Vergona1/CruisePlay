@@ -24,8 +24,6 @@ const SMALLER: f32 = 0.10;
 const LARGER: f32 = 0.05;
 /// The next app takes over the picture of the one before in this time, ms.
 const SWAP_MS: u64 = 240;
-/// A line that comes or goes, ms.
-const LINE_MS: u64 = 300;
 /// One breath of the light, ms.
 const BREATH_MS: u64 = 3_400;
 /// How far the light reaches, and how strong it is after breathing out and in.
@@ -45,11 +43,9 @@ const CLEAR: f64 = 4.5;
 
 /// From the middle of the screen up to the middle of the icon.
 const ICON_UP: f32 = 80.0;
-/// From the lower edge of the icon down to the middle of its name, of the bar and of the
-/// line below it.
+/// From the lower edge of the icon down to the middle of its name and of the bar.
 const NAME_BELOW: f32 = 68.0;
 const BAR_BELOW: f32 = 134.0;
-const LINE_BELOW: f32 = 192.0;
 /// The same for what a failure says and offers.
 const WHY_BELOW: f32 = 124.0;
 const BUTTONS_BELOW: f32 = 248.0;
@@ -197,11 +193,6 @@ impl ShellApp {
                 light,
                 loads,
             );
-            let calm = self.says_that_it_opens(opening, now) * loads;
-            if calm > 0.0 {
-                let ink = Palette::DARK.text_dim.gamma_multiply(calm);
-                self.line(&painter, l, &places, "It opens by itself", LINE_BELOW, ink);
-            }
         }
         let words = (failed * 2.0 - 1.0).max(0.0);
         if words > 0.0 {
@@ -242,28 +233,6 @@ impl ShellApp {
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let tint = light_colour.gamma_multiply(strength * share);
         painter.image(picture.id(), rect, whole, tint);
-    }
-
-    /// How much one sees of the line that the app comes by itself: only the start of
-    /// Android takes so long that somebody may want to do something else.
-    fn says_that_it_opens(&self, opening: &Opening, now: u64) -> f32 {
-        let since = self.state.android_since;
-        if opening.android_starts(&self.state).is_some() {
-            // With the picture, or a little after it.
-            let late = since > opening.from;
-            return if late {
-                passed(since, LINE_MS, now)
-            } else {
-                1.0
-            };
-        }
-        let waited = opening.app.is_android() && since > opening.from;
-        let up = self.state.android.phase == carlink_core::AndroidPhase::Up;
-        if waited && up {
-            1.0 - passed(since, LINE_MS, now)
-        } else {
-            0.0
-        }
     }
 
     /// A line in the middle of the picture. The name is the largest one.

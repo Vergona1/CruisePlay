@@ -232,8 +232,8 @@ there, together with Back, and beside the other map app too.
   drawn), and in between with the time that this app usually takes, learned from the last openings. It
   never goes back, slows down softly, and is full only when the app is there. Then the picture fades into the app
   in 0.2 s, while the icon grows a little.
-- **While it loads it never complains and never asks.** No "taking longer than usual", for no app. Only while Android
-  starts one line below the bar says "It opens by itself".
+- **While it loads it never complains and never asks.** No "taking longer than usual", for no app, and no
+  line below the bar, also while Android starts.
 - When it really failed, light and bar go, and it says "YouTube did not open", the reason if it helps, and
   offers Try again and Home. That is when the daemon says so, or after 45 s (100 s for the start of Android).
 - Another app that is tapped meanwhile takes over the picture in 0.24 s, with a new bar, also when the first one is in

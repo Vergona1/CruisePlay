@@ -554,18 +554,17 @@ fn bar(reel: &Reel) -> f32 {
 }
 
 #[test]
-fn the_start_of_android_is_calm_and_says_that_the_app_opens_by_itself() {
+fn the_start_of_android_is_calm_and_shows_only_the_name_and_the_bar() {
     for page in ["opening-start", "opening-restart"] {
         let mut reel = Reel::new();
         reel.app.show_page(page);
         // The bar begins with the first picture.
         reel.step();
         let mut before = bar(&reel);
-        // The line comes in with the picture, and stays.
         for ms in [300, 8_000, 80_000] {
             reel.draw(ms, vec![]);
             assert_eq!(reel.find("Waze").map(|w| w.1), Some(1.0));
-            assert!(reel.find("It opens by itself").is_some());
+            assert_eq!(reel.find("It opens by itself"), None);
             assert_eq!(complains(&reel), None);
             assert!(bar(&reel) > before && bar(&reel) < 1.0);
             before = bar(&reel);
