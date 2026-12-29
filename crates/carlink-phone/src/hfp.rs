@@ -110,7 +110,8 @@ pub struct HfpSnapshot {
     /// The call audio link to the phone is up. `None` when the service does not
     /// report it.
     pub audio: Option<bool>,
-    /// The codec of that link, by its number. For the log.
+    /// The codec of that link, by its number: 1 is CVSD, 2 is mSBC, 3 is LC3. 0 or
+    /// `None` before the two sides have agreed on one.
     pub codec: Option<u8>,
     /// That link is down because of an error, not because somebody ended it.
     pub audio_failed: bool,
@@ -135,6 +136,8 @@ pub enum HfpEvent {
     Together(Vec<HfpEvent>),
     /// The phone's signal or battery level changed.
     Levels(PhoneLevels),
+    /// The two sides agreed on this codec for call audio, see [`HfpSnapshot::codec`].
+    AudioCodec(u8),
     /// The call audio link went up or down.
     AudioLink(bool),
     /// The call audio link broke. [`HfpEvent::AudioLink`] follows.
@@ -246,6 +249,14 @@ pub fn diff(old: &HfpSnapshot, new: &HfpSnapshot) -> Vec<HfpEvent> {
 
     if new.phone.is_some() && old.unopened != new.unopened {
         out.push(HfpEvent::AudioUnopened(new.unopened));
+    }
+
+    // Before the link: the sound is opened with the rate of the codec.
+    if new.phone.is_some()
+        && old.codec != new.codec
+        && let Some(codec) = new.codec.filter(|codec| *codec != 0)
+    {
+        out.push(HfpEvent::AudioCodec(codec));
     }
 
     if new.phone.is_some()
@@ -564,5 +575,25 @@ mod tests {
             unopened: false,
         };
         assert!(diff(&s, &s.clone()).is_empty());
+    }
+
+    #[test]
+    fn the_codec_is_told_once_and_before_the_link() {
+        let with = |codec, audio| HfpSnapshot {
+            phone: Some(PhoneLink {
+                address: Some("AA".into()),
+                name: None,
+            }),
+            codec,
+            audio,
+            ..HfpSnapshot::default()
+        };
+        let agreed = with(Some(3), Some(true));
+        assert_eq!(
+            diff(&with(Some(0), Some(false)), &agreed),
+            vec![HfpEvent::AudioCodec(3), HfpEvent::AudioLink(true)]
+        );
+        assert!(diff(&agreed, &agreed).is_empty());
+        assert!(diff(&with(None, None), &with(Some(0), None)).is_empty());
     }
 }

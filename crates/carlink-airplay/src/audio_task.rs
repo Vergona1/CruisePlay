@@ -1262,7 +1262,11 @@ impl Engine {
         // live: what waits too long only makes the two talk over each other.
         let (playout, playout_max) = if stream.kind == AudioStreamKind::Telephony {
             (
-                settling(PlayoutBuffer::new(target, max), format),
+                // Without the refill lost sound leaves it empty, and it gets its cushion
+                // back only by a series of short holes.
+                settling(PlayoutBuffer::new(target, max), format)
+                    .refilling()
+                    .shaped(format),
                 usize::MAX,
             )
         } else {
@@ -1580,7 +1584,10 @@ impl Engine {
                 }
             }
             _ => match self.speech.as_mut() {
-                Some(speech) if !speech.playout.is_empty() => {
+                // A call is pulled when it is empty too: that is how the refill starts.
+                Some(speech)
+                    if !speech.playout.is_empty() || speech.kind == AudioStreamKind::Telephony =>
+                {
                     let before = speech.playout.len();
                     let samples = speech.playout.pull(n);
                     let cut = speech.lose();

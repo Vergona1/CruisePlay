@@ -585,7 +585,7 @@ Uncompressed PCM is enough for everything (SEEN).
 |---|---|---|---|
 | Music | 100 | 48 kHz stereo | first time mostly 160 to 580 ms, after other sound **750 to 890 ms** |
 | Assistant, with microphone | 100 | 24 kHz mono | 280 to 320 ms |
-| Phone call, with microphone | 100 | 16 kHz mono | 100 ms |
+| Phone call, with microphone | 100 | 16 kHz mono (32 kHz when the phone uses LC3: CODE, not tried) | 100 ms |
 | Ringtone | 100 | 48 kHz stereo | 160 to 240 ms |
 | Navigation prompt | 101 | 48 kHz stereo | 11 to 16 ms, but also 102 and 156 ms |
 
@@ -1061,6 +1061,7 @@ moves: commits [7a2779f](https://github.com/Vergona1/CruisePlay/commit/7a2779f) 
 | Words missing in spoken answers | Answers arrive faster than they are spoken, and the full buffer dropped the oldest | Never drop speech; stop reading while the buffer is full. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
 | Short holes in music | Only 20 ms of cushion | 120 ms, filled again after a hole. [42f4341](https://github.com/Vergona1/CruisePlay/commit/42f4341) | SEEN |
 | The phone's music over Bluetooth is choppy now and then | Heard by the driver (SEEN). Packets come late, and PipeWire plays silence until they are there (read in its [source](https://gitlab.freedesktop.org/pipewire/pipewire/-/blob/1.4.2/spa/plugins/bluez5/media-source.c)). Why they are late is ASSUMED: Wi-Fi on the same antenna, or other Bluetooth work | A cushion of 200 ms that mends what comes late and grows after a hole; no paging of absent phones while music streams. Wi-Fi on 5 GHz | SEEN on one drive: two holes, 66 ms together, in the first two minutes, then none in the log. The driver heard good sound |
+| The caller sounds chopped or scratchy | Heard by the driver (SEEN). PipeWire 1.4.2 does not replace lost call packets, and writes silence when its buffer runs dry (read in its [source](https://gitlab.freedesktop.org/pipewire/pipewire/-/blob/1.4.2/spa/plugins/bluez5/sco-source.c)). That this was the reason in the truck is ASSUMED | The voice goes on over a hole, and the buffer to the car refills once after a loss. Wi-Fi on 5 GHz. The next steps: [E28](SYNC4-RESEARCH.md#3-known-unknowns-and-experiments) | CODE |
 | Music stops for 5 s without a sound | A silent ringtone player took the main stream | Open the ringtone only for real sound. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | Fault SEEN, fix CODE |
 | No spoken turns while the radio plays | Waze plays into the music stream, which is closed then | Send sound after a silence as a prompt on stream 101. [77140a0](https://github.com/Vergona1/CruisePlay/commit/77140a0) | CODE |
 

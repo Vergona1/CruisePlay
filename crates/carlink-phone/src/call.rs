@@ -156,6 +156,7 @@ impl CallTracker {
             HfpEvent::Lists { .. }
             | HfpEvent::AudioFailed
             | HfpEvent::AudioUnopened(_)
+            | HfpEvent::AudioCodec(_)
             | HfpEvent::AudioLink(_) => {}
         }
     }

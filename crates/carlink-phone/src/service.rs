@@ -36,7 +36,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::PhoneDeps;
-use crate::audio::{self, BridgeEnd, BridgeIo, HFP_RATE, RingTone};
+use crate::audio::{self, BridgeEnd, BridgeIo, HFP_RATE, RingTone, rate_of_codec};
 use crate::call::CallTracker;
 use crate::call_log::{CallLog, Ended};
 use crate::contacts::{ContactBook, has_number};
@@ -427,6 +427,9 @@ struct Actor {
     toast_shown: bool,
     /// The audio link to the phone is up, when the backend reports it.
     link: Option<bool>,
+    /// The codec that a phone agreed on last for call audio. Kept when it goes: it will
+    /// most likely choose the same again, and a wrong rate does no harm.
+    codec: Option<u8>,
     /// The phone has not opened call audio since it connected: it must not be asked.
     unopened: bool,
     /// The truck's own Bluetooth may have the call.
@@ -527,6 +530,7 @@ pub fn spawn(
         toast_shown: false,
         link: None,
         unopened: false,
+        codec: None,
         other_kit: OtherKit::default(),
         asked_here: None,
         lists: lists_tx,
@@ -1171,6 +1175,9 @@ impl Actor {
                 self.unopened = *unopened;
                 tracing::info!(opened = !unopened, "call audio opened by the phone");
             }
+            // For the next bridge. One that runs goes on: a new stream to the car would
+            // cost a second of the call.
+            HfpEvent::AudioCodec(codec) => self.codec = Some(*codec),
             HfpEvent::PhoneDisconnected => {
                 self.route.broke();
                 self.link = None;
@@ -1670,6 +1677,7 @@ impl Actor {
                 muted: muted_rx,
                 link: link_rx,
             },
+            rate_of_codec(self.codec),
             self.task_tx.clone(),
         );
         self.spawn_reported(bridge, TaskMsg::BridgeEnded(BridgeEnd::PhoneEnded));
@@ -1921,17 +1929,19 @@ async fn run_call_audio(
     audio: Arc<dyn LocalAudio>,
     lookup: NodeLookup,
     switches: BridgeSwitches,
+    phone_rate: u32,
     done: mpsc::Sender<TaskMsg>,
 ) {
     let BridgeSwitches { stop, muted, link } = switches;
+    let phone_format = AudioFormat::new(phone_rate, 1);
     let phone_side = async {
         let (in_node, out_node) = find_hfp_nodes(&audio, &lookup).await?;
         let hfp_in = audio
-            .capture(&in_node, AudioFormat::SPEECH_16K)
+            .capture(&in_node, phone_format)
             .await
             .map_err(|e| e.to_string())?;
         let hfp_out = audio
-            .playback(&out_node, AudioFormat::SPEECH_16K)
+            .playback(&out_node, phone_format)
             .await
             .map_err(|e| e.to_string())?;
         Ok::<_, String>((hfp_in, hfp_out))
@@ -1952,13 +1962,21 @@ async fn run_call_audio(
     let opened = async {
         let (mut hfp_in, hfp_out) = phone_side?;
         // On failure the local streams end here, as their channels are dropped.
-        let stream = speech
-            .open(SpeechRequest {
+        let open = |preferred_rate| {
+            speech.open(SpeechRequest {
                 kind: SpeechKind::Telephony,
-                preferred_rate: HFP_RATE,
+                preferred_rate,
             })
-            .await
-            .map_err(|e| e.to_string())?;
+        };
+        let stream = match open(phone_rate).await {
+            // The car offers more than this, but only this was tried.
+            Err(error) if phone_rate != HFP_RATE => {
+                tracing::info!(%error, phone_rate, "asking the car for the usual rate");
+                open(HFP_RATE).await
+            }
+            other => other,
+        }
+        .map_err(|e| e.to_string())?;
         // What the caller said while the car stream opened is stale: played
         // now, it would delay the whole call by that much.
         while hfp_in.try_recv().is_ok() {}
@@ -1986,6 +2004,7 @@ async fn run_call_audio(
         car_mic: mic,
         car_speaker: speaker,
         car_rate: format.sample_rate,
+        phone_rate,
         hfp_in,
         hfp_out,
         muted,
@@ -2190,6 +2209,10 @@ mod tests {
     #[derive(Default)]
     struct FakeSpeech {
         opens: AtomicUsize,
+        /// The rates that were asked for.
+        rates: StdMutex<Vec<u32>>,
+        /// Any other rate than 16 kHz is refused.
+        only_16k: AtomicBool,
         fail: AtomicBool,
         /// `is_available` answers `false` while set.
         unavailable: AtomicBool,
@@ -2212,8 +2235,11 @@ mod tests {
             self.cars.load(Ordering::SeqCst)
         }
 
-        async fn open(&self, _request: SpeechRequest) -> ServiceResult<SpeechStream> {
-            if self.fail.load(Ordering::SeqCst) {
+        async fn open(&self, request: SpeechRequest) -> ServiceResult<SpeechStream> {
+            let rate = request.preferred_rate;
+            self.rates.lock().unwrap().push(rate);
+            let refused = self.only_16k.load(Ordering::SeqCst) && rate != 16_000;
+            if refused || self.fail.load(Ordering::SeqCst) {
                 return Err(ServiceError::denied("another stream is active"));
             }
             self.opens.fetch_add(1, Ordering::SeqCst);
@@ -2262,6 +2288,7 @@ mod tests {
         /// Chunks every new capture already holds.
         stale_chunks: AtomicUsize,
         captures: StdMutex<Vec<String>>,
+        capture_rates: StdMutex<Vec<u32>>,
         playbacks: StdMutex<Vec<String>>,
         keep: StdMutex<Vec<mpsc::Sender<PcmChunk>>>,
         keep_rx: StdMutex<Vec<mpsc::Receiver<PcmChunk>>>,
@@ -2290,6 +2317,8 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
             self.captures.lock().unwrap().push(node.to_owned());
+            let rate = format.sample_rate;
+            self.capture_rates.lock().unwrap().push(rate);
             let (tx, rx) = mpsc::channel(16);
             for _ in 0..self.stale_chunks.load(Ordering::SeqCst) {
                 tx.try_send(PcmChunk::new(format, vec![1; 160])).unwrap();
@@ -3258,6 +3287,29 @@ mod tests {
         let opened = HfpEvent::AudioUnopened(false);
         h.events.send(opened).await.unwrap();
         until(|| asked(&h) == 1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_call_audio_has_the_rate_of_the_codec() {
+        let h = harness(|_| {}, ContactBook::new());
+        h.audio.set_names(&HFP_NAMES);
+        alerting(&h, false).await;
+        let rates = || h.audio.capture_rates.lock().unwrap().clone();
+        until(|| rates() == [16_000]).await;
+        // The call that runs is left alone.
+        h.events.send(HfpEvent::AudioCodec(3)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(rates(), [16_000]);
+        assert_eq!(h.speech.opens.load(Ordering::SeqCst), 1);
+
+        // The next one has the whole band, and a car that refuses it gets the usual rate.
+        h.speech.only_16k.store(true, Ordering::SeqCst);
+        h.events.send(HfpEvent::PhoneDisconnected).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        alerting(&h, false).await;
+        until(|| h.speech.opens.load(Ordering::SeqCst) == 2).await;
+        assert_eq!(rates(), [16_000, 32_000]);
+        assert_eq!(*h.speech.rates.lock().unwrap(), [16_000, 32_000, 16_000]);
     }
 
     #[tokio::test(start_paused = true)]

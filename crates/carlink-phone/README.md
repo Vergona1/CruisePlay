@@ -157,6 +157,17 @@ telephony stream, the log says which, once per call. With `bridge_audio =
 false` no note about the missing sound is shown. The bridge is mono:
 stereo chunks from either side are mixed down, with one warning per direction.
 
+PipeWire 1.4.2 does not replace a sound packet that the radio loses. A single one is mostly left out, which
+leaves a small jump that is not mended here. When its buffer runs dry it writes silence, and `conceal.rs` lets
+the last period of the caller's voice go on over such a hole, quieter and quieter for 60 ms at most. That
+delays the voice by 4.5 ms. `holes in the voice of the caller, filled in` in the log says how many there
+were. The other direction is not mended.
+
+The codec decides the rate of the bridge: 16 kHz for CVSD (1) and mSBC (2), 32 kHz for LC3 (3), which the
+car is then asked for too. PipeWire offers all three and the phone chooses; `audio link of the phone` in
+the log has the number. A codec that becomes known during a call counts from the next one on, because a new
+stream to the car would cost about a second. A car that refuses 32 kHz is asked for 16.
+
 The phone is not asked for call audio before it has opened it once on this
 hands-free link (its codec is known then): PipeWire 1.4.2 can crash otherwise.
 It is not asked either while the car's own kit seems to have the call or after
@@ -353,6 +364,8 @@ Covered by `cargo test -p carlink-phone` on any platform:
 - vCard parsing, including folding, quoted-printable, limits, and malformed
   input.
 - Contact cache round trip and search ranking.
+- The mending of holes in the voice (`conceal`), from a made-up voice that went through two conversions
+  of the rate as in PipeWire.
 - Resampler continuity across blocks, the anti-alias low-pass, level meter,
   ringtone timing, and the bridge loop, including the stereo mix-down and a
   full or closed queue on either side.
@@ -420,6 +433,8 @@ Run these on the Pi with the iPhone, in this order.
 
 Assumptions to verify in the truck:
 
+- Holes in a real call look like those of the tests, and are filled in. Whether an iPhone chooses LC3 is not
+  known, and calls at 32 kHz have not been tried with the car.
 - The phone accepts the Pi as an HFP unit with wideband speech (16 kHz)
   and the car head unit or PipeWire stream accepts a telephony role.
 - The phone's "Sync Contacts", "Phone Favorites" and "Phone Recents" are on for the Pi

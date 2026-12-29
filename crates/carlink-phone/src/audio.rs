@@ -13,10 +13,21 @@ use carlink_core::{AudioFormat, PcmChunk, SpeechCloseReason};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
-/// Rate of the HFP side of the bridge. The phone codec is mSBC (16 kHz) or
-/// CVSD (8 kHz); PipeWire converts either to this rate, so the bridge does not
-/// need to know which codec was negotiated.
+use crate::conceal::{Concealer, Mended};
+
+/// Rate of the HFP side of the bridge with mSBC (16 kHz) and CVSD (8 kHz), and while the
+/// codec is not known. PipeWire converts to the rate it is asked for.
 pub const HFP_RATE: u32 = 16_000;
+/// The same with LC3, which carries twice the band.
+pub const HFP_RATE_LC3: u32 = 32_000;
+
+/// The rate for a codec of [`crate::hfp::HfpSnapshot::codec`].
+pub const fn rate_of_codec(codec: Option<u8>) -> u32 {
+    match codec {
+        Some(3) => HFP_RATE_LC3,
+        _ => HFP_RATE,
+    }
+}
 
 /// Length of the ringtone's on and off phases, ms (North American cadence).
 pub const RING_ON_MS: u64 = 2_000;
@@ -277,9 +288,11 @@ pub struct BridgeIo {
     pub car_speaker: mpsc::Sender<PcmChunk>,
     /// Sample rate of the car stream.
     pub car_rate: u32,
-    /// Far-end voice from the phone, at [`HFP_RATE`].
+    /// Rate of the phone's side, see [`rate_of_codec`].
+    pub phone_rate: u32,
+    /// Far-end voice from the phone, at `phone_rate`.
     pub hfp_in: mpsc::Receiver<PcmChunk>,
-    /// Microphone towards the phone, at [`HFP_RATE`].
+    /// Microphone towards the phone, at `phone_rate`.
     pub hfp_out: mpsc::Sender<PcmChunk>,
     /// `true` sends silence towards the far end.
     pub muted: watch::Receiver<bool>,
@@ -339,10 +352,13 @@ fn mono_samples<'a>(chunk: &'a PcmChunk, scratch: &'a mut Vec<i16>) -> &'a [i16]
 /// itself is mono: a chunk with more channels is mixed down first (one warning
 /// per direction).
 pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
-    let mut down_from = HFP_RATE;
+    let phone_rate = io.phone_rate;
+    let mut down_from = phone_rate;
     let mut up_from = io.car_rate;
     let mut down = Resampler::new(down_from, io.car_rate);
-    let mut up = Resampler::new(up_from, HFP_RATE);
+    let mut up = Resampler::new(up_from, phone_rate);
+    let mut concealer = Concealer::new(down_from);
+    let mut voice = Vec::new();
     let mut down_meter = LevelMeter::default();
     let mut up_meter = LevelMeter::default();
     let mut dropped_down: u64 = 0;
@@ -376,7 +392,7 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
                 }
                 let up = *io.link.borrow();
                 tracing::info!(up, "call audio up to a change of the link");
-                log_levels(&mut down_meter, &mut up_meter, down_from, &mut dropped_down, &mut dropped_up);
+                log_levels(&mut down_meter, &mut up_meter, (down_from, phone_rate), &mut dropped_down, &mut dropped_up, concealer.take_stats());
                 let now = Instant::now();
                 often_until = now + FIRST_REPORTS;
                 next_report = now + FIRST_REPORT_INTERVAL;
@@ -390,7 +406,7 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
                 if queued > LATENCY_ALARM_MS {
                     tracing::warn!(queued_ms = queued, "car audio queue is above the latency alarm");
                 }
-                log_levels(&mut down_meter, &mut up_meter, down_from, &mut dropped_down, &mut dropped_up);
+                log_levels(&mut down_meter, &mut up_meter, (down_from, phone_rate), &mut dropped_down, &mut dropped_up, concealer.take_stats());
             }
             chunk = io.hfp_in.recv() => {
                 let Some(chunk) = chunk else { break BridgeEnd::PhoneEnded };
@@ -403,6 +419,7 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
                     );
                     down_from = chunk.format.sample_rate;
                     down = Resampler::new(down_from, io.car_rate);
+                    concealer = Concealer::new(down_from);
                 }
                 if chunk.format.channels > 1 && !down_mix_warned {
                     down_mix_warned = true;
@@ -415,7 +432,9 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
                 let heard = mono_samples(&chunk, &mut mix);
                 // As it came from the phone: converted to another rate, a zero is none.
                 down_meter.add(heard);
-                down.process(heard, &mut buf);
+                voice.clear();
+                concealer.process(heard, &mut voice);
+                down.process(&voice, &mut buf);
                 if buf.is_empty() { continue; }
                 let out = PcmChunk::new(AudioFormat::new(io.car_rate, 1), std::mem::take(&mut buf));
                 match io.car_speaker.try_send(out) {
@@ -434,7 +453,7 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
                         "car microphone rate changed; resampler rebuilt"
                     );
                     up_from = chunk.format.sample_rate;
-                    up = Resampler::new(up_from, HFP_RATE);
+                    up = Resampler::new(up_from, phone_rate);
                 }
                 if chunk.format.channels > 1 && !up_mix_warned {
                     up_mix_warned = true;
@@ -450,7 +469,7 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
                 }
                 up_meter.add(&buf);
                 if buf.is_empty() { continue; }
-                let out = PcmChunk::new(AudioFormat::new(HFP_RATE, 1), std::mem::take(&mut buf));
+                let out = PcmChunk::new(AudioFormat::new(phone_rate, 1), std::mem::take(&mut buf));
                 // Real time: drop rather than queue behind a stalled phone.
                 match io.hfp_out.try_send(out) {
                     Ok(()) => {}
@@ -463,9 +482,10 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
     log_levels(
         &mut down_meter,
         &mut up_meter,
-        down_from,
+        (down_from, phone_rate),
         &mut dropped_down,
         &mut dropped_up,
+        concealer.take_stats(),
     );
     end
 }
@@ -475,15 +495,23 @@ pub async fn run_bridge(mut io: BridgeIo) -> BridgeEnd {
 fn log_levels(
     down: &mut LevelMeter,
     up: &mut LevelMeter,
-    far_end_rate: u32,
+    (far_end_rate, mic_rate): (u32, u32),
     dropped_down: &mut u64,
     dropped_up: &mut u64,
+    mended: Mended,
 ) {
     tracing::info!(
         far_end = down.describe(far_end_rate),
-        car_mic = up.describe(HFP_RATE),
+        car_mic = up.describe(mic_rate),
         "call audio levels"
     );
+    if mended.holes > 0 {
+        tracing::warn!(
+            holes = mended.holes,
+            silent_ms = mended.ms,
+            "holes in the voice of the caller, filled in; the Bluetooth link loses sound"
+        );
+    }
     if *dropped_down > 0 {
         tracing::warn!(
             dropped_chunks = *dropped_down,
@@ -648,6 +676,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 24_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,
@@ -695,6 +724,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 16_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,
@@ -733,6 +763,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 16_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,
@@ -763,6 +794,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 16_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,
@@ -794,6 +826,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 24_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,
@@ -829,6 +862,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 16_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,
@@ -848,7 +882,9 @@ mod tests {
         let down = car_spk_rx.recv().await.unwrap();
         assert_eq!(down.format, AudioFormat::new(16_000, 1));
         assert_eq!(down.samples.len(), 159, "one sample waits in the resampler");
-        assert!(down.samples.iter().all(|s| *s == 2000));
+        let delay = Concealer::new(16_000).delay();
+        assert!(down.samples[..delay].iter().all(|s| *s == 0));
+        assert!(down.samples[delay..].iter().all(|s| *s == 2000));
 
         car_mic_tx
             .send(PcmChunk::new(AudioFormat::new(16_000, 2), stereo))
@@ -889,6 +925,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 16_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,
@@ -919,6 +956,7 @@ mod tests {
             car_mic: car_mic_rx,
             car_speaker: car_spk_tx,
             car_rate: 16_000,
+            phone_rate: HFP_RATE,
             hfp_in: hfp_in_rx,
             hfp_out: hfp_out_tx,
             muted,

@@ -29,6 +29,7 @@ mod call_log;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod choice;
 pub mod codec;
+mod conceal;
 pub mod contacts;
 pub mod error;
 pub mod hfp;

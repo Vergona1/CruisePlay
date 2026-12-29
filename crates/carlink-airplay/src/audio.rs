@@ -726,9 +726,10 @@ pub struct PlayoutStats {
     pub cut: u64,
 }
 
-/// Length of the fades at a hole in the music, and of the joint where a part was
-/// cut out: 5 ms at 48 kHz stereo.
+/// Length of the fades at a hole in the sound, and of the joint where a part was
+/// cut out: 5 ms at 48 kHz stereo. [`PlayoutBuffer::shaped`] is for other formats.
 const FADE: usize = 480;
+const FADE_MS: u32 = 5;
 
 /// How a buffer gets rid of what a stall has left in it.
 #[derive(Debug, Clone, Copy)]
@@ -766,6 +767,9 @@ pub struct PlayoutBuffer {
     after_hole: bool,
     /// The last sample of each channel that was played.
     tail: [i16; 2],
+    /// Samples of a fade.
+    fade: usize,
+    mono: bool,
     settling: Option<Settling>,
     stats: PlayoutStats,
 }
@@ -784,6 +788,8 @@ impl PlayoutBuffer {
             last_silent: true,
             after_hole: false,
             tail: [0; 2],
+            fade: FADE,
+            mono: false,
             settling: None,
             stats: PlayoutStats::default(),
         }
@@ -796,9 +802,16 @@ impl PlayoutBuffer {
     }
 
     /// After an underrun, gathers the target again before it plays on: one
-    /// pause instead of a series of holes. For music, not for short sounds.
+    /// pause instead of a series of holes. For music and calls, not for short sounds.
     pub fn refilling(mut self) -> Self {
         self.refill = true;
+        self
+    }
+
+    /// Fits the fades to `format`. Without this they are made for 48 kHz stereo.
+    pub fn shaped(mut self, format: AudioFormat) -> Self {
+        self.fade = format.samples_for_ms(FADE_MS).max(1);
+        self.mono = format.channels == 1;
         self
     }
 
@@ -841,7 +854,7 @@ impl PlayoutBuffer {
 
     /// Takes out the next `cut` samples and joins the ends with a crossfade.
     fn cut_out(&mut self, cut: usize) {
-        let joint = FADE.min(cut).min(self.samples.len() - cut);
+        let joint = self.fade.min(cut).min(self.samples.len() - cut);
         let before: Vec<i16> = self.samples.iter().take(joint).copied().collect();
         self.samples.drain(..cut);
         for (i, (after, before)) in self.samples.iter_mut().zip(before).enumerate() {
@@ -897,7 +910,7 @@ impl PlayoutBuffer {
         self.settle(take);
         let silent = out.iter().all(|s| *s == 0);
         if std::mem::take(&mut self.after_hole) {
-            fade_in(out.iter_mut());
+            fade_in(out.iter_mut(), self.fade);
         }
         if take < n {
             let over = if take == 0 { self.last_silent } else { silent };
@@ -906,16 +919,16 @@ impl PlayoutBuffer {
             if self.refill {
                 self.after_hole = true;
                 // The sound ends without a click.
-                if take >= FADE {
+                if take >= self.fade {
                     // The same backwards.
-                    fade_in(out.iter_mut().rev());
+                    fade_in(out.iter_mut().rev(), self.fade);
                 } else {
                     self.fall(&mut out, n);
                 }
             }
         }
-        if let [.., left, right] = out[..] {
-            self.tail = [left, right];
+        if let Some(tail) = self.ends(&out) {
+            self.tail = tail;
         }
         if !silent {
             let left = self.samples.len();
@@ -926,13 +939,19 @@ impl PlayoutBuffer {
         out
     }
 
+    /// The last sample of each channel.
+    fn ends(&self, sound: &[i16]) -> Option<[i16; 2]> {
+        match *sound {
+            [.., last] if self.mono => Some([last; 2]),
+            [.., left, right] => Some([left, right]),
+            _ => None,
+        }
+    }
+
     /// Too little is left to fade: goes on from the last sample down to 0.
     fn fall(&self, out: &mut Vec<i16>, n: usize) {
-        let last = match out[..] {
-            [.., left, right] => [left, right],
-            _ => self.tail,
-        };
-        let length = FADE.min(n - out.len());
+        let last = self.ends(out).unwrap_or(self.tail);
+        let length = self.fade.min(n - out.len());
         for i in 0..length {
             let part = 1.0 - share(i, length);
             out.push((f32::from(last[i % 2]) * part) as i16);
@@ -958,8 +977,8 @@ fn share(i: usize, length: usize) -> f32 {
     (i + 1) as f32 / (length + 1) as f32
 }
 
-fn fade_in<'a>(samples: impl ExactSizeIterator<Item = &'a mut i16>) {
-    let length = FADE.min(samples.len());
+fn fade_in<'a>(samples: impl ExactSizeIterator<Item = &'a mut i16>, length: usize) {
+    let length = length.min(samples.len());
     for (i, sample) in samples.take(length).enumerate() {
         *sample = (f32::from(*sample) * share(i, length)) as i16;
     }
@@ -1429,6 +1448,58 @@ mod tests {
         pb.push(&[900; 4]);
         assert!(!pb.pull(8).contains(&0));
         assert_eq!(pb.take_stats().underruns, 1);
+    }
+
+    /// Ten minutes of a call in packets of 22 ms. Its sound comes in blocks of 10 ms, each
+    /// up to `late_ms` late, and every 20 s 60 ms of it are lost. Returns the holes that
+    /// are heard and their length in ms.
+    fn holes_in_a_call(mut pb: PlayoutBuffer, late_ms: u64) -> (u64, usize) {
+        let (mut next, mut arrives, mut dice) = (0u64, 0u64, 1u64);
+        let (mut missing, mut playing) = (0, false);
+        for packet in 0..600_000 / 22 {
+            let now = packet * 22;
+            while arrives <= now {
+                if next % 2_000 >= 6 || next < 6 {
+                    pb.push(&[1_000; 160]);
+                }
+                next += 1;
+                dice = dice
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                arrives = arrives.max(next * 10 + (dice >> 33) % (late_ms + 1));
+            }
+            let zeros = pb.pull(352).iter().filter(|s| **s == 0).count();
+            playing |= zeros == 0;
+            missing += if playing { zeros } else { 0 };
+        }
+        (pb.take_stats().underruns, missing / 16)
+    }
+
+    #[test]
+    fn lost_sound_is_one_hole_in_a_call_and_not_a_series() {
+        let format = AudioFormat::SPEECH_16K;
+        for late_ms in [0, 20, 60] {
+            let call = || PlayoutBuffer::new(960, 8_000).settling(1_280, 48_000, 1);
+            let (series, _) = holes_in_a_call(call(), late_ms);
+            let refilling = call().refilling().shaped(format);
+            let (holes, missing_ms) = holes_in_a_call(refilling, late_ms);
+            // 30 times something is lost, 1.8 s together.
+            assert!(series > 100, "why it refills: {series}");
+            assert!(holes < 45, "{late_ms} ms late: {holes} holes");
+            assert!(missing_ms < 1_900, "{late_ms} ms late: {missing_ms} ms");
+        }
+    }
+
+    #[test]
+    fn the_fade_of_a_call_is_5_ms_of_mono() {
+        let format = AudioFormat::SPEECH_16K;
+        let mut pb = PlayoutBuffer::new(352, 8_000).refilling().shaped(format);
+        // The last two samples differ: they are no channels.
+        pb.push(&[-8_000, 8_000].repeat(176));
+        pb.pull(352);
+        let end = pb.pull(352);
+        assert!(end[..80].iter().all(|s| *s > 0) && end[80..].iter().all(|s| *s == 0));
+        assert!(end.windows(2).all(|w| w[0] >= w[1]));
     }
 
     #[test]
