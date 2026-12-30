@@ -531,6 +531,20 @@ async fn speed_steps_and_sound_reach_the_player() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_screen_is_told_when_the_player_has_its_connection() {
+    let mut car = Car::new(|_| {}).await;
+    car.told();
+    for online in [true, false, true] {
+        let set = |state: &mut LocalState| state.online = online;
+        car.local.more.send_modify(set);
+        car.after(0).await;
+        let told: Vec<_> = car.told().iter().map(|status| status.online).collect();
+        assert_eq!(told, [Some(online)]);
+        assert_eq!(car.player.music_status().online, Some(online));
+    }
+}
+
 #[tokio::test]
 async fn without_a_player_here_nothing_of_this_is_offered() {
     crate::install_test_crypto();

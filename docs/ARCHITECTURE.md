@@ -857,7 +857,7 @@ module; the summary below is what other crates may rely on.
 | `starlink` | `StarlinkStatus`, `StarlinkHistory`, `StarlinkMap`: what the page of the dish shows |
 | `wifi` | `WifiState`, `WifiNetwork`, `WifiCommand`, `WifiPassword` (never printed): Wi-Fi as the car screen shows it |
 | `apps` | `AppId`, `AppInfo`, `MusicKind`, `MusicItem`, `MusicTarget`, `NowPlaying`, `MediaSource`, `VideoItem`, `VideoTarget`, `VideoStatus`, `SeekTo`, `CallState` (+ `waiting: Option<WaitingCall>`), `CallStatus`, `ContactsRead`, `Contact`, `PhoneNumber`, `PhoneLists`, `CallRecord`, `CallKind`, `SpotifyAccount`, `SignInState`, `SpotifyStatus`, `AssistantPhase`, `AssistantUiState`, `AssistantSpend` |
-| `music` | `MusicStatus { can: MusicAbilities, sleep, sound, next_rev, library_rev }`, `SleepTimer`, `SleepLeft`, `SoundSettings`, `SPEEDS`, `PlayOptions { shuffle, sort }`, `MusicSort`, `PageRequest { uri, from, sort, find, fresh }`, `MusicOrigin { List, Queue, Similar }`, `Lyrics`, `LyricLine`, `MusicDevice`, `DeviceKind`, `MusicSearches`. See "What the music screen may offer" in 5.5 |
+| `music` | `MusicStatus { can: MusicAbilities, sleep, sound, next_rev, library_rev, online }`, `SleepTimer`, `SleepLeft`, `SoundSettings`, `SPEEDS`, `PlayOptions { shuffle, sort }`, `MusicSort`, `PageRequest { uri, from, sort, find, fresh }`, `MusicOrigin { List, Queue, Similar }`, `Lyrics`, `LyricLine`, `MusicDevice`, `DeviceKind`, `MusicSearches`. See "What the music screen may offer" in 5.5 |
 | `services` | traits `Navigator`, `MusicPlayer`, `VideoPlayer`, `Telephony`, `AppLauncher`, `VehicleDataSource`, `SpeechAudio`, `SpeechControl`, `LocalAudio`; `SpeechStream`, `SpeechRequest`, `SpeechKind`, `SpeechDirection`, `SpeechCloseReason`, `AudioNode`. Methods with a `NotSupported` default body: `Telephony::{reject_waiting, swap_calls, hang_up_all, read_lists}`, `AppLauncher::open_sign_in_page`, `LocalAudio::find_nodes_by_property`, `Navigator::{add_stop, remove_stops, route_options, choose_route, set_route_preferences, turn_map_with_car, report, progress}`, `AppLauncher::restart_all`, `MusicPlayer::restart` and everything of `MusicPlayer` that is not needed to play. `LocalAudio::playback_short` falls back to `playback` |
 | `ipc` | `ShellCommand`, `ShellEvent`, `MusicCommand`, `VideoCommand`, `CallCommand`, `SpotifyCommand`, `PairingCommand`, `DestinationInput`, `PairingState`, `PairedDevice`, `SettingsSnapshot`; `encode_line`, `decode_line`, `LineBuffer`, `IPC_VERSION`, `MAX_LINE_BYTES` |
 | `event` | `CoreEvent`, `EventBus` (broadcast), `LinkPhase`, `LinkStatus`, `ToastLevel` |
@@ -1281,8 +1281,11 @@ A new sign-in starts with everything again.
 
 A page from the memory of the player has `stale`; the screen shows it and asks once more with `fresh`. A page
 with `incomplete` never takes the place of a fuller one, except Up next: there the newest answer always counts,
-and the screen keeps the names that it knew. None of these requests may hold up the music: they
-run beside the queue of the player commands, each with a time limit.
+and the screen keeps the names that it knew. `MusicStatus::online` says whether the player here is connected to
+Spotify. When it is again, or the internet is, the screen asks by itself for what it shows and did not get, and
+while neither changes it does so after pauses that grow, for errors that can pass (`ServiceError::is_retryable`).
+It only reads then: a request to play that failed is not repeated. None of these requests may hold up the
+music: they run beside the queue of the player commands, each with a time limit.
 
 **Start of Android.** With `start_at_boot` Android starts when the link says `Streaming`, else 12 s after
 `carlinkd`; the size of the car's screen also starts it. A session waits up to 30 s for the socket of the

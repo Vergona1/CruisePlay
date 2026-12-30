@@ -167,6 +167,7 @@ impl ShellApp {
     pub(super) fn ask_devices(&mut self) {
         let now_ms = self.now_ms();
         self.music.devices_asked = Some((song_of(self), now_ms));
+        self.state.devices_again = Again::default();
         self.send(ShellCommand::Music(MusicCommand::Devices));
     }
 
@@ -276,6 +277,16 @@ impl ShellApp {
             rows::notice(pen, card.left(), card.top(), card.width(), words, button)
         };
         let Some(devices) = self.state.music_devices.shown(now_ms) else {
+            if let Some(due) = self.state.devices_again.watch(pen.ui.ctx(), now_ms) {
+                let again = self.state.devices_again.clone();
+                let before = self.music.devices_asked.take();
+                self.ask_devices();
+                self.state.devices_again = again;
+                // After a pause it says what is wrong until there is an answer.
+                if due == Due::Pause && before.is_some() {
+                    self.music.devices_asked = before;
+                }
+            }
             let since = self.music.devices_asked.as_ref().map_or(now_ms, |a| a.1);
             let again = match Wait::follow(pen.ui.ctx(), now_ms.saturating_sub(since)) {
                 Wait::Nothing => false,

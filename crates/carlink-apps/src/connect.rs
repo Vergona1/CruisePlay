@@ -898,6 +898,7 @@ impl ConnectDevice {
             let end = session(credentials, &mut sign_in, &mut shutdown).await;
             *lock(&self.catalog) = None;
             *lock(&self.session) = None;
+            self.tell_online(false);
             self.session_over(matches!(end, SessionEnd::Lost));
             let unproven = new && !sign_in.proven;
             let lost = matches!(end, SessionEnd::Lost);
@@ -1096,6 +1097,7 @@ impl ConnectDevice {
             session.clone(),
             Arc::clone(&self.saved),
         )));
+        self.tell_online(true);
 
         self.follow(session, spirc_task, changes, sign_in, shutdown)
             .await
@@ -1311,6 +1313,14 @@ impl ConnectDevice {
         self.state.send_if_modified(|state| {
             let news = state.stops_after_song != on;
             state.stops_after_song = on;
+            news
+        });
+    }
+
+    fn tell_online(&self, online: bool) {
+        self.state.send_if_modified(|state| {
+            let news = state.online != online;
+            state.online = online;
             news
         });
     }

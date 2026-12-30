@@ -442,8 +442,8 @@ impl ShellApp {
         }
     }
 
-    /// Asks for the page anew when it is an old one, when it had gaps a moment ago, and
-    /// when the words that are looked for in it have changed.
+    /// Asks for the page anew when it is an old one, when it or a part of it did not come,
+    /// and when the words that are looked for in it have changed.
     fn watch_page(&mut self, pen: &Pen<'_>, place: &Place, key: &PageKey, now_ms: u64) {
         let ctx = pen.ui.ctx();
         if let Some(due) = place.find_due {
@@ -458,9 +458,15 @@ impl ShellApp {
                 ctx.request_repaint_after(Duration::from_millis(due - now_ms));
             }
         }
-        if self.state.pages.take_due(key, now_ms) {
-            self.ask_page_again(true);
-        } else if let Some(left) = self.state.pages.due_in(key, now_ms) {
+        if !self.state.ready() {
+            return;
+        }
+        match self.state.pages.take_due(key, now_ms) {
+            Some(page) if page.from == 0 => self.ask_page_again(page.fresh),
+            Some(part) => self.ask_page(part),
+            None => {}
+        }
+        if let Some(left) = self.state.pages.due_in(key, now_ms) {
             ctx.request_repaint_after(Duration::from_millis(left));
         }
     }

@@ -113,13 +113,31 @@ impl ShellApp {
         let request_id = self.request_id();
         let query = self.music_query.trim().to_owned();
         self.state.music_results.clear();
+        self.state.search_again = Again::default();
         a.push(send(MusicCommand::Search { request_id, query }));
+    }
+
+    /// Searches once more by itself when the last search did not get through.
+    fn search_again(&mut self, ctx: &egui::Context, now_ms: u64) {
+        if !self.state.ready() {
+            return;
+        }
+        let Some(due) = self.state.search_again.watch(ctx, now_ms) else {
+            return;
+        };
+        let request_id = self.request_id();
+        let query = self.music_query.trim().to_owned();
+        let command = MusicCommand::Search { request_id, query };
+        self.send(ShellCommand::Music(command));
+        // After a pause it says what is wrong until there is an answer.
+        self.state.music_failed = due == Due::Pause;
     }
 
     /// The search while its answer is on its way, or without any result.
     fn draw_no_results(&mut self, pen: &Pen<'_>, a: &mut Vec<UiAction>, list: Rect, now_ms: u64) {
         let (left, top, width) = (list.left(), list.top(), list.width());
         let ctx = pen.ui.ctx();
+        self.search_again(ctx, now_ms);
         let asked = self.state.expected.music;
         let since = rows::asked_ms(ctx, "music", asked, now_ms);
         if self.state.music_failed {

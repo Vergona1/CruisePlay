@@ -8,6 +8,7 @@
 //!
 //! See `README.md` in the crate directory for usage and the truck test list.
 
+mod again;
 pub mod app;
 pub mod app_icons;
 pub mod args;

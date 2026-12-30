@@ -36,6 +36,7 @@ use carlink_core::{
     RepeatMode, SeekTo, ServiceError, ShellCommand, ToastLevel,
 };
 
+use crate::again::{Again, Due};
 use crate::app::{ShellApp, UiAction};
 use crate::background;
 use crate::covers::{self, Cover};
@@ -513,6 +514,7 @@ impl ShellApp {
         self.state.music_results.clear();
         self.state.expected.music = None;
         self.state.music_failed = false;
+        self.state.search_again = Again::default();
         self.keyboard = crate::keyboard::Keyboard::new();
         self.repeat.release();
         self.music.push(Spot::Search {
@@ -532,6 +534,17 @@ impl ShellApp {
             Spot::Lyrics(_) => self.music.words = None,
             _ => {}
         }
+    }
+
+    /// Spotify or the internet is there again. What is shown and did not load is asked for
+    /// in this picture, and the rest when it is shown.
+    pub(crate) fn music_came_back(&mut self) {
+        self.covers.failed_again();
+        let state = &mut self.state;
+        state.pages.came_back();
+        state.search_again.came_back();
+        state.lyrics_again.came_back();
+        state.devices_again.came_back();
     }
 
     /// Asks for the page that is shown, from its beginning.

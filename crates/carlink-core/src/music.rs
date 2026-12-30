@@ -68,6 +68,9 @@ pub struct MusicStatus {
     /// Grows whenever the library or a playlist changed, here or on another device. The
     /// page that is open is asked for again.
     pub library_rev: u64,
+    /// The player here is connected to Spotify, so what did not load can be asked for again.
+    /// `None` when that is not known, as without a player here.
+    pub online: Option<bool>,
 }
 
 /// When the music is to stop.

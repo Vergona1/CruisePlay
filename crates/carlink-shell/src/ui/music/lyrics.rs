@@ -77,6 +77,7 @@ impl ShellApp {
     pub(super) fn ask_lyrics(&mut self, now_ms: u64) {
         let Some(uri) = song_of(self) else { return };
         self.music.words = Some((uri.clone(), now_ms));
+        self.state.lyrics_again = Again::default();
         let request_id = self.request_id();
         let command = MusicCommand::Lyrics { request_id, uri };
         self.send(ShellCommand::Music(command));
@@ -99,6 +100,12 @@ impl ShellApp {
                 *at = Scroll::default();
             }
             self.ask_lyrics(now_ms);
+        } else if let Some(due) = self.state.lyrics_again.watch(pen.ui.ctx(), now_ms) {
+            let (why, again) = (self.state.lyrics.take(), self.state.lyrics_again.clone());
+            self.ask_lyrics(now_ms);
+            self.state.lyrics_again = again;
+            // After a pause it says what is wrong until there is an answer.
+            self.state.lyrics = why.filter(|_| due == Due::Pause);
         }
         let (left, right) = (frame::LEFT, rows::right(&pen.g));
         let say = |sentence: &str, button: Option<&str>| {

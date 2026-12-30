@@ -1365,6 +1365,7 @@ mod tests {
                 }),
                 next_rev: 3,
                 library_rev: 4,
+                online: Some(true),
             }),
             ShellEvent::MusicSaved {
                 uri: "spotify:album:a".into(),
