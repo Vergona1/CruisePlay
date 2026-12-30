@@ -61,6 +61,10 @@ fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<(MediaSource, NowPlayin
     })
 }
 
+fn same_song(a: &NowPlayingUpdate, b: &NowPlayingUpdate) -> bool {
+    a.title == b.title && a.artist == b.artist && a.album == b.album
+}
+
 /// `true` when the car cannot know `new` from `last`, sent `ago`.
 fn is_news(last: &NowPlayingUpdate, new: &NowPlayingUpdate, ago: Duration) -> bool {
     let still = |u: &NowPlayingUpdate| NowPlayingUpdate {
@@ -149,19 +153,14 @@ pub async fn run(hub: Arc<Hub>, commands: mpsc::Sender<Iap2Command>) {
         // known, so it gets the song and its time again.
         let other = std::mem::replace(&mut player, source) != source;
         if other {
-            tracing::info!(
-                player = ?source,
-                playing = track.playing,
-                timed = track.position_ms.is_some(),
-                "the car is told of another player"
-            );
+            tracing::info!(player = ?source, "another player for the car's now playing");
         }
         let last = playing.as_ref().filter(|_| !other);
         if last.is_some_and(|(last, at)| !is_news(last, &track, at.elapsed())) {
             continue;
         }
         let mut update = track.clone();
-        if last.is_none_or(|(last, _)| last.title != track.title) {
+        if last.is_none_or(|(last, _)| !same_song(last, &track)) {
             // Without a time the car would go on with that of the song before.
             update.position_ms.get_or_insert(0);
         }

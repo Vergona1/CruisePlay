@@ -102,6 +102,8 @@ struct Arbiter {
     apps_played: bool,
     heard: Duration,
     last_heard: Option<Instant>,
+    /// Since when it sounds and does not say that it plays.
+    unsaid: Option<Instant>,
     gave_way: Option<Instant>,
 }
 
@@ -113,6 +115,7 @@ impl Default for Arbiter {
             apps_played: false,
             heard: Duration::ZERO,
             last_heard: None,
+            unsaid: None,
             gave_way: None,
         }
     }
@@ -129,6 +132,17 @@ impl Arbiter {
 
     fn silent_for(&self, now: Instant, time: Duration) -> bool {
         self.last_heard.is_none_or(|at| now >= at + time)
+    }
+
+    /// Whether it plays something and never says so. Around a pause the sound and the word of
+    /// the phone do not come together: up to [`GAP`] of sound is still its song.
+    fn plays_unsaid(&mut self, now: Instant, phone: &PhoneMusicState) -> bool {
+        if phone.playing || !phone.streaming || self.silent_for(now, GAP) {
+            self.unsaid = None;
+            return false;
+        }
+        let since = *self.unsaid.get_or_insert(now);
+        phone.track.is_none() || self.last_heard.is_some_and(|at| at >= since + GAP)
     }
 
     /// The phone is not the player any more.
@@ -220,17 +234,15 @@ async fn end_of_sound(pause: Option<Pause>) {
     }
 }
 
-/// The track of the phone for the car and the screen.
-fn shown(phone: &PhoneMusicState, sounds: bool) -> NowPlaying {
+/// The track of the phone for the car and the screen; `unsaid` as in
+/// [`Arbiter::plays_unsaid`].
+fn shown(phone: &PhoneMusicState, unsaid: bool) -> NowPlaying {
     // An app that does not name what it plays leaves the last song there.
-    let named = phone
-        .track
-        .clone()
-        .filter(|_| phone.playing || !sounds)
-        .unwrap_or_else(|| carlink_phone::PhoneTrack {
-            title: "Phone audio".into(),
-            ..Default::default()
-        });
+    let named = phone.track.clone().filter(|_| !unsaid);
+    let named = named.unwrap_or_else(|| carlink_phone::PhoneTrack {
+        title: "Phone audio".into(),
+        ..Default::default()
+    });
     NowPlaying {
         source: MediaSource::Phone,
         title: named.title,
@@ -238,7 +250,7 @@ fn shown(phone: &PhoneMusicState, sounds: bool) -> NowPlaying {
         album: named.album,
         duration_ms: named.duration_ms,
         position_ms: named.position_ms,
-        playing: phone.playing || sounds,
+        playing: phone.playing || unsaid,
         updated_unix_ms: named.updated_unix_ms,
         ..NowPlaying::default()
     }
@@ -574,11 +586,11 @@ impl PhoneSound {
     fn turn(self: &Arc<Self>, phone: &PhoneMusicState, held: bool) -> bool {
         let now = Instant::now();
         let apps = self.apps();
-        let (step, plays, sounds) = {
+        let (step, plays, unsaid) = {
             let mut arbiter = self.arbiter();
             let step = arbiter.step(now, phone, &apps, held);
-            let sounds = phone.streaming && !arbiter.silent_for(now, GAP);
-            (step, arbiter.phone_plays, sounds)
+            let unsaid = arbiter.plays_unsaid(now, phone);
+            (step, arbiter.phone_plays, unsaid)
         };
         match step {
             Step::Stay => {}
@@ -588,7 +600,7 @@ impl PhoneSound {
             }
             Step::StopPhone => self.press(PhoneKey::Pause),
         }
-        self.hub.phone(plays.then(|| shown(phone, sounds)));
+        self.hub.phone(plays.then(|| shown(phone, unsaid)));
         plays
     }
 
@@ -1890,14 +1902,21 @@ mod tests {
             position_ms,
             status,
         };
-        let streams = |song: PhoneMusicState| {
-            let (sound, blocks) = mpsc::channel(20);
+        // 200 ms that can be heard.
+        let sounds = async |link: &mpsc::Sender<PcmChunk>| {
             for _ in 0..20 {
                 let chunk = PcmChunk::new(AudioFormat::MEDIA, vec![900; 960]);
-                sound.try_send(chunk).unwrap();
+                link.try_send(chunk).unwrap();
             }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        // The link streams from now on, until the phone says that it does not.
+        let streams = async |song: PhoneMusicState| {
+            let (link, blocks) = mpsc::channel(20);
             *graph.phone.lock().unwrap() = Some(blocks);
             state.send_replace(song);
+            sounds(&link).await;
+            link
         };
         let mut dash = Dash::default();
         // No real time passes, so a position moves by next to nothing.
@@ -1911,9 +1930,23 @@ mod tests {
             assert!(off < 1_000 && shown == wanted, "{dash:?}, not {wanted:?}");
         };
 
-        streams(song("One", 60_000, true));
+        let link = streams(song("One", 60_000, true)).await;
         assert_eq!(dash.read(&mut told).await, 1);
         near(&dash, shows("One", 60_000, 1));
+
+        // A pause, while the link still streams and the last sound is not long ago. Then it
+        // is heard again before the phone says that it plays.
+        sounds(&link).await;
+        state.send_replace(song("One", 60_200, false));
+        assert_eq!(dash.read(&mut told).await, 1, "only the pause");
+        near(&dash, shows("One", 60_200, 2));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        sounds(&link).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(dash.read(&mut told).await, 0, "still the song");
+        state.send_replace(song("One", 60_200, true));
+        assert_eq!(dash.read(&mut told).await, 1, "only that it plays");
+        near(&dash, shows("One", 60_200, 1));
 
         // The same song goes on here, at nearly the same place.
         spotify("One", 61_500, true);
@@ -1940,22 +1973,41 @@ mod tests {
 
         // Back to the phone, with an app that names nothing but a title.
         spotify("Two", 90_000, false);
-        streams(phone("Talk"));
+        let link = streams(phone("Talk")).await;
         dash.read(&mut told).await;
         assert!(sound.plays());
-        let bare = Dash {
-            title: "Talk".into(),
-            status: 1,
+        let bare = |title: &str, position_ms, status| Dash {
+            title: title.into(),
+            position_ms,
+            status,
             ..Dash::default()
         };
-        assert_eq!(dash, bare, "nothing of the song before");
-        // Its time is not known, so a pause does not set it back.
+        assert_eq!(dash, bare("Talk", 0, 1), "nothing of the song before");
+        // Its time is not known, so a pause does not set it back, and Play neither.
         dash.position_ms = 7_000;
+        sounds(&link).await;
         let mut paused = phone("Talk");
-        (paused.playing, paused.streaming) = (false, false);
-        state.send_replace(paused);
+        paused.playing = false;
+        state.send_replace(paused.clone());
         assert_eq!(dash.read(&mut told).await, 1);
-        assert_eq!((dash.position_ms, dash.status), (7_000, 2));
+        assert_eq!(dash, bare("Talk", 7_000, 2));
+        state.send_replace(phone("Talk"));
+        assert_eq!(dash.read(&mut told).await, 1);
+        assert_eq!(dash, bare("Talk", 7_000, 1));
+        // Another one of the same name begins.
+        let mut other = phone("Talk");
+        other.track.as_mut().unwrap().artist = Some("Guest".into());
+        state.send_replace(other);
+        dash.read(&mut told).await;
+        assert_eq!((dash.artist.as_str(), dash.position_ms), ("Guest", 0));
+
+        // An app that never says that it plays: its sound goes on, and is not that song.
+        state.send_replace(paused);
+        for _ in 0..12 {
+            sounds(&link).await;
+        }
+        dash.read(&mut told).await;
+        assert_eq!(dash, bare("Phone audio", 0, 1));
         state.send_replace(song("Three", 5_000, true));
         dash.read(&mut told).await;
         near(&dash, shows("Three", 5_000, 1));

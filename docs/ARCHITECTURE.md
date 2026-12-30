@@ -182,7 +182,8 @@ it steers Spotify on this device it names the same song and may stream silence. 
 Spotify and YouTube. An app that starts here takes over at once: the phone is muted, and paused
 (AVRCP) only if it still sounds after 2 s, because a pause could stop the song it steers. While the
 phone is the player, now playing and the play and skip keys are those of the phone. When the player
-changes, the car gets the song and its time again, also when the same song goes on. The assistant
+changes, the car gets the song and its time again, also when the same song goes on. Sound without the word
+of the phone that it plays is `Phone audio`, but only after 1 s: around a pause the two do not come together. The assistant
 pauses it; for a call it pauses itself. Its music goes through a cushion of 200 ms (`phone.music_buffer_ms`,
 [how it works](../crates/carlink-media/README.md#the-cushion-for-the-music-of-the-phone)), because packets
 come late when the antenna is busy. Pause, a call, the assistant and an app that takes over drop what

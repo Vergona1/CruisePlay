@@ -170,6 +170,18 @@ fn group_ids(msg: &Message, group: u16) -> BTreeSet<u16> {
         .collect()
 }
 
+/// A track `gone` after its position was true.
+fn moved_on(np: &NowPlayingUpdate, gone: Duration) -> NowPlayingUpdate {
+    let mut np = np.clone();
+    if let Some(position) = np.position_ms.as_mut().filter(|_| np.playing) {
+        let gone = u32::try_from(gone.as_millis()).unwrap_or(u32::MAX);
+        let end = np.duration_ms.unwrap_or(u32::MAX);
+        // One that is past its end stays there.
+        *position = position.saturating_add(gone).min(end.max(*position));
+    }
+    np
+}
+
 /// The switches the spec marks UNCONFIRMED (spec 02 §4.1, §4.3, §4.6, §12).
 /// The defaults match the spec. [`SessionTunables::from_config`] takes them
 /// from `[iap2]`; pass other values with [`crate::run_with_tunables`] or
@@ -279,7 +291,8 @@ pub struct Iap2Session {
     ready: bool,
     // subscriptions and feature state
     now_playing_on: bool,
-    np: Option<NowPlayingUpdate>,
+    /// The last track, and when its position was true.
+    np: Option<(NowPlayingUpdate, Instant)>,
     np_pending: bool,
     np_last: Option<Instant>,
     np_media_fields: BTreeSet<u16>,
@@ -495,7 +508,7 @@ impl Iap2Session {
     pub fn send(&mut self, command: Iap2Command) -> Result<(), Iap2Error> {
         match command {
             Iap2Command::NowPlaying(update) => {
-                self.np = Some(update);
+                self.np = Some((update, self.now));
                 self.np_pending = true;
                 self.try_send_now_playing();
             }
@@ -1281,15 +1294,26 @@ impl Iap2Session {
         {
             return;
         }
-        let Some(np) = self.np.as_ref() else {
+        let Some((np, at)) = self.np.as_ref() else {
             return;
         };
-        match features::now_playing_message(np, &self.np_media_fields, &self.np_playback_fields) {
+        // It may have waited, or the car asks again.
+        let np = moved_on(np, self.now.saturating_duration_since(*at));
+        match features::now_playing_message(&np, &self.np_media_fields, &self.np_playback_fields) {
             // The car asked for none of the fields we have.
             Ok(m) if m.params.is_empty() => self.np_pending = false,
             Ok(m) => {
                 self.np_pending = false;
                 self.np_last = Some(self.now);
+                // Without the names of songs.
+                info!(
+                    media = ?group_ids(&m, 0),
+                    playback = ?group_ids(&m, 1),
+                    playing = np.playing,
+                    position_ms = np.position_ms,
+                    duration_ms = np.duration_ms,
+                    "iap2: now playing sent"
+                );
                 self.queue(m);
             }
             Err(e) => {
@@ -2466,6 +2490,37 @@ mod tests {
         let _ = pump(&mut session, &mut car, later, Vec::new());
         assert_eq!(count_received(&car, id::NOW_PLAYING_UPDATE), before);
         assert!(session.next_deadline().is_none(), "nothing left to send");
+    }
+
+    #[test]
+    fn a_car_that_asks_again_is_told_where_the_song_is_now() {
+        let start = Instant::now();
+        for (playing, wanted) in [(true, 100_000), (false, 40_000)] {
+            let mut session = Iap2Session::new(&cfg(Iap2StartStrategy::RejectStartSession));
+            let mut car = FakeCar::new(FakeCarOptions::default());
+            let _ = bring_up(&mut session, &mut car, start);
+            let song = NowPlayingUpdate {
+                title: "Song".into(),
+                position_ms: Some(40_000),
+                duration_ms: Some(200_000),
+                playing,
+                ..Default::default()
+            };
+            session.send(Iap2Command::NowPlaying(song)).unwrap();
+            let _ = pump(&mut session, &mut car, start, Vec::new());
+            let mut position_at = |second| {
+                let now = start + Duration::from_secs(second);
+                let again = Message::new(id::START_NOW_PLAYING_UPDATES)
+                    .group(1, &[Param::raw(0, &[]), Param::raw(1, &[])])
+                    .unwrap();
+                let _ = car_says(&mut session, &mut car, now, &again);
+                let told = car.received.last().unwrap().group_value(1).unwrap();
+                told.iter().find(|p| p.id == 1).and_then(Param::as_u32)
+            };
+            assert_eq!(position_at(60), Some(wanted));
+            let last = if playing { 200_000 } else { 40_000 };
+            assert_eq!(position_at(600), Some(last), "not past the end");
+        }
     }
 
     #[test]
