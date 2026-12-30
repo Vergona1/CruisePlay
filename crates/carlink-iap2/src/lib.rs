@@ -201,6 +201,9 @@ pub enum Iap2Event {
 pub enum Iap2Command {
     /// What is playing now (rate limited to 2 per second by the daemon).
     NowPlaying(NowPlayingUpdate),
+    /// Where the track of the last `NowPlaying` is now, in ms. The car's display does
+    /// not count by itself, so this goes out for every second that is played.
+    PlayingTime(u32),
     /// Every phone call there is now; none when it is empty.
     Calls(Vec<CallStateUpdate>),
     /// Tell the car whether CarPlay is available over the wire.

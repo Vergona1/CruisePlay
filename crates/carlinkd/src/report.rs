@@ -18,7 +18,7 @@ use crate::media::{Owner, owner};
 /// At most two updates per second.
 const EVERY: Duration = Duration::from_millis(500);
 
-/// The car counts the position on by itself; a jump larger than this is told.
+/// After a jump larger than this the car is told the whole track again.
 const JUMP_MS: i64 = 3_000;
 
 fn millis(value: u64) -> u32 {
@@ -78,7 +78,15 @@ fn same_song(a: &NowPlayingUpdate, b: &NowPlayingUpdate) -> bool {
     a.title == b.title && a.artist == b.artist && a.album == b.album
 }
 
-/// `true` when the car cannot know `new` from `last`, sent `ago`.
+/// The time to tell when only that is another: the car's display shows the last one it
+/// got and does not count by itself. A step back of less than a second is no news.
+fn new_time(last: &NowPlayingUpdate, new: &NowPlayingUpdate) -> Option<u32> {
+    let (then, now) = (last.position_ms?, new.position_ms?);
+    let other = now / 1_000 != then / 1_000 && (now > then || then - now >= 1_000);
+    other.then_some(now)
+}
+
+/// `true` when more than the time went on from `last`, sent `ago`, to `new`.
 fn is_news(last: &NowPlayingUpdate, new: &NowPlayingUpdate, ago: Duration) -> bool {
     let still = |u: &NowPlayingUpdate| NowPlayingUpdate {
         position_ms: None,
@@ -169,7 +177,16 @@ pub async fn run(hub: Arc<Hub>, commands: mpsc::Sender<Iap2Command>) {
             tracing::info!(player = ?source, "another player for the car's now playing");
         }
         let last = playing.as_ref().filter(|_| !other);
-        if last.is_some_and(|(last, at)| !is_news(last, &track, at.elapsed())) {
+        if let Some((last, at)) = last
+            && !is_news(last, &track, at.elapsed())
+        {
+            let Some(time) = new_time(last, &track) else {
+                continue;
+            };
+            playing = Some((track, Instant::now()));
+            if commands.send(Iap2Command::PlayingTime(time)).await.is_err() {
+                return;
+            }
             continue;
         }
         let mut update = track.clone();
@@ -405,6 +422,60 @@ mod tests {
         assert!(is_news(&at(0, true), &at(60_000, true), ten));
         assert!(is_news(&at(0, true), &at(10_000, false), ten));
         assert!(!is_news(&at(500, false), &at(500, false), ten));
+    }
+
+    #[test]
+    fn every_second_is_told_and_a_small_step_back_is_not() {
+        for (then, now, told) in [
+            (0, 900, None),
+            (900, 1_100, Some(1_100)),
+            (14_390, 15_400, Some(15_400)),
+            (12_010, 11_990, None),
+            (12_900, 11_100, Some(11_100)),
+        ] {
+            assert_eq!(new_time(&at(then, true), &at(now, true)), told);
+        }
+        let unknown = NowPlayingUpdate::default();
+        assert_eq!(new_time(&unknown, &unknown), None);
+    }
+
+    /// The display in the truck stood still at the first time it got.
+    #[tokio::test(start_paused = true)]
+    async fn the_time_goes_out_for_every_second_of_a_song_and_not_in_a_pause() {
+        use carlink_core::{CoreEvent, apps::NowPlaying};
+        let hub = Hub::new(20);
+        let (tell, mut told) = mpsc::channel(16);
+        tokio::spawn(run(hub.clone(), tell));
+        let plays = |position_ms, playing| {
+            let now = NowPlaying {
+                title: "Song".into(),
+                duration_ms: Some(200_000),
+                position_ms: Some(position_ms),
+                playing,
+                updated_unix_ms: unix_ms(),
+                ..NowPlaying::default()
+            };
+            hub.on_core(CoreEvent::NowPlaying(Some(Arc::new(now))));
+        };
+        // The clock of the song is the real one, so the test moves the song itself.
+        let mut heard = Vec::new();
+        for (second, playing) in (14..20).map(|s| (s, true)).chain([(20, false); 5]) {
+            plays(second * 1_000 + 100, playing);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            while let Ok(command) = told.try_recv() {
+                heard.push(match command {
+                    Iap2Command::NowPlaying(now) => {
+                        ("song", now.position_ms.unwrap() / 1_000, now.playing)
+                    }
+                    Iap2Command::PlayingTime(ms) => ("time", ms / 1_000, true),
+                    other => panic!("{other:?}"),
+                });
+            }
+        }
+        let mut wanted = vec![("song", 14, true)];
+        wanted.extend((15..20).map(|s| ("time", s, true)));
+        wanted.push(("song", 20, false));
+        assert_eq!(heard, wanted);
     }
 
     #[test]

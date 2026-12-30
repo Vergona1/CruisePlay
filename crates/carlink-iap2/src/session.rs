@@ -293,8 +293,13 @@ pub struct Iap2Session {
     now_playing_on: bool,
     /// The last track, and when its position was true.
     np: Option<(NowPlayingUpdate, Instant)>,
+    /// The whole track has to go out.
     np_pending: bool,
+    /// Only its position has to go out.
+    np_moved: bool,
     np_last: Option<Instant>,
+    /// Positions sent since the whole track was.
+    np_times: u32,
     np_media_fields: BTreeSet<u16>,
     np_playback_fields: BTreeSet<u16>,
     call_fields: Option<BTreeSet<u16>>,
@@ -382,6 +387,8 @@ impl Iap2Session {
             now_playing_on: false,
             np: None,
             np_pending: false,
+            np_moved: false,
+            np_times: 0,
             np_last: None,
             np_media_fields: BTreeSet::new(),
             np_playback_fields: BTreeSet::new(),
@@ -479,7 +486,7 @@ impl Iap2Session {
         next = earliest(next, self.ident_deadline);
         next = earliest(next, self.auth_deadline);
         next = earliest(next, self.challenge_deadline);
-        if self.now_playing_on && self.np_pending && self.np.is_some() {
+        if self.now_playing_on && (self.np_pending || self.np_moved) && self.np.is_some() {
             let due = self
                 .np_last
                 .map_or(self.now, |last| last + NOW_PLAYING_INTERVAL);
@@ -511,6 +518,13 @@ impl Iap2Session {
                 self.np = Some((update, self.now));
                 self.np_pending = true;
                 self.try_send_now_playing();
+            }
+            Iap2Command::PlayingTime(position_ms) => {
+                if let Some((np, at)) = self.np.as_mut() {
+                    (np.position_ms, *at) = (Some(position_ms), self.now);
+                    self.np_moved = true;
+                    self.try_send_now_playing();
+                }
             }
             Iap2Command::Calls(calls) => self.update_calls(calls),
             Iap2Command::CarPlayAvailability { wired } => {
@@ -1285,7 +1299,7 @@ impl Iap2Session {
     }
 
     fn try_send_now_playing(&mut self) {
-        if !self.now_playing_on || !self.np_pending {
+        if !self.now_playing_on || !(self.np_pending || self.np_moved) {
             return;
         }
         if self
@@ -1299,14 +1313,29 @@ impl Iap2Session {
         };
         // It may have waited, or the car asks again.
         let np = moved_on(np, self.now.saturating_duration_since(*at));
-        match features::now_playing_message(&np, &self.np_media_fields, &self.np_playback_fields) {
+        let whole = std::mem::take(&mut self.np_pending);
+        self.np_moved = false;
+        let message = if whole {
+            features::now_playing_message(&np, &self.np_media_fields, &self.np_playback_fields)
+        } else {
+            // What is left out stays as it is on the display.
+            let time = self.np_playback_fields.iter().copied();
+            let time = time.filter(|field| *field == 1).collect();
+            features::now_playing_message(&np, &BTreeSet::new(), &time)
+        };
+        match message {
             // The car asked for none of the fields we have.
-            Ok(m) if m.params.is_empty() => self.np_pending = false,
+            Ok(m) if m.params.is_empty() => {}
+            Ok(m) if !whole => {
+                self.np_last = Some(self.now);
+                self.np_times = self.np_times.saturating_add(1);
+                self.queue(m);
+            }
             Ok(m) => {
-                self.np_pending = false;
                 self.np_last = Some(self.now);
                 // Without the names of songs.
                 info!(
+                    times_before = std::mem::take(&mut self.np_times),
                     media = ?group_ids(&m, 0),
                     playback = ?group_ids(&m, 1),
                     playing = np.playing,
@@ -1316,10 +1345,7 @@ impl Iap2Session {
                 );
                 self.queue(m);
             }
-            Err(e) => {
-                self.np_pending = false;
-                warn!(error = %e, "iap2: now playing update not built");
-            }
+            Err(e) => warn!(error = %e, "iap2: now playing update not built"),
         }
     }
 
@@ -2521,6 +2547,91 @@ mod tests {
             let last = if playing { 200_000 } else { 40_000 };
             assert_eq!(position_at(600), Some(last), "not past the end");
         }
+    }
+
+    #[test]
+    fn the_time_of_a_song_goes_out_alone_and_leaves_the_rest_as_it_is() {
+        let start = Instant::now();
+        let mut session = Iap2Session::new(&cfg(Iap2StartStrategy::RejectStartSession));
+        let mut car = FakeCar::new(FakeCarOptions::default());
+        let _ = bring_up(&mut session, &mut car, start);
+        let ask = |fields: &[u16]| {
+            let wanted: Vec<_> = fields.iter().map(|id| Param::raw(*id, &[])).collect();
+            Message::new(id::START_NOW_PLAYING_UPDATES)
+                .group(0, &[Param::raw(1, &[])])
+                .and_then(|m| m.group(1, &wanted))
+                .unwrap()
+        };
+        let song = |title: &str, position_ms| {
+            Iap2Command::NowPlaying(NowPlayingUpdate {
+                title: title.into(),
+                position_ms: Some(position_ms),
+                duration_ms: Some(200_000),
+                playing: true,
+                ..Default::default()
+            })
+        };
+        let at = |ms| start + Duration::from_millis(ms);
+        // What came since the last look: with a title or not, the fields of the player, the time.
+        let mut seen = 0;
+        let mut news = |car: &FakeCar| {
+            let all = car.received.iter();
+            let updates: Vec<_> = all.filter(|m| m.id == id::NOW_PLAYING_UPDATE).collect();
+            let new = updates[seen..].iter().map(|m| {
+                let player = m.group_value(1).unwrap();
+                let fields: Vec<u16> = player.iter().map(|p| p.id).collect();
+                let time = player.iter().find(|p| p.id == 1).and_then(Param::as_u32);
+                (m.has(0), fields, time)
+            });
+            let new: Vec<_> = new.collect();
+            seen = updates.len();
+            new
+        };
+        // A time without a song is nothing.
+        session.send(Iap2Command::PlayingTime(1_000)).unwrap();
+        let _ = car_says(&mut session, &mut car, start, &ask(&[0, 1, 7]));
+        let _ = pump(&mut session, &mut car, start, Vec::new());
+        let _ = news(&car);
+
+        session.send(song("Song", 14_390)).unwrap();
+        let _ = pump(&mut session, &mut car, start, Vec::new());
+        assert_eq!(news(&car), [(true, vec![0, 1, 7], Some(14_390))]);
+        for second in 1..=3 {
+            session.handle_timeout(at(second * 1_000));
+            let time = 14_390 + second as u32 * 1_000;
+            session.send(Iap2Command::PlayingTime(time)).unwrap();
+            let _ = pump(&mut session, &mut car, at(second * 1_000), Vec::new());
+            assert_eq!(news(&car), [(false, vec![1], Some(time))]);
+        }
+
+        // Too early: it waits, and then it is the time of that moment.
+        session.handle_timeout(at(3_200));
+        session.send(Iap2Command::PlayingTime(17_600)).unwrap();
+        let _ = pump(&mut session, &mut car, at(3_200), Vec::new());
+        assert_eq!(news(&car), []);
+        assert_eq!(session.next_deadline(), Some(at(3_500)));
+        session.handle_timeout(at(3_500));
+        let _ = pump(&mut session, &mut car, at(3_500), Vec::new());
+        assert_eq!(news(&car), [(false, vec![1], Some(17_900))]);
+        assert_eq!(session.next_deadline(), None, "nothing left to send");
+
+        // A new song and its time wait together: the song goes out, once.
+        session.handle_timeout(at(3_600));
+        session.send(song("Other", 0)).unwrap();
+        session.send(Iap2Command::PlayingTime(100)).unwrap();
+        session.handle_timeout(at(4_000));
+        let _ = pump(&mut session, &mut car, at(4_000), Vec::new());
+        assert_eq!(news(&car), [(true, vec![0, 1, 7], Some(500))]);
+        assert_eq!(session.next_deadline(), None);
+
+        // A car that does not ask for the time does not get it.
+        let _ = car_says(&mut session, &mut car, at(5_000), &ask(&[0]));
+        let _ = news(&car);
+        session.handle_timeout(at(6_000));
+        session.send(Iap2Command::PlayingTime(2_500)).unwrap();
+        let _ = pump(&mut session, &mut car, at(6_000), Vec::new());
+        assert_eq!(news(&car), []);
+        assert_eq!(session.next_deadline(), None);
     }
 
     #[test]

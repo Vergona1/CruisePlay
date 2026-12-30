@@ -1808,8 +1808,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1_100)).await;
             let mut updates = 0;
             while let Ok(command) = told.try_recv() {
-                let carlink_iap2::Iap2Command::NowPlaying(now) = command else {
-                    continue;
+                let now = match command {
+                    carlink_iap2::Iap2Command::NowPlaying(now) => now,
+                    carlink_iap2::Iap2Command::PlayingTime(ms) => {
+                        self.position_ms = ms;
+                        continue;
+                    }
+                    _ => continue,
                 };
                 updates += 1;
                 let (media, player) = ([1, 4, 6, 12].into(), [0, 1, 7].into());

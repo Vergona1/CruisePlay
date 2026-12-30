@@ -60,14 +60,16 @@ take a non-telemetry event within 1 s, or a transport that does not take a
 block within 5 s, ends the run (`Shutdown` and `TransportClosed`). Shutdown is
 honoured while waiting on either, and the final `Down` is given 1 s.
 
-Commands accepted: `NowPlaying`, `Calls`, `CarPlayAvailability { wired }`,
+Commands accepted: `NowPlaying`, `PlayingTime`, `Calls`, `CarPlayAvailability { wired }`,
 `RouteGuidance(Option<Guidance>)`, `RequestStop`. Now-playing updates are rate
 limited to one per 500 ms. An artist, album or length that is `None` goes out
 empty or as 0, so that the car does not keep the last one; a position that is
 `None` is left out. A track that plays has moved on when its update waits or the
 car asks again, and so has the position that goes out. The log has the numbers of
 the fields that the car asked for, and `iap2: now playing sent` for each update,
-without the names of songs.
+without the names of songs. The car's display does not count by itself (seen in the
+truck), so `PlayingTime` sends the position alone, for every second of a track. The
+log counts those as `times_before` in the line of the next update.
 
 `CarPlayAvailability` is the only command that reports a refusal. Once the
 session is Ready and the car does not list 0x4300, the call returns

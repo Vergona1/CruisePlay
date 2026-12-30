@@ -953,6 +953,7 @@ pub enum Iap2Event {
 
 pub enum Iap2Command {
     NowPlaying(NowPlayingUpdate),        // title, artist, album, duration, position, playing
+    PlayingTime(u32),                    // the position alone, for every second that is played
     CallState(CallStateUpdate),          // mirrors carlink_core::CallState
     CarPlayAvailability { wired: bool },
     RequestStop,
@@ -1694,7 +1695,7 @@ Channels created by the daemon:
 |---|---|---|---|
 | host sessions | `mpsc<HostSession>`, 1 | usb | daemon |
 | iAP2 events | `mpsc<Iap2Event>`, 64 | iap2 driver | daemon: `Nmea` -> `VehicleHub::ingest_nmea(.., Iap2Location)`; `VehicleStatus` -> `ingest_iap2_status`; `Identified` -> `VehicleBus::set_car_info`; `CarPlayStart` -> the `hint` watch; `CallControl` -> `Telephony` (table below); `Seek` -> the foreground media owner; `Hid` -> `airplay::hid` decoder -> `input passthrough` handling; `Down` -> `source_lost` |
-| iAP2 commands | `mpsc<Iap2Command>`, 16 | daemon (NowPlaying and Call events, rate limited to 2/s) | iap2 driver |
+| iAP2 commands | `mpsc<Iap2Command>`, 16 | daemon (NowPlaying, PlayingTime and Call events, rate limited to 2/s) | iap2 driver |
 | links | `mpsc<LinkUp>`, 1 | daemon | airplay |
 | video | `mpsc<EncodedVideo>`, `carplay.video.queue_frames` | media | airplay |
 | video requests | `mpsc<VideoRequest>`, 8 | airplay | media |
