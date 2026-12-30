@@ -8,7 +8,7 @@ use carlink_core::apps::MediaSource;
 use carlink_core::nav::{Guidance, GuidanceState, Turn, TurnKind};
 use carlink_core::time::unix_ms;
 use carlink_core::{CallState, CallStatus, Stamp, VehicleBus, VehicleState, WaitingCall};
-use carlink_iap2::{CallStateUpdate, Iap2Command, NowPlayingUpdate};
+use carlink_iap2::{CallStateUpdate, Iap2Command, NowPlayingUpdate, PlayingApp};
 use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
@@ -25,6 +25,17 @@ fn millis(value: u64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
+/// The name of a player for the car, which asks for it. Bluetooth does not say which app
+/// of the phone plays.
+const fn app(source: MediaSource) -> Option<PlayingApp> {
+    let (name, bundle_id) = match source {
+        MediaSource::Spotify => ("Spotify", "com.spotify.client"),
+        MediaSource::YouTube => ("YouTube", "com.google.ios.youtube"),
+        MediaSource::Phone => return None,
+    };
+    Some(PlayingApp { name, bundle_id })
+}
+
 /// Who plays, and what the car is told about it.
 fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<(MediaSource, NowPlayingUpdate)> {
     if owner(state) == Owner::Video && state.video.open {
@@ -37,6 +48,7 @@ fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<(MediaSource, NowPlayin
             duration_ms: video.duration_s.map(ms),
             position_ms: video.position_s.map(ms),
             playing: video.playing,
+            app: app(MediaSource::YouTube),
         };
         return Some((MediaSource::YouTube, update));
     }
@@ -56,6 +68,7 @@ fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<(MediaSource, NowPlayin
                 millis(now.duration_ms.map_or(at, |d| at.min(d)))
             }),
             playing: now.playing,
+            app: app(now.source),
         };
         (now.source, update)
     })

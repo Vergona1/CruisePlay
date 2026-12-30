@@ -220,9 +220,9 @@ pub fn parse_hid(msg: &Message) -> Option<CarHidMessage> {
 /// nothing in that group. A group with no fields is left out, so the message
 /// may have no parameters; such a message is not worth sending.
 ///
-/// To leave a field out says that it did not change. So an artist, an album or a
-/// length that the track does not have is sent empty, or as 0: the car would keep
-/// that of the last one. A position that is not known is left out.
+/// To leave a field out says that it did not change. So an artist, an album, a
+/// length or an app that the track does not have is sent empty, or as 0: the car
+/// would keep that of the last one. A position that is not known is left out.
 pub fn now_playing_message(
     np: &NowPlayingUpdate,
     media_fields: &BTreeSet<u16>,
@@ -260,6 +260,12 @@ pub fn now_playing_message(
             id: 1,
             data: bytes::Bytes::copy_from_slice(&position.to_be_bytes()),
         });
+    }
+    let app = np.app.map_or(("", ""), |app| (app.name, app.bundle_id));
+    for (field, text) in [(7, app.0), (16, app.1)] {
+        if wanted(playback_fields, field) {
+            playback.push(Param::text(field, text));
+        }
     }
     if wanted(playback_fields, 12) {
         playback.push(Param {
@@ -532,6 +538,7 @@ mod tests {
             duration_ms: Some(180_000),
             position_ms: Some(1_000),
             playing: true,
+            app: None,
         };
         let m = now_playing_message(&np, &fields(&[1, 4, 6, 12]), &fields(&[0, 1, 12])).unwrap();
         assert_eq!(m.group_value(0).unwrap().len(), 4);
@@ -551,6 +558,7 @@ mod tests {
             duration_ms: Some(180_000),
             position_ms: Some(1_000),
             playing: true,
+            app: None,
         };
         let media = fields(&[1, 4, 6, 12, 18, 26]);
         let playback: BTreeSet<u16> = (0..=7).chain(12..=16).collect();
@@ -558,7 +566,31 @@ mod tests {
         let media_ids: Vec<u16> = m.group_value(0).unwrap().iter().map(|p| p.id).collect();
         let playback_ids: Vec<u16> = m.group_value(1).unwrap().iter().map(|p| p.id).collect();
         assert_eq!(media_ids, vec![1, 12, 6, 4]);
-        assert_eq!(playback_ids, vec![0, 1, 12]);
+        assert_eq!(playback_ids, vec![0, 1, 7, 16, 12]);
+    }
+
+    #[test]
+    fn the_app_that_plays_is_named_and_so_is_none() {
+        let mut np = NowPlayingUpdate {
+            title: "Song".into(),
+            playing: true,
+            app: Some(crate::PlayingApp {
+                name: "Player",
+                bundle_id: "org.example.player",
+            }),
+            ..Default::default()
+        };
+        let told = |np: &NowPlayingUpdate, asked: &[u16]| {
+            let m = now_playing_message(np, &fields(&[]), &fields(asked)).unwrap();
+            let all = m.group_value(1).unwrap();
+            let texts = all.iter().filter(|p| p.id != 0);
+            texts.map(|p| (p.id, p.as_text())).collect::<Vec<_>>()
+        };
+        let named = [(7, "Player".into()), (16, "org.example.player".into())];
+        assert_eq!(told(&np, &[0, 7, 16]), named);
+        assert_eq!(told(&np, &[0]), [], "only what the car asked for");
+        np.app = None;
+        assert_eq!(told(&np, &[0, 7, 16]), [(7, "".into()), (16, "".into())]);
     }
 
     #[test]
@@ -570,6 +602,7 @@ mod tests {
             duration_ms: Some(180_000),
             position_ms: Some(1_000),
             playing: true,
+            app: None,
         };
         let m = now_playing_message(&np, &fields(&[1]), &fields(&[0])).unwrap();
         let media = m.group_value(0).unwrap();

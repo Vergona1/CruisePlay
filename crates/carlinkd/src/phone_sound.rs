@@ -102,8 +102,8 @@ struct Arbiter {
     apps_played: bool,
     heard: Duration,
     last_heard: Option<Instant>,
-    /// Since when it sounds and does not say that it plays.
-    unsaid: Option<Instant>,
+    /// Sound in a row without the word of the phone that it plays.
+    unsaid: Duration,
     gave_way: Option<Instant>,
 }
 
@@ -115,7 +115,7 @@ impl Default for Arbiter {
             apps_played: false,
             heard: Duration::ZERO,
             last_heard: None,
-            unsaid: None,
+            unsaid: Duration::ZERO,
             gave_way: None,
         }
     }
@@ -124,9 +124,10 @@ impl Default for Arbiter {
 impl Arbiter {
     fn hear(&mut self, now: Instant, length: Duration) {
         if self.silent_for(now, GAP) {
-            self.heard = Duration::ZERO;
+            (self.heard, self.unsaid) = (Duration::ZERO, Duration::ZERO);
         }
         self.heard += length;
+        self.unsaid += length;
         self.last_heard = Some(now);
     }
 
@@ -138,11 +139,10 @@ impl Arbiter {
     /// the phone do not come together: up to [`GAP`] of sound is still its song.
     fn plays_unsaid(&mut self, now: Instant, phone: &PhoneMusicState) -> bool {
         if phone.playing || !phone.streaming || self.silent_for(now, GAP) {
-            self.unsaid = None;
+            self.unsaid = Duration::ZERO;
             return false;
         }
-        let since = *self.unsaid.get_or_insert(now);
-        phone.track.is_none() || self.last_heard.is_some_and(|at| at >= since + GAP)
+        phone.track.is_none() || self.unsaid >= GAP
     }
 
     /// The phone is not the player any more.
@@ -1798,6 +1798,7 @@ mod tests {
         duration_ms: u32,
         position_ms: u32,
         status: u8,
+        app: String,
     }
 
     impl Dash {
@@ -1811,7 +1812,7 @@ mod tests {
                     continue;
                 };
                 updates += 1;
-                let (media, player) = ([1, 4, 6, 12].into(), [0, 1, 12].into());
+                let (media, player) = ([1, 4, 6, 12].into(), [0, 1, 7].into());
                 let message = carlink_iap2::features::now_playing_message(&now, &media, &player);
                 let message = message.unwrap();
                 let number = |p: &carlink_iap2::csm::Param| {
@@ -1829,11 +1830,34 @@ mod tests {
                     match field.id {
                         0 => self.status = field.as_u8().unwrap(),
                         1 => self.position_ms = number(&field),
-                        _ => {}
+                        _ => self.app = field.as_text(),
                     }
                 }
             }
             updates
+        }
+    }
+
+    /// After a pause of any length the sound may be there a moment before the word.
+    #[test]
+    fn sound_that_comes_back_before_the_word_is_still_the_song() {
+        let ms = Duration::from_millis;
+        for (pause, lead) in (100..2_000).step_by(50).flat_map(|p| [(p, 100), (p, 400)]) {
+            let (start, mut arbiter) = (Instant::now(), Arbiter::default());
+            // Playing up to 3 s, the sound again after the pause, the word later still.
+            let (sounds, says) = (3_000 + pause, 3_000 + pause + lead);
+            for at in (0..says + 1_000).step_by(10) {
+                let now = start + ms(at);
+                if at < 3_000 || at >= sounds {
+                    arbiter.hear(now, ms(10));
+                }
+                let mut state = phone("One");
+                state.playing = at < 3_000 || at >= says;
+                if at % 200 == 0 {
+                    let unsaid = arbiter.plays_unsaid(now, &state);
+                    assert!(!unsaid, "{pause} ms of pause, {lead} ms ahead, at {at}");
+                }
+            }
         }
     }
 
@@ -1894,7 +1918,8 @@ mod tests {
             *here.0.lock().unwrap() = Some(now.clone());
             hub.on_core(CoreEvent::NowPlaying(Some(Arc::new(now))));
         };
-        let shows = |title: &str, position_ms, status| Dash {
+        let shows = |title: &str, position_ms, status, app: &str| Dash {
+            app: app.into(),
             title: title.into(),
             artist: "Band".into(),
             album: "Record".into(),
@@ -1932,21 +1957,21 @@ mod tests {
 
         let link = streams(song("One", 60_000, true)).await;
         assert_eq!(dash.read(&mut told).await, 1);
-        near(&dash, shows("One", 60_000, 1));
+        near(&dash, shows("One", 60_000, 1, ""));
 
         // A pause, while the link still streams and the last sound is not long ago. Then it
         // is heard again before the phone says that it plays.
         sounds(&link).await;
         state.send_replace(song("One", 60_200, false));
         assert_eq!(dash.read(&mut told).await, 1, "only the pause");
-        near(&dash, shows("One", 60_200, 2));
+        near(&dash, shows("One", 60_200, 2, ""));
         tokio::time::sleep(Duration::from_secs(5)).await;
         sounds(&link).await;
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert_eq!(dash.read(&mut told).await, 0, "still the song");
         state.send_replace(song("One", 60_200, true));
         assert_eq!(dash.read(&mut told).await, 1, "only that it plays");
-        near(&dash, shows("One", 60_200, 1));
+        near(&dash, shows("One", 60_200, 1, ""));
 
         // The same song goes on here, at nearly the same place.
         spotify("One", 61_500, true);
@@ -1955,21 +1980,21 @@ mod tests {
         state.send_replace(silent);
         assert!(dash.read(&mut told).await > 0, "another one plays it");
         assert!(!sound.plays());
-        near(&dash, shows("One", 61_500, 1));
+        near(&dash, shows("One", 61_500, 1, "Spotify"));
         assert_eq!(dash.read(&mut told).await, 0, "once");
 
         spotify("Two", 0, true);
         dash.read(&mut told).await;
-        near(&dash, shows("Two", 0, 1));
+        near(&dash, shows("Two", 0, 1, "Spotify"));
         spotify("Two", 30_000, false);
         dash.read(&mut told).await;
-        near(&dash, shows("Two", 30_000, 2));
+        near(&dash, shows("Two", 30_000, 2, "Spotify"));
         spotify("Two", 30_000, true);
         dash.read(&mut told).await;
-        near(&dash, shows("Two", 30_000, 1));
+        near(&dash, shows("Two", 30_000, 1, "Spotify"));
         spotify("Two", 90_000, true);
         dash.read(&mut told).await;
-        near(&dash, shows("Two", 90_000, 1));
+        near(&dash, shows("Two", 90_000, 1, "Spotify"));
 
         // Back to the phone, with an app that names nothing but a title.
         spotify("Two", 90_000, false);
@@ -2010,7 +2035,7 @@ mod tests {
         assert_eq!(dash, bare("Phone audio", 0, 1));
         state.send_replace(song("Three", 5_000, true));
         dash.read(&mut told).await;
-        near(&dash, shows("Three", 5_000, 1));
+        near(&dash, shows("Three", 5_000, 1, ""));
         stop.trigger();
         task.await.unwrap();
     }
