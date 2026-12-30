@@ -62,7 +62,12 @@ honoured while waiting on either, and the final `Down` is given 1 s.
 
 Commands accepted: `NowPlaying`, `Calls`, `CarPlayAvailability { wired }`,
 `RouteGuidance(Option<Guidance>)`, `RequestStop`. Now-playing updates are rate
-limited to one per 500 ms.
+limited to one per 500 ms. An artist, album or length that is `None` goes out
+empty or as 0, so that the car does not keep the last one; a position that is
+`None` is left out. A track that plays has moved on when its update waits or the
+car asks again, and so has the position that goes out. The log has the numbers of
+the fields that the car asked for, and `iap2: now playing sent` for each update,
+without the names of songs.
 
 `CarPlayAvailability` is the only command that reports a refusal. Once the
 session is Ready and the car does not list 0x4300, the call returns

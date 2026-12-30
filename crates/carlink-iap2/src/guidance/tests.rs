@@ -846,8 +846,8 @@ fn without_a_route_the_phone_says_nothing_new() {
         }
     }
     assert_eq!(rig.car.received.len(), 33);
-    let recorded = "b4 d8 62 f1 9a f0 75 ea 6c 1d 2c b4 97 68 2c 78 \
-                    2f 5c e7 88 49 a3 01 df 85 b4 fb f6 f8 82 bb b6";
+    let recorded = "28 8c 25 21 06 50 6c 3c 97 60 37 df fc 29 b8 ee \
+                    f6 b5 7b bf 32 ef f0 9d 7b f8 1d b2 47 e6 26 82";
     assert_eq!(hash.finalize().as_slice(), hex(recorded));
     assert_eq!(rig.wanted(), [true, false]);
 }
