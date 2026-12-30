@@ -1015,6 +1015,7 @@ impl Loop {
                     return SessionEnd::NoPremium;
                 }
                 runner.premium(Premium::Fine);
+                runner.tell_online(true);
                 stop.wait().await;
                 SessionEnd::Shutdown
             };
@@ -1091,6 +1092,23 @@ async fn music_plays_again_when_premium_is_back() {
         l.an_hour_later().await;
         assert_eq!(l.tries().len(), 2);
         l.ends().await;
+    };
+    tokio::task::LocalSet::new().run_until(work).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_tells_when_it_has_a_connection_and_when_not() {
+    let work = async {
+        let l = Loop::new(Some("made-up"), |_, number| number == 1);
+        let mut state = l.device.state();
+        assert!(!state.borrow_and_update().online);
+        l.an_hour_later().await;
+        assert!(!state.has_changed().unwrap(), "no Premium, no connection");
+        l.device.look_again().await.unwrap();
+        l.an_hour_later().await;
+        assert!(state.has_changed().unwrap() && state.borrow_and_update().online);
+        l.ends().await;
+        assert!(!state.borrow().online, "the session is over");
     };
     tokio::task::LocalSet::new().run_until(work).await;
 }

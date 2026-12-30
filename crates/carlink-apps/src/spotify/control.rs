@@ -139,6 +139,7 @@ impl SpotifyPlayer {
         status.can.sleep = true;
         status.can.devices = !self.stays_here();
         status.next_rev = state.next_rev;
+        status.online = Some(state.online);
         status.sound = state.sound.map(|sound| SoundSettings {
             similar_songs: sound.similar_songs.or(state.account_similar),
             ..sound

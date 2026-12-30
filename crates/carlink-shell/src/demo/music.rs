@@ -119,6 +119,7 @@ impl Music {
                 sound: Some(sound()),
                 next_rev: 0,
                 library_rev: 0,
+                online: Some(true),
             },
             chosen: sound(),
             now: song(0),

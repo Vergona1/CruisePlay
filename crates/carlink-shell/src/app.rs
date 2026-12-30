@@ -338,6 +338,7 @@ pub struct ShellApp {
     seen_ringing: bool,
     /// `state.hello_count` as of the last pump.
     seen_hello_count: u64,
+    seen_came_back: u64,
     /// When the current connection's `Hello` was seen, ms.
     hello_at_ms: u64,
     seen_passkey: bool,
@@ -446,6 +447,7 @@ impl ShellApp {
             seen_call: CallStatus::Idle,
             seen_ringing: false,
             seen_hello_count: 0,
+            seen_came_back: 0,
             hello_at_ms: 0,
             seen_passkey: false,
             tap_slop_px: options.tap_slop_px,
@@ -1579,6 +1581,11 @@ impl ShellApp {
                     self.open_setup(now_ms);
                 }
             }
+        }
+
+        if std::mem::replace(&mut self.seen_came_back, self.state.came_back) != self.state.came_back
+        {
+            self.music_came_back();
         }
 
         // The daemon brought an app to the front: a shell app opens its screen, the

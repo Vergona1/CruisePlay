@@ -4,19 +4,26 @@
 //! A long list comes in parts, which are joined here. A page with gaps does not take the
 //! place of a fuller one, and an old page stays until the new one is there. What comes
 //! next is different: there the newest answer always counts.
+//!
+//! What did not come is asked for again by itself while the page is on the screen; see
+//! [`crate::again`].
 
 use std::sync::Arc;
 
+use carlink_core::ServiceError;
 use carlink_core::apps::{MusicItem, MusicPage, MusicSection};
 use carlink_core::ipc::MusicCommand;
 use carlink_core::music::{MusicOrigin, MusicSort, PageRequest};
 
+use crate::again::Again;
 use crate::wish::HOLD_MS;
 
 /// Most pages kept.
 const MAX_PAGES: usize = 24;
-/// A page with gaps is asked for once more after this time, ms.
-pub(crate) const AGAIN_MS: u64 = 5_000;
+/// A page with gaps is asked for again this often. Some of them never have all their parts.
+const GAP_TRIES: usize = 4;
+/// An answer that is not there after this time is lost, ms.
+const LOST_MS: u64 = 20_000;
 
 /// Which list, in which order, with which words in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -77,13 +84,22 @@ struct Asked {
     at_ms: u64,
 }
 
-/// A page that came with gaps.
+/// A page, or the next part of it, that did not come or came with gaps.
 #[derive(Debug, Clone, PartialEq)]
-struct Gaps {
+struct Missing {
     key: PageKey,
-    since_ms: u64,
-    /// It was asked for again by itself.
-    tried: bool,
+    part: bool,
+    again: Again,
+    /// It came with gaps.
+    gaps: bool,
+    /// It is being asked for by itself: what is shown stays until the answer is there.
+    quiet: bool,
+}
+
+impl Missing {
+    fn is(&self, key: &PageKey, part: bool) -> bool {
+        self.part == part && self.key == *key
+    }
 }
 
 /// What was just tapped on a page and is not told yet.
@@ -139,7 +155,7 @@ pub(crate) struct MusicPages {
     asked: Vec<Asked>,
     /// Pages from a memory, to be asked for anew.
     old: Vec<PageKey>,
-    gaps: Vec<Gaps>,
+    missing: Vec<Missing>,
     wishes: Vec<(Wish, u64)>,
 }
 
@@ -219,6 +235,11 @@ impl MusicPages {
             request: request.clone(),
             at_ms: now_ms,
         });
+        let quiet = self.missing.iter_mut().find(|m| m.is(&key, part));
+        if quiet.is_some_and(|m| std::mem::take(&mut m.quiet)) {
+            return;
+        }
+        self.missing.retain(|m| m.key != key || (part && !m.part));
         // An error is no reason to show it again while the next answer is due.
         self.known.retain(|k| k.key != key || k.page.is_ok());
         if let Some(known) = self.known.iter_mut().find(|k| k.key == key) {
@@ -230,29 +251,37 @@ impl MusicPages {
     pub(crate) fn forget_asked(&mut self) {
         self.asked.clear();
         self.wishes.clear();
+        self.came_back();
     }
 
     /// Drops a page, so that it is loading again.
     pub(crate) fn forget(&mut self, uri: &str) {
         self.known.retain(|k| k.key.uri != uri);
+        self.missing.retain(|m| m.key.uri != uri);
     }
 
     /// Takes in an answer.
-    pub(crate) fn answer(&mut self, id: u64, result: Result<Box<MusicPage>, String>, now_ms: u64) {
+    pub(crate) fn answer(
+        &mut self,
+        id: u64,
+        result: Result<Box<MusicPage>, ServiceError>,
+        now_ms: u64,
+    ) {
         let Some(at) = self.asked.iter().position(|a| a.id == id) else {
             return;
         };
         let Asked { request, at_ms, .. } = self.asked.remove(at);
         let key = PageKey::asked(&request);
         if request.from > 0 {
-            return self.join(&key, request.from, result);
+            return self.join(&key, request.from, result, now_ms);
         }
         let mut page = match result {
             Ok(page) => *page,
-            Err(why) => {
+            Err(error) => {
+                self.did_not_come(&key, false, &error, now_ms);
                 // An old page is better than none.
-                if self.get(&key).is_none() {
-                    self.put(key, Err(capital(&why)), 0);
+                if !matches!(self.get(&key), Some(Ok(_))) {
+                    self.put(key, Err(capital(error.message())), 0);
                 }
                 return;
             }
@@ -314,7 +343,17 @@ impl MusicPages {
     }
 
     /// Puts a part of a list behind what is there.
-    fn join(&mut self, key: &PageKey, from: u32, result: Result<Box<MusicPage>, String>) {
+    fn join(
+        &mut self,
+        key: &PageKey,
+        from: u32,
+        result: Result<Box<MusicPage>, ServiceError>,
+        now_ms: u64,
+    ) {
+        match &result {
+            Ok(_) => self.missing.retain(|m| !m.is(key, true)),
+            Err(error) => self.did_not_come(key, true, error, now_ms),
+        }
         let Some(known) = self.known.iter_mut().find(|k| k.key == *key) else {
             return;
         };
@@ -325,6 +364,7 @@ impl MusicPages {
                 return;
             }
         };
+        known.cut = false;
         let Ok(page) = &mut known.page else { return };
         if from != known.parts * MusicPage::PART as u32 {
             return;
@@ -359,8 +399,6 @@ impl MusicPages {
 
     /// Whether the next part should be asked for: it is not on its way, and did not fail.
     pub(crate) fn wants_part(&self, key: &PageKey, now_ms: u64) -> Option<PageRequest> {
-        /// Then the answer is lost.
-        const LOST_MS: u64 = 20_000;
         let (_, from) = self.rest(key)?;
         let there = self.asked.iter().any(|a| {
             a.request.from > 0
@@ -373,36 +411,127 @@ impl MusicPages {
         })
     }
 
-    fn note_gaps(&mut self, key: &PageKey, incomplete: bool, now_ms: u64) {
-        let known = self.gaps.iter().any(|g| g.key == *key);
-        if !incomplete {
-            self.gaps.retain(|g| g.key != *key);
-        } else if !known {
-            self.gaps.push(Gaps {
+    /// The page or its next part that did not come, noted when it is not yet.
+    fn missing(&mut self, key: &PageKey, part: bool) -> &mut Missing {
+        let at = self.missing.iter().position(|m| m.is(key, part));
+        let at = at.unwrap_or_else(|| {
+            if self.missing.len() >= MAX_PAGES {
+                drop(self.missing.remove(0));
+            }
+            self.missing.push(Missing {
                 key: key.clone(),
-                since_ms: now_ms,
-                tried: false,
+                part,
+                again: Again::default(),
+                gaps: false,
+                quiet: false,
             });
+            self.missing.len() - 1
+        });
+        &mut self.missing[at]
+    }
+
+    fn did_not_come(&mut self, key: &PageKey, part: bool, error: &ServiceError, now_ms: u64) {
+        if !error.is_retryable() {
+            return self.missing.retain(|m| !m.is(key, part));
+        }
+        let missing = self.missing(key, part);
+        missing.gaps = false;
+        missing.again.after_a_pause(now_ms);
+    }
+
+    fn note_gaps(&mut self, key: &PageKey, incomplete: bool, now_ms: u64) {
+        if !incomplete {
+            return self.missing.retain(|m| !m.is(key, false));
+        }
+        let missing = self.missing(key, false);
+        if !std::mem::replace(&mut missing.gaps, true) {
+            missing.again = Again::default();
+        }
+        if missing.again.failures() < GAP_TRIES {
+            missing.again.after_a_pause(now_ms);
         }
     }
 
-    /// The page should be asked for anew: it is an old one, or had gaps a moment ago. Says
-    /// so once.
-    pub(crate) fn take_due(&mut self, key: &PageKey, now_ms: u64) -> bool {
+    /// Spotify or the internet is there again: what did not come may come now.
+    pub(crate) fn came_back(&mut self) {
+        let mut missing = std::mem::take(&mut self.missing);
+        missing.retain_mut(|m| {
+            let mut asked = self.asked.iter().map(|a| &a.request);
+            let on_its_way = asked.any(|r| m.is(&PageKey::asked(r), r.from > 0));
+            let known = self.known.iter().position(|k| k.key == m.key);
+            match known {
+                // The list asks for it when it is needed.
+                Some(at) if m.part && !on_its_way => {
+                    self.known[at].cut = false;
+                    return false;
+                }
+                // In place of the reason it is loading again.
+                Some(at) if !m.part && self.known[at].page.is_err() => {
+                    drop(self.known.remove(at));
+                }
+                Some(_) if !on_its_way => m.again.at_once(),
+                _ => {}
+            }
+            m.again.came_back();
+            true
+        });
+        self.missing = missing;
+    }
+
+    /// What has to be asked for now for the page that is shown: an old one anew, and what
+    /// did not come, had gaps or was never asked for. Says so once.
+    pub(crate) fn take_due(&mut self, key: &PageKey, now_ms: u64) -> Option<PageRequest> {
+        let whole = |fresh| PageRequest {
+            fresh,
+            ..key.request()
+        };
         let old = self.old.len();
         self.old.retain(|k| k != key);
         if self.old.len() < old {
-            return true;
+            return Some(whole(true));
         }
-        let gaps = self.gaps.iter_mut().find(|g| g.key == *key);
-        let due = gaps.filter(|g| !g.tried && now_ms.saturating_sub(g.since_ms) >= AGAIN_MS);
-        due.map(|g| g.tried = true).is_some()
+        let there = self.at(key).map(|k| k.page.is_ok());
+        match self.asked_at(key) {
+            None if there.is_none() => return Some(whole(false)),
+            Some(at) if now_ms.saturating_sub(at) >= LOST_MS => {
+                let again = &mut self.missing(key, false).again;
+                if again.due_in(now_ms).is_none() {
+                    again.after_a_pause(now_ms);
+                }
+            }
+            _ => {}
+        }
+        let mut due = |part| {
+            let mut mine = self.missing.iter_mut().filter(|m| m.is(key, part));
+            mine.find_map(|m| m.again.take_due(now_ms).map(|_| m.quiet = true))
+        };
+        if due(false).is_some() {
+            return Some(whole(there == Some(true)));
+        }
+        due(true)?;
+        let part = self.rest(key).filter(|_| self.is_cut(key));
+        if part.is_none() {
+            self.missing.retain(|m| !m.is(key, true));
+        }
+        part.map(|(_, from)| PageRequest {
+            from,
+            ..key.request()
+        })
+    }
+
+    /// When the page was asked for from its beginning, while there is no answer.
+    fn asked_at(&self, key: &PageKey) -> Option<u64> {
+        let whole = |a: &&Asked| a.request.from == 0 && PageKey::asked(&a.request) == *key;
+        self.asked.iter().find(whole).map(|a| a.at_ms)
     }
 
     /// How long until [`Self::take_due`] has something for this page, ms.
     pub(crate) fn due_in(&self, key: &PageKey, now_ms: u64) -> Option<u64> {
-        let gaps = self.gaps.iter().find(|g| g.key == *key && !g.tried)?;
-        Some((gaps.since_ms + AGAIN_MS).saturating_sub(now_ms).max(1))
+        let mine = self.missing.iter().filter(|m| m.key == *key);
+        let next = mine.filter_map(|m| m.again.due_in(now_ms));
+        let lost = self.asked_at(key).map(|at| at + LOST_MS);
+        let lost = lost.filter(|at| *at > now_ms).map(|at| at - now_ms);
+        next.chain(lost).min()
     }
 
     /// Something went into the library or out of it: every page and row with it says so.
@@ -601,7 +730,7 @@ mod tests {
         pages.expect(2, &part, 0);
         assert_eq!(pages.wants_part(&key, 100), None, "it is on its way");
         assert!(!pages.pending(&key, 100, 1_000), "the page itself is there");
-        pages.answer(2, Err("no internet".into()), 100);
+        pages.answer(2, Err(ServiceError::unavailable("no internet")), 100);
         assert!(pages.is_cut(&key) && pages.wants_part(&key, 100).is_none());
         assert_eq!(count(pages.get(&key).unwrap().as_ref().unwrap()), 200);
         // Asked for again by hand.
@@ -641,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_with_gaps_takes_no_fuller_ones_place_and_is_asked_for_once_more() {
+    fn a_page_with_gaps_takes_no_fuller_ones_place_and_is_asked_for_again() {
         let (mut pages, key) = (MusicPages::default(), PageKey::of(LIST));
         told(&mut pages, &key.request(), page(LIST, songs(0, 9), 9), 0);
         let gaps = |n| MusicPage {
@@ -650,21 +779,27 @@ mod tests {
         };
         told(&mut pages, &key.request(), gaps(4), 1_000);
         assert_eq!(count(pages.get(&key).unwrap().as_ref().unwrap()), 9);
-        assert!(!pages.take_due(&key, 5_900));
-        assert_eq!(pages.due_in(&key, 5_900), Some(100));
-        assert!(pages.take_due(&key, 6_000));
-        assert!(!pages.take_due(&key, 60_000), "once");
-        told(&mut pages, &key.request(), gaps(3), 6_100);
-        assert!(!pages.take_due(&key, 60_000), "also when it failed again");
+        // Some never have all their parts: a few times, and always later.
+        let mut now = 1_000;
+        for pause in [5_000, 15_000, 30_000, 60_000] {
+            assert_eq!(pages.take_due(&key, now + pause - 1), None);
+            assert_eq!(pages.due_in(&key, now), Some(pause));
+            now += pause;
+            let request = pages.take_due(&key, now).expect("asked for again");
+            assert!(request.fresh && request.from == 0);
+            assert_eq!(pages.take_due(&key, now), None, "once");
+            told(&mut pages, &request, gaps(3), now);
+        }
+        assert_eq!(pages.take_due(&key, 9_000_000), None);
+        assert_eq!(pages.due_in(&key, now), None);
+        pages.came_back();
+        assert!(pages.take_due(&key, now).is_some(), "now it may have them");
+        told(&mut pages, &key.request(), gaps(3), now);
         // One that is whole ends it, and the next gap counts anew.
-        told(
-            &mut pages,
-            &key.request(),
-            page(LIST, songs(0, 9), 9),
-            61_000,
-        );
-        told(&mut pages, &key.request(), gaps(3), 62_000);
-        assert!(pages.take_due(&key, 67_000));
+        told(&mut pages, &key.request(), page(LIST, songs(0, 9), 9), now);
+        assert_eq!(pages.due_in(&key, now), None);
+        told(&mut pages, &key.request(), gaps(3), now);
+        assert_eq!(pages.due_in(&key, now), Some(5_000));
 
         // Of two with gaps the fuller one stays.
         pages.forget(LIST);
@@ -699,7 +834,7 @@ mod tests {
             names,
             ["Name of spotify:track:1", "Name of spotify:track:2"]
         );
-        assert!(pages.take_due(&key, 1_000 + AGAIN_MS), "asked for again");
+        assert!(pages.take_due(&key, 6_000).is_some(), "asked for again");
     }
 
     #[test]
@@ -710,18 +845,122 @@ mod tests {
             ..page(LIST, songs(0, 9), 9)
         };
         told(&mut pages, &key.request(), old.clone(), 0);
-        assert!(pages.take_due(&key, 0) && !pages.take_due(&key, 0));
         let fresh = PageRequest {
             fresh: true,
             ..key.request()
         };
+        assert_eq!(pages.take_due(&key, 0), Some(fresh.clone()));
+        assert_eq!(pages.take_due(&key, 0), None);
         pages.expect(2, &fresh, 0);
         assert!(pages.get(&key).is_some(), "it is shown meanwhile");
         pages.answer(2, Ok(Box::new(old)), 10);
-        assert!(!pages.take_due(&key, 10), "the service had nothing newer");
+        let nothing_newer = pages.take_due(&key, 10);
+        assert_eq!(nothing_newer, None);
         pages.expect(3, &fresh, 20);
-        pages.answer(3, Err("no internet".into()), 30);
+        pages.answer(3, Err(ServiceError::unavailable("no internet")), 30);
         assert!(pages.get(&key).is_some_and(Result::is_ok));
+    }
+
+    #[test]
+    fn what_did_not_come_is_asked_for_again_while_it_can_pass() {
+        let offline = || Err(ServiceError::unavailable("no internet"));
+        let (mut pages, key) = (MusicPages::default(), PageKey::of(LIST));
+        let why = |pages: &MusicPages| pages.get(&key).cloned().and_then(Result::err);
+        pages.expect(1, &key.request(), 0);
+        pages.answer(1, offline(), 0);
+        let mut now = 0;
+        for (id, pause) in [
+            (2, 5_000),
+            (3, 15_000),
+            (4, 30_000),
+            (5, 60_000),
+            (6, 60_000),
+        ] {
+            assert_eq!(pages.take_due(&key, now + pause - 1), None);
+            now += pause;
+            assert_eq!(pages.take_due(&key, now), Some(key.request()));
+            pages.expect(id, &key.request(), now);
+            assert_eq!(pages.take_due(&key, now), None, "it is on its way");
+            assert_eq!(why(&pages).as_deref(), Some("No internet"), "it stays");
+            pages.answer(id, offline(), now);
+        }
+        // The connection is back: it is loading, and asked for once.
+        pages.came_back();
+        assert_eq!(pages.get(&key), None);
+        assert_eq!(pages.take_due(&key, now), Some(key.request()));
+        pages.expect(7, &key.request(), now);
+        pages.came_back();
+        assert_eq!(pages.take_due(&key, now), None, "it is on its way");
+        pages.answer(7, offline(), now);
+        assert_eq!(pages.due_in(&key, now), Some(5_000), "from the first pause");
+
+        // An old page stays, and is asked for again too.
+        let old = page(LIST, songs(0, 9), 9);
+        told(&mut pages, &key.request(), old, now);
+        assert_eq!(pages.due_in(&key, now), None);
+        pages.expect(8, &key.request(), now);
+        pages.answer(8, offline(), now);
+        assert!(pages.get(&key).is_some_and(Result::is_ok));
+        let again = pages.take_due(&key, now + 5_000).expect("again");
+        assert!(again.fresh);
+
+        // This will be the same the next time.
+        pages.forget(LIST);
+        pages.expect(9, &key.request(), now);
+        pages.answer(9, Err(ServiceError::denied("needs Premium")), now);
+        pages.came_back();
+        assert_eq!(pages.take_due(&key, u64::MAX), None);
+        assert_eq!(why(&pages).as_deref(), Some("Needs Premium"));
+    }
+
+    #[test]
+    fn an_answer_that_never_comes_is_not_waited_for() {
+        let (mut pages, key) = (MusicPages::default(), PageKey::of(LIST));
+        assert_eq!(pages.take_due(&key, 0), Some(key.request()), "never asked");
+        pages.expect(1, &key.request(), 0);
+        assert_eq!(pages.take_due(&key, LOST_MS - 1), None);
+        assert_eq!(pages.due_in(&key, 0), Some(LOST_MS));
+        assert_eq!(pages.take_due(&key, LOST_MS), None);
+        assert_eq!(pages.due_in(&key, LOST_MS), Some(5_000));
+        // It is only late: it still counts.
+        let mut late = pages.clone();
+        late.answer(1, Ok(Box::new(page(LIST, songs(0, 9), 9))), LOST_MS);
+        assert!(late.get(&key).is_some() && late.due_in(&key, LOST_MS).is_none());
+        let again = pages.take_due(&key, LOST_MS + 5_000);
+        assert_eq!(again, Some(key.request()));
+        pages.expect(2, &key.request(), LOST_MS + 5_000);
+        assert_eq!(pages.take_due(&key, LOST_MS + 6_000), None);
+    }
+
+    #[test]
+    fn a_part_that_did_not_come_is_asked_for_again() {
+        let offline = || Err(ServiceError::unavailable("no internet"));
+        let (mut pages, key) = (MusicPages::default(), PageKey::of(LIST));
+        let first = page(LIST, songs(0, 200), 450);
+        told(&mut pages, &key.request(), first, 0);
+        let part = pages.wants_part(&key, 0).expect("a part");
+        pages.expect(2, &part, 0);
+        pages.answer(2, offline(), 0);
+        assert_eq!(pages.take_due(&key, 4_999), None);
+        assert_eq!(pages.take_due(&key, 5_000), Some(part.clone()));
+        pages.expect(3, &part, 5_000);
+        // The foot of the list stays, and nobody else asks for it.
+        assert!(pages.is_cut(&key) && pages.wants_part(&key, 5_000).is_none());
+        pages.answer(3, offline(), 5_000);
+        assert_eq!(pages.due_in(&key, 5_000), Some(15_000));
+        // The connection is back: the list asks when it needs it.
+        pages.came_back();
+        assert!(!pages.is_cut(&key) && pages.take_due(&key, 5_000).is_none());
+        assert_eq!(pages.wants_part(&key, 5_000), Some(part.clone()));
+        pages.expect(4, &part, 5_000);
+        pages.answer(4, Ok(Box::new(page(LIST, songs(200, 200), 450))), 5_000);
+        assert_eq!(pages.rest(&key), Some((50, 400)));
+        assert_eq!(pages.due_in(&key, 5_000), None);
+        // One that came with nothing is no failure of the connection.
+        let last = pages.wants_part(&key, 5_000).expect("a part");
+        pages.expect(5, &last, 5_000);
+        pages.answer(5, Ok(Box::new(page(LIST, Vec::new(), 450))), 5_000);
+        assert!(pages.is_cut(&key) && pages.due_in(&key, 5_000).is_none());
     }
 
     #[test]

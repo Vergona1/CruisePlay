@@ -1541,12 +1541,12 @@ fn a_page_that_does_not_load_has_the_name_that_was_tapped() {
         let Spot::Page(place) = stage.app.music.spot().clone() else {
             panic!("no page");
         };
-        stage.app.state.forget_music_page(&place.uri);
-        settle(&mut stage);
-        assert!(stage.says(name), "while it is on its way");
         let now = stage.app.now_ms();
         let state = &mut stage.app.state;
+        state.forget_music_page(&place.uri);
         state.expect_music_page(9_999, &place.uri, now);
+        settle(&mut stage);
+        assert!(stage.says(name), "while it is on its way");
         stage.app.show_event(ShellEvent::MusicPage {
             request_id: 9_999,
             result: Err(ServiceError::timeout("too slow")),
@@ -1565,4 +1565,277 @@ fn the_time_of_a_song_over_an_hour_is_whole() {
     settle(&mut stage);
     let words = stage.words();
     assert!(words.iter().any(|w| w.text == "1:02:05"));
+}
+
+// ---- What did not load comes by itself ----
+
+/// The player here has its connection to Spotify, or lost it.
+fn player_is(stage: &mut Stage, online: bool) {
+    let status = carlink_core::music::MusicStatus {
+        online: Some(online),
+        ..stage.app.state.music.clone()
+    };
+    stage.app.show_event(ShellEvent::MusicStatus(status));
+    settle(stage);
+}
+
+fn internet_is(stage: &mut Stage, online: bool) {
+    let mut settings = stage.app.state.settings.clone().expect("the settings");
+    settings.online = Some(online);
+    stage.app.show_event(ShellEvent::Settings(settings));
+    settle(stage);
+}
+
+/// Either of them tells that it is worth asking again.
+const BACK: [fn(&mut Stage, bool); 2] = [player_is, internet_is];
+
+/// The page that is shown did not load.
+fn page_fails(stage: &mut Stage, error: ServiceError) {
+    let Spot::Page(place) = stage.app.music.spot().clone() else {
+        panic!("no page");
+    };
+    let (key, now) = (place.key(), stage.app.now_ms());
+    stage.app.state.pages.forget(&key.uri);
+    stage.app.state.pages.expect(9_999, &key.request(), now);
+    let result = Err(error);
+    let request_id = 9_999;
+    stage
+        .app
+        .show_event(ShellEvent::MusicPage { request_id, result });
+    settle(stage);
+    assert!(stage.says("Try again"));
+}
+
+#[test]
+fn a_page_that_did_not_load_comes_by_itself_when_the_connection_is_back() {
+    for name in ["home", "library", "album", "recents", "list"] {
+        for is in BACK {
+            let mut stage = page(1334, name);
+            is(&mut stage, false);
+            // The phone has the sound, and it keeps it.
+            let mut song = stage.app.state.now_playing.clone().expect("a song");
+            (song.source, song.playing) = (MediaSource::Phone, true);
+            let now = Some(song);
+            stage.app.show_event(ShellEvent::NowPlaying { now });
+            page_fails(&mut stage, ServiceError::unavailable("no internet"));
+            assert_eq!(sent(&mut stage), [], "{name}");
+            is(&mut stage, true);
+            let commands = sent(&mut stage);
+            assert_eq!(asked(&commands).len(), 1, "{name}: {commands:?}");
+            assert_eq!(commands.len(), 1, "nothing plays: {commands:?}");
+            assert!(!stage.says("Try again"), "{name}");
+            assert!(stage.app.phone_plays());
+            // Told once more, that is no news.
+            is(&mut stage, true);
+            assert_eq!(sent(&mut stage), [], "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_did_not_load_is_asked_for_again_after_a_pause() {
+    let mut stage = page(1334, "home");
+    page_fails(&mut stage, ServiceError::timeout("too slow"));
+    later(&mut stage, 4_000);
+    assert_eq!(sent(&mut stage), []);
+    assert!(stage.says("Try again"));
+    later(&mut stage, 1_000);
+    assert_eq!(asked(&sent(&mut stage)).len(), 1);
+    assert!(!stage.says("Try again"));
+
+    // What cannot pass stays as it is.
+    for error in [
+        ServiceError::denied("needs Premium"),
+        ServiceError::not_found("no such page"),
+    ] {
+        let mut stage = page(1334, "home");
+        for is in BACK {
+            is(&mut stage, false);
+        }
+        page_fails(&mut stage, error);
+        later(&mut stage, 600_000);
+        for is in BACK {
+            is(&mut stage, true);
+        }
+        assert_eq!(sent(&mut stage), []);
+        assert!(stage.says("Try again"));
+    }
+}
+
+#[test]
+fn a_page_behind_another_one_loads_when_one_comes_back_to_it() {
+    let mut stage = page(1334, "home");
+    player_is(&mut stage, false);
+    page_fails(&mut stage, ServiceError::unavailable("no internet"));
+    stage.app.open_choice(Choice::Sleep);
+    settle(&mut stage);
+    player_is(&mut stage, true);
+    assert_eq!(sent(&mut stage), [], "nobody sees it");
+    stage.app.music.back();
+    settle(&mut stage);
+    assert_eq!(asked(&sent(&mut stage)).len(), 1);
+    assert!(!stage.says("Try again"));
+}
+
+#[test]
+fn the_rest_of_a_list_comes_by_itself_and_the_list_stays_where_it_is() {
+    let part_fails = |stage: &mut Stage| {
+        let now = stage.app.now_ms();
+        let part = PageRequest {
+            from: 200,
+            ..PageRequest::of("spotify:collection")
+        };
+        stage.app.state.pages.expect(9_999, &part, now);
+        stage.app.show_event(ShellEvent::MusicPage {
+            request_id: 9_999,
+            result: Err(ServiceError::unavailable("no internet")),
+        });
+        stage.app.music.scroll().expect("a list").y = 1e6;
+        settle(stage);
+        assert!(stage.says("The rest did not load"));
+        assert_eq!(asked(&sent(stage)), []);
+        stage.app.music.scroll().expect("a list").y
+    };
+    for is in BACK {
+        let mut stage = page(1334, "liked");
+        is(&mut stage, false);
+        let y = part_fails(&mut stage);
+        is(&mut stage, true);
+        let pages = asked(&sent(&mut stage));
+        assert_eq!((pages.len(), pages[0].from), (1, 200), "{pages:?}");
+        assert!(!stage.says("The rest did not load"));
+        assert_eq!(stage.app.music.scroll().expect("a list").y, y);
+    }
+    let mut stage = page(1334, "liked");
+    let y = part_fails(&mut stage);
+    later(&mut stage, 5_000);
+    let pages = asked(&sent(&mut stage));
+    assert_eq!((pages.len(), pages[0].from), (1, 200), "{pages:?}");
+    assert!(!stage.says("The rest did not load"));
+    assert_eq!(stage.app.music.scroll().expect("a list").y, y);
+}
+
+#[test]
+fn a_search_that_failed_is_repeated_by_itself() {
+    let failed = || {
+        let mut stage = page(1334, "results");
+        for is in BACK {
+            is(&mut stage, false);
+        }
+        stage.app.state.music_results.clear();
+        stage.app.state.expected.music = Some(9_999);
+        let result = Err(ServiceError::unavailable("no internet"));
+        let request_id = 9_999;
+        let answer = ShellEvent::MusicResults { request_id, result };
+        stage.app.show_event(answer);
+        settle(&mut stage);
+        assert!(stage.says("Spotify could not search just now."));
+        assert_eq!(sent(&mut stage), []);
+        stage
+    };
+    let searched = |stage: &mut Stage| {
+        let commands = sent(stage);
+        let [MusicCommand::Search { query, .. }] = &commands[..] else {
+            panic!("{commands:?}");
+        };
+        assert_eq!(query, "a");
+        assert!(!stage.says("Try again"));
+    };
+    for is in BACK {
+        let mut stage = failed();
+        is(&mut stage, true);
+        searched(&mut stage);
+    }
+    let mut stage = failed();
+    later(&mut stage, 4_000);
+    assert_eq!(sent(&mut stage), []);
+    later(&mut stage, 1_000);
+    searched(&mut stage);
+
+    // It says so once, and not again for what nobody asked for.
+    let mut stage = failed();
+    assert!(toast(&stage).is_some());
+    stage.app.state.toasts.clear();
+    let now = stage.app.now_ms();
+    stage.app.set_clock(now + 5_000);
+    stage.draw(vec![]);
+    let commands = sent(&mut stage);
+    let [MusicCommand::Search { request_id, .. }] = commands[..] else {
+        panic!("{commands:?}");
+    };
+    let result = Err(ServiceError::unavailable("no internet"));
+    let answer = ShellEvent::MusicResults { request_id, result };
+    stage.app.show_event(answer);
+    assert!(stage.app.state.music_failed);
+    assert_eq!(toast(&stage), None);
+
+    // Nobody waits for it while the next one is typed.
+    let mut stage = failed();
+    tap(&mut stage, "music-field");
+    player_is(&mut stage, true);
+    later(&mut stage, 60_000);
+    assert_eq!(sent(&mut stage), []);
+}
+
+#[test]
+fn the_words_of_a_song_come_by_themselves() {
+    let failed = |error| {
+        let mut stage = page(1334, "lyrics");
+        for is in BACK {
+            is(&mut stage, false);
+        }
+        stage.app.state.expected.lyrics = Some(9_999);
+        stage.app.state.lyrics = None;
+        let result = Err(error);
+        let request_id = 9_999;
+        stage
+            .app
+            .show_event(ShellEvent::Lyrics { request_id, result });
+        settle(&mut stage);
+        assert_eq!(sent(&mut stage), []);
+        stage
+    };
+    let offline = || ServiceError::unavailable("no internet");
+    for is in BACK {
+        let mut stage = failed(offline());
+        assert!(stage.says("Try again"));
+        is(&mut stage, true);
+        let commands = sent(&mut stage);
+        assert!(matches!(commands[..], [MusicCommand::Lyrics { .. }]));
+        assert!(!stage.says("Try again"));
+    }
+    let mut stage = failed(offline());
+    later(&mut stage, 5_000);
+    let commands = sent(&mut stage);
+    assert!(matches!(commands[..], [MusicCommand::Lyrics { .. }]));
+    assert!(!stage.says("Try again"));
+
+    let mut stage = failed(ServiceError::NotFound("no words".into()));
+    player_is(&mut stage, true);
+    later(&mut stage, 600_000);
+    assert_eq!(sent(&mut stage), [], "there are none");
+}
+
+#[test]
+fn the_devices_are_looked_for_again_by_themselves() {
+    let failed = || {
+        let mut stage = page(1334, "devices");
+        for is in BACK {
+            is(&mut stage, false);
+        }
+        stage.app.state.music_devices.clear();
+        fails(&mut stage, "music.devices");
+        settle(&mut stage);
+        assert_eq!(sent(&mut stage), []);
+        stage
+    };
+    for is in BACK {
+        let mut stage = failed();
+        is(&mut stage, true);
+        assert_eq!(sent(&mut stage), [MusicCommand::Devices]);
+        assert!(stage.app.state.music_devices.shown(0).is_some());
+    }
+    let mut stage = failed();
+    later(&mut stage, 5_000);
+    assert_eq!(sent(&mut stage), [MusicCommand::Devices]);
 }

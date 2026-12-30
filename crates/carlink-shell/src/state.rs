@@ -20,6 +20,7 @@ use carlink_core::{
     TextField, ToastLevel, VideoItem, VideoStatus,
 };
 
+use crate::again::Again;
 use crate::music_pages::{MusicPages, PageKey};
 use crate::wish::{self, Devices, Sleep, Sound, Wishes};
 
@@ -306,6 +307,12 @@ pub struct ShellState {
     pub music_results: Vec<MusicItem>,
     /// The last search for music did not work.
     pub music_failed: bool,
+    /// When it is repeated by itself. The same for the words of a song and the devices.
+    pub(crate) search_again: Again,
+    pub(crate) lyrics_again: Again,
+    pub(crate) devices_again: Again,
+    /// Grows when Spotify or the internet is there again.
+    pub(crate) came_back: u64,
     /// The pages of the music screen.
     pub(crate) pages: MusicPages,
     /// What the music player can do and how it is set.
@@ -427,6 +434,10 @@ impl Default for ShellState {
             wishes: Wishes::default(),
             music_results: Vec::new(),
             music_failed: false,
+            search_again: Again::default(),
+            lyrics_again: Again::default(),
+            devices_again: Again::default(),
+            came_back: 0,
             pages: MusicPages::default(),
             music: MusicStatus::default(),
             sleep: Sleep::default(),
@@ -613,28 +624,42 @@ impl ShellState {
                     self.expected.music = None;
                     self.music_failed = result.is_err();
                     match result {
-                        Ok(items) => self.music_results = items,
+                        Ok(items) => {
+                            self.music_results = items;
+                            self.search_again = Again::default();
+                        }
                         Err(error) => {
-                            let words = crate::words::failure(&error);
-                            self.push_toast(ToastLevel::Error, words, now_ms);
+                            if !self.search_again.by_itself() {
+                                let words = crate::words::failure(&error);
+                                self.push_toast(ToastLevel::Error, words, now_ms);
+                            }
+                            self.search_again.failed(&error, now_ms);
                         }
                     }
                 }
             }
             ShellEvent::MusicPage { request_id, result } => {
-                let result = result.map_err(|e| e.message().to_owned());
                 self.pages.answer(request_id, result, now_ms);
             }
             ShellEvent::MusicStatus(status) => {
                 self.sleep.tell(status.sleep, now_ms);
+                let back = status.online == Some(true) && self.music.online != Some(true);
+                self.came_back += u64::from(back);
                 self.music = status;
             }
             ShellEvent::MusicSaved { uri, saved } => self.on_music_saved(&uri, saved, now_ms),
-            ShellEvent::MusicDevices { items } => self.music_devices.tell(items),
+            ShellEvent::MusicDevices { items } => {
+                self.music_devices.tell(items);
+                self.devices_again = Again::default();
+            }
             ShellEvent::MusicSearches(searches) => self.music_searches = searches,
             ShellEvent::Lyrics { request_id, result } => {
                 if self.expected.lyrics == Some(request_id) {
                     self.expected.lyrics = None;
+                    match &result {
+                        Ok(_) => self.lyrics_again = Again::default(),
+                        Err(error) => self.lyrics_again.failed(error, now_ms),
+                    }
                     self.lyrics = Some(result.map(Arc::new));
                 }
             }
@@ -685,10 +710,18 @@ impl ShellState {
             ShellEvent::Wifi(state) => self.wifi = state,
             ShellEvent::Settings(snapshot) => {
                 self.sound.tell(snapshot.spotify_sound);
+                let was = self.settings.as_ref().and_then(|s| s.online);
+                let back = snapshot.online == Some(true) && was != Some(true);
+                self.came_back += u64::from(back);
                 self.settings = Some(snapshot);
             }
             ShellEvent::Toast { level, text } => self.push_toast(level, text, now_ms),
             ShellEvent::CommandFailed { command, error } => {
+                let unasked = match command.as_str() {
+                    "music.search" => self.search_again.by_itself(),
+                    "music.devices" => self.devices_again.by_itself(),
+                    _ => false,
+                };
                 self.music_command_failed(&command, &error, now_ms);
                 if command == "wifi" {
                     // It was not even tried.
@@ -713,7 +746,7 @@ impl ShellState {
                         .lock_answers
                         .push(crate::ui::lock::LockAnswer::Refused(why));
                 }
-                if !crate::words::is_out_of_date(&error) {
+                if !unasked && !crate::words::is_out_of_date(&error) {
                     self.push_toast(ToastLevel::Error, crate::words::failure(&error), now_ms);
                 }
             }
@@ -901,10 +934,15 @@ impl ShellState {
             // It was not even tried. A search that was has an answer of its own.
             "music.search" => {
                 self.music_failed = self.expected.music.take().is_some();
+                if self.music_failed {
+                    self.search_again.failed(error, now_ms);
+                }
             }
             "music.lyrics" if self.expected.lyrics.take().is_some() => {
                 self.lyrics = Some(Err(error.clone()));
+                self.lyrics_again.failed(error, now_ms);
             }
+            "music.devices" => self.devices_again.failed(error, now_ms),
             "set_setting" => self.sound.failed(),
             "music.set_sleep" => self.sleep.failed(),
             "music.play_on" | "music.take_over" => self.music_devices.failed(),

@@ -184,9 +184,13 @@ Who owns the centre of the screen:
   There is no button while the video gate is closed.
 - Music (`ui/music.rs` and the files in `ui/music/`): the player and the pages behind it, each asked for with
   `Music(Browse)` and answered by `MusicPage`. The last pages are kept (`music_pages.rs`), so Back shows
-  them at once. A long list comes in parts of 200 while one moves down, and a page that is old or has gaps is
-  asked for once more while the one there is stays. Covers are asked for with `Music(Picture)` when they are first drawn,
-  a few at a time, and unpacked on a thread of their own (`covers.rs`).
+  them at once. A long list comes in parts of 200 while one moves down, and a page that is old is asked for
+  once more while the one there is stays. What did not load (a page, a part of a list, a search, the words of a song, the
+  devices) is asked for again by itself while it is on the screen: at once when `MusicStatus::online` or
+  `SettingsSnapshot::online` turns to true, else after 5, 15, 30 and then every 60 s (`again.rs`). A page with gaps gets
+  four such tries, and an error that will be the same the next time gets none. "Try again" does it at once. Covers are
+  asked for with `Music(Picture)` when they are first drawn, a few at a time, and unpacked on a thread of their own
+  (`covers.rs`).
 - Photos of contacts: `Contact`, `CallRecord` and `CallState` name one (`contact-photo:`), and it is asked for like a cover,
   but kept in a store of its own (`photos.rs`): 200 of them, square, in the size of the largest use and in that of a list. Only
   people on the screen and a few beside them are asked for, and nobody while a list flies past. Until a photo is there the

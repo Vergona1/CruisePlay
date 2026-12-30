@@ -179,6 +179,15 @@ impl Covers {
         }
     }
 
+    /// The internet is back: what could not be loaded does not wait any longer.
+    pub(crate) fn failed_again(&mut self) {
+        for entry in self.entries.values_mut() {
+            if matches!(entry.slot, Slot::Failed(_)) {
+                entry.slot = Slot::Wanted;
+            }
+        }
+    }
+
     /// Hands unpacked pictures to the graphics card and drops the oldest ones.
     pub fn receive(&mut self, ctx: &Context, now_ms: u64) {
         while let Ok(Unpacked { url, images }) = self.done.1.try_recv() {
@@ -371,6 +380,13 @@ mod tests {
         assert!(covers.due(2).is_empty());
         assert!(!covers.waiting("a") && !covers.waiting("other"));
         assert_eq!(covers.due(RETRY_MS + 2), ["a"]);
+
+        // The internet is back: at once, and not what is on its way.
+        covers.get("b", 3);
+        assert_eq!(covers.due(RETRY_MS + 3), ["b"]);
+        covers.answer("a".into(), None, RETRY_MS + 3);
+        covers.failed_again();
+        assert_eq!(covers.due(RETRY_MS + 4), ["a"]);
     }
 
     #[test]

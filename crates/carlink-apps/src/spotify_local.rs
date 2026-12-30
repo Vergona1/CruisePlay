@@ -162,6 +162,8 @@ pub struct LocalState {
     pub account_similar: Option<bool>,
     /// The devices of the account that can play, this one included.
     pub devices: Vec<MusicDevice>,
+    /// It is connected to Spotify, and pages can be asked for.
+    pub online: bool,
 }
 
 impl LocalState {
