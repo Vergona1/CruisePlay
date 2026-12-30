@@ -233,6 +233,17 @@ pub struct NowPlayingUpdate {
     pub position_ms: Option<u32>,
     /// Playing (true) or paused.
     pub playing: bool,
+    /// The app that plays, when it is known.
+    pub app: Option<PlayingApp>,
+}
+
+/// An app as the car is told about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayingApp {
+    /// Its name for people.
+    pub name: &'static str,
+    /// Its bundle id on an iPhone.
+    pub bundle_id: &'static str,
 }
 
 /// The call state reported to the car.
