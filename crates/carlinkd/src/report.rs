@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use carlink_core::apps::MediaSource;
 use carlink_core::nav::{Guidance, GuidanceState, Turn, TurnKind};
 use carlink_core::time::unix_ms;
 use carlink_core::{CallState, CallStatus, Stamp, VehicleBus, VehicleState, WaitingCall};
@@ -24,18 +25,20 @@ fn millis(value: u64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<NowPlayingUpdate> {
+/// Who plays, and what the car is told about it.
+fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<(MediaSource, NowPlayingUpdate)> {
     if owner(state) == Owner::Video && state.video.open {
         let video = &state.video;
         let ms = |s: f64| (s.max(0.0) * 1_000.0) as u32;
-        return Some(NowPlayingUpdate {
+        let update = NowPlayingUpdate {
             title: video.title.clone().unwrap_or_else(|| "YouTube".into()),
             artist: None,
             album: None,
             duration_ms: video.duration_s.map(ms),
             position_ms: video.position_s.map(ms),
             playing: video.playing,
-        });
+        };
+        return Some((MediaSource::YouTube, update));
     }
     state.now.as_ref().map(|now| {
         let since = if now.playing {
@@ -43,7 +46,7 @@ fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<NowPlayingUpdate> {
         } else {
             0
         };
-        NowPlayingUpdate {
+        let update = NowPlayingUpdate {
             title: now.title.clone(),
             artist: now.artist.clone(),
             album: now.album.clone(),
@@ -53,7 +56,8 @@ fn now_playing(state: &Snapshot, unix_ms: u64) -> Option<NowPlayingUpdate> {
                 millis(now.duration_ms.map_or(at, |d| at.min(d)))
             }),
             playing: now.playing,
-        }
+        };
+        (now.source, update)
     })
 }
 
@@ -114,6 +118,7 @@ pub async fn run(hub: Arc<Hub>, commands: mpsc::Sender<Iap2Command>) {
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut told = Vec::new();
     let mut playing: Option<(NowPlayingUpdate, Instant)> = None;
+    let mut player = None;
     loop {
         tick.tick().await;
         let (state, track, shut) = hub.read(|s| {
@@ -134,19 +139,39 @@ pub async fn run(hub: Arc<Hub>, commands: mpsc::Sender<Iap2Command>) {
                 return;
             }
         }
-        let track = match (&playing, track) {
+        let (source, track) = match (&playing, track) {
             // Nothing was told yet, so there is nothing to clear.
             (None, None) => continue,
-            (_, track) => track.unwrap_or_default(),
+            (_, Some((source, track))) => (Some(source), track),
+            (_, None) => (None, NowPlayingUpdate::default()),
         };
-        let news = playing
-            .as_ref()
-            .is_none_or(|(last, at)| is_news(last, &track, at.elapsed()));
-        if news {
-            playing = Some((track.clone(), Instant::now()));
-            if commands.send(Iap2Command::NowPlaying(track)).await.is_err() {
-                return;
-            }
+        // The same song may go on at another player. What the car made of the old one is not
+        // known, so it gets the song and its time again.
+        let other = std::mem::replace(&mut player, source) != source;
+        if other {
+            tracing::info!(
+                player = ?source,
+                playing = track.playing,
+                timed = track.position_ms.is_some(),
+                "the car is told of another player"
+            );
+        }
+        let last = playing.as_ref().filter(|_| !other);
+        if last.is_some_and(|(last, at)| !is_news(last, &track, at.elapsed())) {
+            continue;
+        }
+        let mut update = track.clone();
+        if last.is_none_or(|(last, _)| last.title != track.title) {
+            // Without a time the car would go on with that of the song before.
+            update.position_ms.get_or_insert(0);
+        }
+        playing = Some((track, Instant::now()));
+        if commands
+            .send(Iap2Command::NowPlaying(update))
+            .await
+            .is_err()
+        {
+            return;
         }
     }
 }

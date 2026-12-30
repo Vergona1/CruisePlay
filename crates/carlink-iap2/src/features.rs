@@ -219,6 +219,10 @@ pub fn parse_hid(msg: &Message) -> Option<CarHidMessage> {
 /// 0 and `playback_fields` for group 1. An empty set means the car asked for
 /// nothing in that group. A group with no fields is left out, so the message
 /// may have no parameters; such a message is not worth sending.
+///
+/// To leave a field out says that it did not change. So an artist, an album or a
+/// length that the track does not have is sent empty, or as 0: the car would keep
+/// that of the last one. A position that is not known is left out.
 pub fn now_playing_message(
     np: &NowPlayingUpdate,
     media_fields: &BTreeSet<u16>,
@@ -229,22 +233,16 @@ pub fn now_playing_message(
     if wanted(media_fields, 1) {
         media.push(Param::text(1, &np.title));
     }
-    if let Some(artist) = &np.artist
-        && wanted(media_fields, 12)
-    {
-        media.push(Param::text(12, artist));
+    if wanted(media_fields, 12) {
+        media.push(Param::text(12, np.artist.as_deref().unwrap_or_default()));
     }
-    if let Some(album) = &np.album
-        && wanted(media_fields, 6)
-    {
-        media.push(Param::text(6, album));
+    if wanted(media_fields, 6) {
+        media.push(Param::text(6, np.album.as_deref().unwrap_or_default()));
     }
-    if let Some(duration) = np.duration_ms
-        && wanted(media_fields, 4)
-    {
+    if wanted(media_fields, 4) {
         media.push(Param {
             id: 4,
-            data: bytes::Bytes::copy_from_slice(&duration.to_be_bytes()),
+            data: bytes::Bytes::copy_from_slice(&np.duration_ms.unwrap_or(0).to_be_bytes()),
         });
     }
     let status = if np.playing { 1u8 } else { 2u8 };
@@ -536,7 +534,7 @@ mod tests {
             playing: true,
         };
         let m = now_playing_message(&np, &fields(&[1, 4, 6, 12]), &fields(&[0, 1, 12])).unwrap();
-        assert_eq!(m.group_value(0).unwrap().len(), 3);
+        assert_eq!(m.group_value(0).unwrap().len(), 4);
         assert_eq!(m.group_value(1).unwrap().len(), 3);
     }
 
@@ -580,6 +578,24 @@ mod tests {
         assert_eq!(media[0].id, 1);
         assert_eq!(playback.len(), 1);
         assert_eq!(playback[0].id, 0);
+    }
+
+    #[test]
+    fn what_a_track_does_not_have_is_told_as_nothing() {
+        let np = NowPlayingUpdate {
+            title: "Talk".into(),
+            playing: true,
+            ..Default::default()
+        };
+        let m = now_playing_message(&np, &fields(&[1, 4, 6, 12]), &fields(&[0, 1, 12])).unwrap();
+        let media = m.group_value(0).unwrap();
+        let of = |id| media.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(of(12).as_text(), "");
+        assert_eq!(of(6).as_text(), "");
+        assert_eq!(of(4).data.as_ref(), [0; 4]);
+        // Not known is not the beginning.
+        let playback = m.group_value(1).unwrap();
+        assert!(playback.iter().all(|p| p.id != 1));
     }
 
     #[test]

@@ -1256,7 +1256,7 @@ impl Iap2Session {
         self.now_playing_on = true;
         self.np_media_fields = group_ids(msg, 0);
         self.np_playback_fields = group_ids(msg, 1);
-        debug!(
+        info!(
             media = ?self.np_media_fields,
             playback = ?self.np_playback_fields,
             "iap2: now playing fields requested"

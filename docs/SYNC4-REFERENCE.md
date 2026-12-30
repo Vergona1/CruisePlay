@@ -252,7 +252,7 @@ After `AA05` we send, in this order: `4E0C`, `4E0A`, `4E09`, `4E0E`, `FFFA`, `A1
 | `FFFA` | Position please | flags: 1 GPGGA, 2 GPRMC, 3 GPGSV, 4 PASCD, 5 PAGCD, 6 PAACD, 7 GPHDT. We ask for what the car offers: **1, 2, 4** | SEEN |
 | `A100` | Vehicle status please | flags. The car offers **3, 4, 6** | SEEN |
 | `AE01` | Power | one field for each message: 0 u16 1000 mA, 1 bool, 4 bool, 5 u8, 6 u16 battery (a fixed 98) | 0, 1, 6 SEEN |
-| `5001` | Now playing | 0 media {1 title, 4 u32 length ms, 6 album, 12 artist}. 1 player {0 u8: 0 stopped, 1 playing, 2 paused; 1 u32 position ms; 12 u16 speed 100}. First an empty state, then what was asked, every 500 ms at most | SEEN |
+| `5001` | Now playing | 0 media {1 title, 4 u32 length ms, 6 album, 12 artist}. 1 player {0 u8: 0 stopped, 1 playing, 2 paused; 1 u32 position ms; 12 u16 speed 100}. First an empty state, then what was asked, every 500 ms at most | SEEN. Another player tells everything again, also the same song; no artist, album or length goes out as empty or 0: CODE. That the car counts the position on by itself and keeps what is left out: ASSUMED |
 | `4155` | Call | 0 number, 1 name, 2 u8: 0 ended, 1 dialing, 2 ringing, 3 connecting, 4 active, 5 held. 3 u8: 1 in, 2 out. 4 text call id | "no call" SEEN |
 | `4158` | Phone state | 0 u8 signal, 1 u8 network, 4 text carrier, 5 and 6 bool, 10 u8 number of calls. All but 10 are fixed values | SEEN |
 | `4171` | Lists | 0 bool, 2 u16 0 | SEEN |
