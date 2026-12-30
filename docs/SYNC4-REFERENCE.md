@@ -289,6 +289,8 @@ What each message holds is CODE, except where it says SEEN.
 **What the log says** (no roads, no places). In this order: `the car's own displays ask for turns`, `the first turns go to the car's own displays`,
 `the car acknowledged the first turns`, and after 30 s `the car took the turns for its displays, and CarPlay still runs`. The last two mean that the messages did no
 harm, not that a display drew them: look at the cluster. `want no more turns` soon after the first ones means that the car gave up on them.
+`a route runs, but turns for the car's displays are switched off in the settings` stands there in place of the first turns when `iap2.guidance` is off, also when that
+was stored long ago in `<data_dir>/settings.json`: the switch is under Vehicle in the settings, and works at once.
 
 ---
 

@@ -450,6 +450,58 @@ async fn the_switch_works_without_a_restart() {
     assert_eq!(t.routes().await, [at(300)]);
 }
 
+/// What the log gets on this thread.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_log_says_once_that_a_route_is_not_told_because_of_the_switch() {
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let log = tracing_subscriber::fmt().with_writer(move || writer.clone());
+    let _log = tracing::subscriber::set_default(log.finish());
+    let said = || {
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        text.matches(SWITCHED_OFF).count()
+    };
+    let switched = |on| {
+        let mut cfg = Config::default();
+        cfg.iap2.guidance = on;
+        Arc::new(cfg)
+    };
+
+    let mut t = Telling::start(false, 16);
+    t.settings.send_replace(switched(false));
+    t.wanted.send_replace(true);
+    t.phase(LinkPhase::Streaming).await;
+    assert_eq!(t.routes().await, []);
+    assert_eq!(said(), 0, "there is no route");
+    for metres in [300, 200, 100] {
+        t.source.send_replace(at(metres));
+        assert_eq!(t.routes().await, []);
+    }
+    assert_eq!(said(), 1);
+    assert_eq!(t.rig.noted(&t.directions).await, None, "no trial");
+    // Switched on they go out at once, and off again it is news.
+    t.settings.send_replace(switched(true));
+    assert_eq!(t.routes().await, [at(100)]);
+    assert_eq!(said(), 1);
+    t.settings.send_replace(switched(false));
+    assert_eq!(t.routes().await, [None]);
+    assert_eq!(said(), 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn carplay_that_ends_right_after_the_first_turns_goes_on_without_them() {
     let mut t = Telling::start(false, 16);

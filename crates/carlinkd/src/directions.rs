@@ -48,6 +48,9 @@ const SPEED_MAX_AGE_MS: u64 = 5_000;
 const STEP: Duration = Duration::from_secs(1);
 /// Places in the queue of commands that turns leave to everything else.
 const SPARE: usize = 8;
+/// Said once when a route could be told and the driver does not want it.
+const SWITCHED_OFF: &str = "a route runs, but turns for the car's displays are switched off in \
+                            the settings (iap2.guidance)";
 
 /// What is noted on the card. No note: nothing speaks against turns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,18 +518,25 @@ impl Teller {
         let mut metric = None;
         // The newest telling is not passed on yet; the car shows a route of ours.
         let (mut news, mut shows) = (true, false);
+        // The log has the reason why this route is not told.
+        let mut said_off = false;
         loop {
             let cfg = self.settings.get();
             let units = cfg.general.units == Units::Metric;
             if metric != Some(units) && self.pass_on(Iap2Command::MetricUnits(units)) {
                 metric = Some(units);
             }
-            let may = (self.demo || cfg.iap2.guidance)
-                && open
+            let could = open
                 && streams.is_some()
                 && *self.wanted.borrow_and_update()
-                && source.borrow().is_some()
-                && self.directions.may_tell(self.connection).await;
+                && source.borrow().is_some();
+            let on = self.demo || cfg.iap2.guidance;
+            // Without this line it looks as if no turn was read.
+            if could && !on && !said_off {
+                tracing::info!("{SWITCHED_OFF}");
+            }
+            said_off = !on && (said_off || could);
+            let may = could && on && self.directions.may_tell(self.connection).await;
             // Read after the card was written: it may have taken a while.
             let route = source.borrow_and_update().clone().filter(|_| may);
             if route.is_none() {
